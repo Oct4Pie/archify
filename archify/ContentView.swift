@@ -6,7 +6,7 @@ enum UtilityType: String, CaseIterable {
     case sizeCalculation = "Space Savings"
     case langCleaner = "Languages"
     case batchProcessor = "Optimize Apps"
-    case universalApps = "Installed Apps"
+    case applications = "Applications"
 
     var icon: String {
         switch self {
@@ -14,7 +14,7 @@ enum UtilityType: String, CaseIterable {
         case .sizeCalculation: return "externaldrive.badge.timemachine"
         case .langCleaner: return "globe"
         case .batchProcessor: return "square.stack.3d.up"
-        case .universalApps: return "square.grid.2x2"
+        case .applications: return "square.grid.2x2"
         }
     }
 
@@ -28,8 +28,8 @@ enum UtilityType: String, CaseIterable {
             return "Remove unused localization files"
         case .batchProcessor:
             return "Trim selected installed apps in place"
-        case .universalApps:
-            return "Inspect app architecture compatibility"
+        case .applications:
+            return "See everything each app stores on your Mac"
         }
     }
 
@@ -38,10 +38,13 @@ enum UtilityType: String, CaseIterable {
         .batchProcessor
     ]
 
+    static let manageTools: [UtilityType] = [
+        .applications
+    ]
+
     static let utilityTools: [UtilityType] = [
         .sizeCalculation,
-        .langCleaner,
-        .universalApps
+        .langCleaner
     ]
 }
 
@@ -56,7 +59,7 @@ struct ContentView: View {
             mainContent
         }
         .navigationViewStyle(DoubleColumnNavigationViewStyle())
-        .frame(minWidth: 900, minHeight: 640)
+        .frame(minWidth: 900, idealWidth: 1080, minHeight: 640, idealHeight: 760)
         .onAppear(perform: configureWindow)
         .sheet(item: helperAccessIssue) { issue in
             HelperAccessSheet(issue: issue, access: helperAccess)
@@ -75,20 +78,21 @@ struct ContentView: View {
 
         window.minSize = NSSize(width: 900, height: 640)
 
-        // SwiftUI already saves and restores the window's frame under its own
-        // autosave name. Only size and center the window on first launch, so
-        // the position the user left it at is kept.
-        var autosaveName = window.frameAutosaveName
-        if autosaveName.isEmpty {
-            autosaveName = "ArchifyMainWindow"
-            _ = window.setFrameAutosaveName(autosaveName)
-        }
-        let savedFrame = UserDefaults.standard.string(
-            forKey: "NSWindow Frame \(autosaveName)"
-        )
-        if savedFrame == nil || !window.setFrameUsingName(autosaveName) {
-            window.setContentSize(NSSize(width: 1080, height: 760))
-            window.center()
+        // SwiftUI sizes the window after onAppear, so position it on the
+        // next turn of the run loop. Archify saves the frame itself: SwiftUI
+        // names its saved state after the app's view types and does not
+        // reliably restore it.
+        DispatchQueue.main.async {
+            let defaults = UserDefaults.standard
+            if let frame = defaults.string(forKey: WindowFrame.defaultsKey)
+                ?? WindowFrame.legacyFrame(in: defaults) {
+                window.setFrame(from: frame)
+            } else {
+                window.setContentSize(NSSize(width: 1080, height: 760))
+                window.center()
+            }
+            WindowFrame.removeLegacyState(from: defaults)
+            WindowFrame.track(window, in: defaults)
         }
     }
 
@@ -123,6 +127,12 @@ struct ContentView: View {
             List {
                 Section("OPTIMIZE") {
                     ForEach(UtilityType.optimizeTools, id: \.self) { utility in
+                        sidebarButton(for: utility)
+                    }
+                }
+
+                Section("MANAGE") {
+                    ForEach(UtilityType.manageTools, id: \.self) { utility in
                         sidebarButton(for: utility)
                     }
                 }
@@ -213,8 +223,54 @@ struct ContentView: View {
             LanguageCleanerView()
         case .batchProcessor:
             BatchProcessingView()
-        case .universalApps:
-            UniversalAppsView()
+        case .applications:
+            ApplicationsView()
+        }
+    }
+}
+
+/// Saves and restores the main window's frame.
+enum WindowFrame {
+    static let defaultsKey = "MainWindowFrame"
+    private static var observers: [NSObjectProtocol] = []
+
+    static func track(_ window: NSWindow, in defaults: UserDefaults) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = [
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.willCloseNotification
+        ].map { name in
+            NotificationCenter.default.addObserver(
+                forName: name,
+                object: window,
+                queue: .main
+            ) { _ in
+                guard !window.styleMask.contains(.fullScreen) else { return }
+                defaults.set(window.frameDescriptor, forKey: defaultsKey)
+            }
+        }
+    }
+
+    /// Archify 1.5.1 and earlier left saving the window to SwiftUI, which
+    /// named the saved state after the app's view types.
+    private static func isLegacyKey(_ key: String) -> Bool {
+        (key.hasPrefix("NSWindow Frame SwiftUI.WindowGroup<")
+            || key.hasPrefix("NSSplitView Subview Frames SwiftUI.WindowGroup<"))
+            && key.contains("archify.ContentView")
+    }
+
+    static func legacyFrame(in defaults: UserDefaults) -> String? {
+        defaults.dictionaryRepresentation()
+            .filter { $0.key.hasPrefix("NSWindow Frame ") && isLegacyKey($0.key) }
+            .sorted { $0.key < $1.key }
+            .compactMap { $0.value as? String }
+            .first
+    }
+
+    static func removeLegacyState(from defaults: UserDefaults) {
+        for key in defaults.dictionaryRepresentation().keys where isLegacyKey(key) {
+            defaults.removeObject(forKey: key)
         }
     }
 }
@@ -226,6 +282,6 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(LanguageCleaner())
             .environmentObject(BatchProcessing())
             .environmentObject(SizeCalculation())
-            .environmentObject(UniversalAppsViewModel())
+            .environmentObject(ApplicationsViewModel())
     }
 }

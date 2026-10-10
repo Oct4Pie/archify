@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		B22648CC2C29B5AA00A54ADB /* BatchProcessing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */; };
 		B22648CE2C29B6AF00A54ADB /* SizeCalculation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22648CD2C29B6AF00A54ADB /* SizeCalculation.swift */; };
-		B22648D02C29CAFB00A54ADB /* UniversalAppsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22648CF2C29CAFB00A54ADB /* UniversalAppsView.swift */; };
 		B22671EE2C245802006D8ADF /* HelperToolProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22671ED2C245802006D8ADF /* HelperToolProtocol.swift */; };
 		B22671F62C25C9F3006D8ADF /* BatchProcessingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */; };
 		B249E79F2C22C8CD002822CA /* LanguageCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B249E79E2C22C8CC002822CA /* LanguageCleaner.swift */; };
@@ -47,6 +46,10 @@
 		E10000000000000000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E10000000000000000000005 /* Sparkle */; };
 		E10000000000000000000003 /* UpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000002 /* UpdateManager.swift */; };
 		F10000000000000000000001 /* ArchifyUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002 /* ArchifyUI.swift */; };
+		F20000000000000000000001 /* AppFootprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000010 /* AppFootprint.swift */; };
+		F20000000000000000000002 /* AppFootprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000010 /* AppFootprint.swift */; };
+		F20000000000000000000003 /* ApplicationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000011 /* ApplicationsView.swift */; };
+		F20000000000000000000004 /* AppFootprintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000012 /* AppFootprintTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -104,7 +107,6 @@
 /* Begin PBXFileReference section */
 		B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchProcessing.swift; sourceTree = "<group>"; };
 		B22648CD2C29B6AF00A54ADB /* SizeCalculation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SizeCalculation.swift; sourceTree = "<group>"; };
-		B22648CF2C29CAFB00A54ADB /* UniversalAppsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UniversalAppsView.swift; sourceTree = "<group>"; };
 		B22671E92C244477006D8ADF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B22671EB2C244D39006D8ADF /* archifyhelper.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; path = archifyhelper.entitlements; sourceTree = "<group>"; };
 		B22671ED2C245802006D8ADF /* HelperToolProtocol.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = HelperToolProtocol.swift; path = archifyhelper/HelperToolProtocol.swift; sourceTree = "<group>"; };
@@ -147,6 +149,9 @@
 		D10000000000000000000034 /* ApplicationBundleSupportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationBundleSupportTests.swift; sourceTree = "<group>"; };
 		E10000000000000000000002 /* UpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateManager.swift; sourceTree = "<group>"; };
 		F10000000000000000000002 /* ArchifyUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchifyUI.swift; sourceTree = "<group>"; };
+		F20000000000000000000010 /* AppFootprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFootprint.swift; sourceTree = "<group>"; };
+		F20000000000000000000011 /* ApplicationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationsView.swift; sourceTree = "<group>"; };
+		F20000000000000000000012 /* AppFootprintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFootprintTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -240,7 +245,8 @@
 				B22671ED2C245802006D8ADF /* HelperToolProtocol.swift */,
 				B2C0EC1D2C1AB1B000132B38 /* Signer.swift */,
 				B2C0EC3A2C1AEE5800132B38 /* UniversalApps.swift */,
-				B22648CF2C29CAFB00A54ADB /* UniversalAppsView.swift */,
+				F20000000000000000000010 /* AppFootprint.swift */,
+				F20000000000000000000011 /* ApplicationsView.swift */,
 				B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */,
 				B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */,
 				B2C0EC3C2C1AF49A00132B38 /* AppProcessingView.swift */,
@@ -260,6 +266,7 @@
 			isa = PBXGroup;
 			children = (
 				D10000000000000000000021 /* CoreUtilitiesTests.swift */,
+				F20000000000000000000012 /* AppFootprintTests.swift */,
 				D10000000000000000000022 /* HelperPathValidatorTests.swift */,
 				D10000000000000000000034 /* ApplicationBundleSupportTests.swift */,
 			);
@@ -402,6 +409,8 @@
 				D10000000000000000000026 /* CoreUtilitiesTests.swift in Sources */,
 				D10000000000000000000027 /* HelperPathValidatorTests.swift in Sources */,
 				D10000000000000000000035 /* ApplicationBundleSupportTests.swift in Sources */,
+				F20000000000000000000002 /* AppFootprint.swift in Sources */,
+				F20000000000000000000004 /* AppFootprintTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -431,7 +440,6 @@
 				D10000000000000000000011 /* CoreUtilities.swift in Sources */,
 				D10000000000000000000031 /* ApplicationBundleSupport.swift in Sources */,
 				B2C0EC1A2C1AB14200132B38 /* AppState.swift in Sources */,
-				B22648D02C29CAFB00A54ADB /* UniversalAppsView.swift in Sources */,
 				B2962C892C688F9E00474ED6 /* Common.swift in Sources */,
 				B22648CC2C29B5AA00A54ADB /* BatchProcessing.swift in Sources */,
 				B2C0EC3D2C1AF49A00132B38 /* AppProcessingView.swift in Sources */,
@@ -442,6 +450,8 @@
 				F10000000000000000000001 /* ArchifyUI.swift in Sources */,
 				B249E7A12C22C908002822CA /* LanguageCleanerView.swift in Sources */,
 				B2C0EC3B2C1AEE5800132B38 /* UniversalApps.swift in Sources */,
+				F20000000000000000000001 /* AppFootprint.swift in Sources */,
+				F20000000000000000000003 /* ApplicationsView.swift in Sources */,
 				B2C0EC3F2C1AF5DD00132B38 /* SizeCalculationView.swift in Sources */,
 				B2C0EC1C2C1AB17500132B38 /* FileOperations.swift in Sources */,
 				B22648CE2C29B6AF00A54ADB /* SizeCalculation.swift in Sources */,

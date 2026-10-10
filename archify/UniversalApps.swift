@@ -21,54 +21,13 @@ class UniversalApps {
     private let applicationDiscovery = ApplicationDiscovery()
     
     
-    func findApps(completion: @escaping ([(name: String, path: String, type: String, architectures: String, icon: NSImage?)]) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            var apps: [(name: String, path: String, type: String, architectures: String, icon: NSImage?)] = []
-            let appPaths = self.applicationDiscovery.discoverApplicationPaths(
-                in: ApplicationDiscovery.defaultRoots()
-            )
-            let queue = OperationQueue()
-            queue.qualityOfService = .userInitiated
-            queue.maxConcurrentOperationCount = max(
-                1,
-                min(4, ProcessInfo.processInfo.activeProcessorCount)
-            )
-            let lock = NSLock()
-
-            for appPath in appPaths {
-                queue.addOperation {
-                    let (type, architectures) =
-                        self.getAppTypeAndArchitectures(appPath: appPath)
-                    let icon = self.getAppIcon(appPath: appPath)
-                    let result = (
-                        name: URL(fileURLWithPath: appPath).lastPathComponent,
-                        path: appPath,
-                        type: type,
-                        architectures: architectures,
-                        icon: icon
-                    )
-                    lock.lock()
-                    apps.append(result)
-                    lock.unlock()
-                }
-            }
-
-            queue.waitUntilAllOperationsAreFinished()
-            apps.sort { $0.path < $1.path }
-
-            DispatchQueue.main.async {
-                completion(apps)
-            }
-        }
-    }
-
-    private func getAppTypeAndArchitectures(appPath: String) -> (String, String) {
+    /// The app's type ("Universal", "Native", "Intel", …) and the
+    /// architectures found in its executables.
+    func appTypeAndArchitectures(appPath: String) -> (type: String, architectures: [String]) {
         let architectures = executablePaths(in: appPath)
             .flatMap { MachOInspector.architectures(atPath: $0) ?? [] }
         let uniqueArchitectures = Array(Set(architectures)).sorted()
-        let type = appType(for: uniqueArchitectures)
-        let architectureNames = uniqueArchitectures.map { architectureName($0) }
-        return (type, architectureNames.isEmpty ? "Unknown" : architectureNames.joined(separator: ", "))
+        return (appType(for: uniqueArchitectures), uniqueArchitectures)
     }
 
     private func executablePaths(in appPath: String) -> [String] {
@@ -85,11 +44,7 @@ class UniversalApps {
         )
     }
 
-    private func getAppIcon(appPath: String) -> NSImage? {
-        NSWorkspace.shared.icon(forFile: appPath)
-    }
-
-    private func architectureName(_ architecture: String) -> String {
+    static func architectureName(_ architecture: String) -> String {
         switch architecture {
         case "x86_64":
             return "Intel 64-bit"

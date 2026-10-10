@@ -487,6 +487,15 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 
+        case .moveItemToTrash(let path):
+            helper.moveItemToTrash(
+                atPath: path,
+                authorization: authorization
+            ) { success, message in
+                completion(success, message)
+                connection.invalidate()
+            }
+
         case .thinApplication(let path, let targetArchitecture):
             helper.thinApplication(
                 atPath: path,
@@ -506,6 +515,8 @@ enum HelperCommand {
 #endif
     case removeLanguageResource(path: String)
     case thinApplication(path: String, targetArchitecture: String)
+    /// On success the message is the item's path in the Trash.
+    case moveItemToTrash(path: String)
     /// Internal: issued by HelperToolManager during migration.
     case retireLegacyHelper
 }

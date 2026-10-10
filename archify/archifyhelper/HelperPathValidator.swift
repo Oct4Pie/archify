@@ -127,7 +127,7 @@ struct SecureDirectoryRemover {
         return nil
     }
 
-    private func openParentDirectory(
+    func openParentDirectory(
         rootFD: Int32,
         components: [String]
     ) -> (fd: Int32, leaf: String)? {
@@ -371,7 +371,7 @@ struct HelperPathValidator {
         return target
     }
 
-    private func validatedTarget(_ path: String) -> ValidatedHelperPath? {
+    func validatedTarget(_ path: String) -> ValidatedHelperPath? {
         let candidate = URL(fileURLWithPath: path)
             .standardized
             .path
@@ -434,5 +434,214 @@ struct HelperPathValidator {
             }
         }
         return true
+    }
+}
+
+/// What Archify Helper may move to the Trash as root: one app, or one item
+/// an app installed in the system-wide Library folders. Never macOS's own
+/// items or Archify's.
+enum PrivilegedTrashRules {
+    enum Kind: Equatable {
+        /// An app directly in /Applications or in a folder inside it.
+        case application
+        /// A launchd property list.
+        case launchdJob(isDaemon: Bool)
+        /// A file in /Library/PrivilegedHelperTools.
+        case helperTool
+        /// A file or folder directly inside a Library folder.
+        case libraryItem
+    }
+
+    static let roots: [(path: String, kind: Kind)] = [
+        ("/Applications", .application),
+        ("/Library/LaunchDaemons", .launchdJob(isDaemon: true)),
+        ("/Library/LaunchAgents", .launchdJob(isDaemon: false)),
+        ("/Library/PrivilegedHelperTools", .helperTool),
+        ("/Library/Application Support", .libraryItem),
+        ("/Library/Caches", .libraryItem),
+        ("/Library/Preferences", .libraryItem),
+        ("/Library/Logs", .libraryItem)
+    ]
+
+    static func isProtectedName(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return lowered.hasPrefix(".")
+            || lowered.hasPrefix("com.apple.")
+            || lowered.hasPrefix("com.oct4pie.archify")
+    }
+
+    /// The validated item and what kind it is, or nil when the helper must
+    /// refuse it. `excludedApplication` is Archify's own bundle.
+    static func target(
+        for path: String,
+        excludedApplication: String?,
+        roots: [(path: String, kind: Kind)] = roots
+    ) -> (target: ValidatedHelperPath, kind: Kind)? {
+        for root in roots {
+            guard let target = HelperPathValidator(allowedDirectories: [root.path])
+                .validatedTarget(path)
+            else { continue }
+            let components = target.relativeComponents
+            guard let name = components.last,
+                  !components.contains(where: isProtectedName)
+            else { return nil }
+
+            var info = stat()
+            guard lstat(target.path, &info) == 0 else { return nil }
+            let type = info.st_mode & S_IFMT
+
+            switch root.kind {
+            case .application:
+                let inFolder = components.count == 2
+                    && !components[0].lowercased().hasSuffix(".app")
+                guard components.count == 1 || inFolder,
+                      name.lowercased().hasSuffix(".app"),
+                      type == S_IFDIR,
+                      target.path != excludedApplication,
+                      !isAppleApplication(target.path)
+                else { return nil }
+            case .launchdJob:
+                guard components.count == 1,
+                      name.lowercased().hasSuffix(".plist"),
+                      type == S_IFREG
+                else { return nil }
+            case .helperTool:
+                guard components.count == 1, type == S_IFREG else { return nil }
+            case .libraryItem:
+                guard components.count == 1, type == S_IFREG || type == S_IFDIR else { return nil }
+            }
+            return (target, root.kind)
+        }
+        return nil
+    }
+
+    /// Apps from Apple are part of macOS, wherever they are installed.
+    static func isAppleApplication(_ path: String) -> Bool {
+        for infoPath in ["Contents/Info.plist", "WrappedBundle/Info.plist"] {
+            let url = URL(fileURLWithPath: path).appendingPathComponent(infoPath)
+            if let info = NSDictionary(contentsOf: url),
+               let identifier = info["CFBundleIdentifier"] as? String {
+                return identifier.lowercased().hasPrefix("com.apple.")
+            }
+        }
+        return false
+    }
+
+    /// The app bundle containing `executablePath`, if any.
+    static func enclosingApplication(of executablePath: String) -> String? {
+        guard let range = executablePath.range(of: ".app/Contents/") else { return nil }
+        return String(executablePath[..<range.lowerBound]) + ".app"
+    }
+}
+
+/// Moves a validated item into a user's Trash as root. Every step works on
+/// open directories without following symbolic links, and the item is
+/// checked to be the one that was validated before it moves.
+struct SecureTrashMover {
+    enum Outcome: Equatable {
+        /// The item's path in the Trash.
+        case moved(String)
+        case failed(String)
+    }
+
+    static let otherVolumeMessage =
+        "This item is on another disk. Move it to the Trash in Finder."
+
+    /// Returns the item's path in the Trash, or an error message.
+    func move(
+        _ target: ValidatedHelperPath,
+        toTrashOfUser uid: uid_t,
+        homeDirectory: String
+    ) -> Outcome {
+        let rootFD = open(target.rootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else {
+            return .failed("Unable to open the folder safely.")
+        }
+        defer { close(rootFD) }
+
+        guard let parent = SecureDirectoryRemover().openParentDirectory(
+            rootFD: rootFD,
+            components: target.relativeComponents
+        ) else {
+            return .failed("Unable to open the folder safely.")
+        }
+        defer { close(parent.fd) }
+
+        guard FileSystemUtilities.identity(atDirectoryFD: parent.fd, name: parent.leaf) == target.identity else {
+            return .failed("The item changed before it could be moved.")
+        }
+
+        guard let trashFD = Self.openTrash(ofUser: uid, homeDirectory: homeDirectory) else {
+            return .failed("Your Trash could not be opened safely.")
+        }
+        defer { close(trashFD) }
+
+        var parentInfo = stat()
+        var trashInfo = stat()
+        guard fstat(parent.fd, &parentInfo) == 0, fstat(trashFD, &trashInfo) == 0 else {
+            return .failed("Your Trash could not be opened safely.")
+        }
+        guard parentInfo.st_dev == trashInfo.st_dev else {
+            return .failed(Self.otherVolumeMessage)
+        }
+
+        for candidate in Self.trashNames(for: parent.leaf) {
+            let status = parent.leaf.withCString { from in
+                candidate.withCString { to in
+                    renameatx_np(parent.fd, from, trashFD, to, UInt32(RENAME_EXCL))
+                }
+            }
+            if status == 0 {
+                if FileSystemUtilities.identity(atDirectoryFD: trashFD, name: candidate) != target.identity {
+                    NSLog("Moved item does not match the validated item: %@", target.path)
+                }
+                return .moved(
+                    URL(fileURLWithPath: homeDirectory)
+                        .appendingPathComponent(".Trash")
+                        .appendingPathComponent(candidate)
+                        .path
+                )
+            }
+            if errno == EEXIST {
+                continue
+            }
+            if errno == EPERM || errno == EACCES {
+                return .failed(ApplicationThinner.changeNotPermittedMessage)
+            }
+            if errno == EXDEV {
+                return .failed(Self.otherVolumeMessage)
+            }
+            return .failed("The item could not be moved to the Trash.")
+        }
+        return .failed("The Trash already holds too many items with this name.")
+    }
+
+    /// The user's ~/.Trash, only if it is a real folder the user owns.
+    static func openTrash(ofUser uid: uid_t, homeDirectory: String) -> Int32? {
+        let homeFD = open(homeDirectory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard homeFD >= 0 else { return nil }
+        defer { close(homeFD) }
+        var homeInfo = stat()
+        guard fstat(homeFD, &homeInfo) == 0, homeInfo.st_uid == uid else { return nil }
+
+        let trashFD = openat(homeFD, ".Trash", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard trashFD >= 0 else { return nil }
+        var trashInfo = stat()
+        guard fstat(trashFD, &trashInfo) == 0,
+              trashInfo.st_uid == uid,
+              (trashInfo.st_mode & S_IFMT) == S_IFDIR
+        else {
+            close(trashFD)
+            return nil
+        }
+        return trashFD
+    }
+
+    /// "Example.app", then "Example 2.app", "Example 3.app", and so on.
+    static func trashNames(for name: String) -> [String] {
+        let url = URL(fileURLWithPath: name)
+        let ext = url.pathExtension
+        let stem = ext.isEmpty ? name : String(name.dropLast(ext.count + 1))
+        return [name] + (2...100).map { ext.isEmpty ? "\(stem) \($0)" : "\(stem) \($0).\(ext)" }
     }
 }

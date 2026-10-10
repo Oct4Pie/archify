@@ -55,6 +55,7 @@
 		F20000000000000000000007 /* TrashReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000014 /* TrashReview.swift */; };
 		F20000000000000000000008 /* LeftoversView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000015 /* LeftoversView.swift */; };
 		F20000000000000000000009 /* AppRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000016 /* AppRemovalTests.swift */; };
+		F2000000000000000000000A /* HelperPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000013 /* HelperPathValidator.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -451,6 +452,7 @@
 				B249E7BA2C23E219002822CA /* HelperToolManager.swift in Sources */,
 				B2C0EC202C1AB1DB00132B38 /* Extensions.swift in Sources */,
 				B22671EE2C245802006D8ADF /* HelperToolProtocol.swift in Sources */,
+				F2000000000000000000000A /* HelperPathValidator.swift in Sources */,
 				B2962C8B2C6890B200474ED6 /* Version.swift in Sources */,
 				D10000000000000000000011 /* CoreUtilities.swift in Sources */,
 				D10000000000000000000031 /* ApplicationBundleSupport.swift in Sources */,

@@ -16,6 +16,35 @@ struct TrashReviewItem: Identifiable {
     let note: String?
     let refusal: TrashPolicy.Refusal?
     let isPreselected: Bool
+    /// Moved by Archify Helper after an administrator password.
+    var needsPassword = false
+
+    /// A review row for `path`, offering items that need an administrator
+    /// when Archify Helper may move them.
+    static func make(
+        path: String,
+        title: String,
+        detail: String,
+        size: UInt64?,
+        note: String?,
+        policy: TrashPolicy,
+        isPreselected: Bool
+    ) -> TrashReviewItem {
+        let refusal = policy.refusal(for: path)
+        let viaHelper = refusal == .needsAdministrator && policy.canMoveWithHelper(path)
+        return TrashReviewItem(
+            path: path,
+            title: title,
+            detail: detail,
+            size: size,
+            note: viaHelper
+                ? [note, "Needs your administrator password."].compactMap { $0 }.joined(separator: " ")
+                : note,
+            refusal: viaHelper ? nil : refusal,
+            isPreselected: isPreselected,
+            needsPassword: viaHelper
+        )
+    }
 }
 
 /// Everything a removal will touch, shown to the user before anything moves.
@@ -62,12 +91,26 @@ enum TrashAction {
         quitting appPaths: [String],
         completion: @escaping (TrashSummary) -> Void
     ) {
+        // Launch jobs go first so nothing they run is still starting while
+        // its files move; apps go last.
+        let privileged = paths
+            .filter(policy.canMoveWithHelper)
+            .sorted { Self.privilegedOrder($0) < Self.privilegedOrder($1) }
+        let direct = paths.filter { !privileged.contains($0) }
+
         let move = {
+            // Archify Helper may need setting up or approval first.
+            let helperReady = privileged.isEmpty || HelperAccess.shared.ensureReady(retry: {})
             DispatchQueue.global(qos: .userInitiated).async {
                 let stillOpen = RunningApplications.running(in: appPaths)
-                let outcomes: [TrashOutcome]
+                var outcomes: [TrashOutcome]
                 if stillOpen.isEmpty {
-                    outcomes = Trasher(policy: policy).moveToTrash(paths)
+                    outcomes = Trasher(policy: policy).moveToTrash(direct)
+                    outcomes += helperReady
+                        ? Self.moveWithHelper(privileged)
+                        : privileged.map {
+                            TrashOutcome(path: $0, trashedPath: nil, error: "Archify Helper isn't ready. Try again once it is set up.")
+                        }
                 } else {
                     let names = RunningApplications.names(of: stillOpen).joined(separator: ", ")
                     outcomes = paths.map {
@@ -90,6 +133,47 @@ enum TrashAction {
         } else {
             RunningApplications.quit(running, completion: move)
         }
+    }
+
+    private static func privilegedOrder(_ path: String) -> Int {
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+        switch parent {
+        case "LaunchDaemons", "LaunchAgents": return 0
+        case "PrivilegedHelperTools": return 1
+        default: return path.lowercased().hasSuffix(".app") ? 3 : 2
+        }
+    }
+
+    /// Asks Archify Helper to move each item, one at a time. The
+    /// administrator password is asked once and reused for five minutes.
+    /// Runs off the main thread.
+    private static func moveWithHelper(_ paths: [String]) -> [TrashOutcome] {
+        var outcomes: [TrashOutcome] = []
+        for path in paths {
+            let done = DispatchSemaphore(value: 0)
+            var outcome = TrashOutcome(path: path, trashedPath: nil, error: "Archify Helper did not respond.")
+            HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path)) { success, message in
+                outcome = success
+                    ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
+                    : TrashOutcome(path: path, trashedPath: nil, error: message)
+                done.signal()
+            }
+            done.wait()
+            outcomes.append(outcome)
+            if HelperToolManager.isProtectedAppRefusal(outcome.error) {
+                DispatchQueue.main.async {
+                    HelperAccess.shared.present(.fullDiskAccessNeeded, retry: nil)
+                }
+            }
+            // A canceled password prompt means the user said no to the rest.
+            if outcome.error == HelperToolManager.authorizationCanceledMessage {
+                outcomes += paths.dropFirst(outcomes.count).map {
+                    TrashOutcome(path: $0, trashedPath: nil, error: outcome.error)
+                }
+                break
+            }
+        }
+        return outcomes
     }
 }
 

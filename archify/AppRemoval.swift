@@ -31,6 +31,7 @@ struct TrashPolicy {
         case missing
         case needsAdministrator
         case protectedByMacOS
+        case archifyItself
 
         var message: String {
             switch self {
@@ -39,6 +40,7 @@ struct TrashPolicy {
             case .missing: return "No longer exists."
             case .needsAdministrator: return "Needs an administrator. You can move it to the Trash in Finder."
             case .protectedByMacOS: return "Protected by macOS. Turn on Full Disk Access for Archify to remove it."
+            case .archifyItself: return "Archify can't remove itself. Quit it and move it to the Trash in Finder."
             }
         }
     }
@@ -55,6 +57,9 @@ struct TrashPolicy {
         }
         if name.lowercased().hasPrefix("com.apple.") || name.lowercased().hasPrefix("group.com.apple.") {
             return .partOfMacOS
+        }
+        if let ownApplication = Self.ownApplication, Self.realPath(path) == ownApplication {
+            return .archifyItself
         }
         // The parent is resolved, the item itself is not: a symbolic link is
         // moved as a link and never followed.
@@ -82,6 +87,15 @@ struct TrashPolicy {
         }
         return nil
     }
+
+    /// Items that need an administrator but that Archify Helper may move,
+    /// after the user enters an administrator password.
+    func canMoveWithHelper(_ path: String) -> Bool {
+        refusal(for: path) == .needsAdministrator
+            && PrivilegedTrashRules.target(for: path, excludedApplication: Self.ownApplication) != nil
+    }
+
+    private static let ownApplication = realPath(Bundle.main.bundlePath)
 
     static func realPath(_ path: String) -> String? {
         guard let resolved = Darwin.realpath(path, nil) else { return nil }

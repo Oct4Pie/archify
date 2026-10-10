@@ -688,13 +688,13 @@ final class ApplicationsViewModel: ObservableObject {
             } else {
                 note = item.confidence.note
             }
-            return TrashReviewItem(
+            return TrashReviewItem.make(
                 path: item.path,
                 title: item.name,
                 detail: "\(item.category.title) · \(item.displayLocation)",
                 size: item.size,
                 note: note,
-                refusal: policy.refusal(for: item.path),
+                policy: policy,
                 isPreselected: preselect(item)
             )
         }

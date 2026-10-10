@@ -349,6 +349,58 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         }
     }
 
+    func moveItemToTrash(
+        atPath path: String,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard isAuthorized(authorization) else {
+            reply(false, Self.notAuthorizedMessage)
+            NSLog("Rejected unauthorized move-to-Trash request.")
+            return
+        }
+
+        // The item goes to the Trash of the user who asked, never root's.
+        guard let uid = NSXPCConnection.current()?.effectiveUserIdentifier,
+              uid != 0,
+              let account = getpwuid(uid),
+              let home = account.pointee.pw_dir.map({ String(cString: $0) })
+        else {
+            reply(false, "Archify could not find your Trash.")
+            NSLog("Rejected move-to-Trash request without a user.")
+            return
+        }
+
+        let ownApplication = Bundle.main.executablePath.flatMap(PrivilegedTrashRules.enclosingApplication)
+        guard let (target, kind) = PrivilegedTrashRules.target(
+            for: path,
+            excludedApplication: ownApplication
+        ) else {
+            reply(false, "Archify can only remove apps, and files they installed in /Library.")
+            NSLog("Rejected move-to-Trash request: %@", path)
+            return
+        }
+
+        beginActivity(connection: false)
+        defer { endActivity(connection: false) }
+
+        // Stop a launchd job before its property list moves, so it does not
+        // keep running or restart from the Trash.
+        if case .launchdJob(let isDaemon) = kind {
+            let domain = isDaemon ? "system" : "gui/\(uid)"
+            _ = Self.runLaunchctl(["bootout", domain, target.path])
+        }
+
+        switch SecureTrashMover().move(target, toTrashOfUser: uid, homeDirectory: home) {
+        case .moved(let trashedPath):
+            NSLog("Moved to the Trash: %@", target.path)
+            reply(true, trashedPath)
+        case .failed(let message):
+            NSLog("Failed to move %@ to the Trash: %@", target.path, message)
+            reply(false, message)
+        }
+    }
+
     func retireLegacyHelper(
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void

@@ -7,6 +7,7 @@ enum UtilityType: String, CaseIterable {
     case langCleaner = "Languages"
     case batchProcessor = "Optimize Apps"
     case applications = "Applications"
+    case leftovers = "Leftovers"
 
     var icon: String {
         switch self {
@@ -15,6 +16,7 @@ enum UtilityType: String, CaseIterable {
         case .langCleaner: return "globe"
         case .batchProcessor: return "square.stack.3d.up"
         case .applications: return "square.grid.2x2"
+        case .leftovers: return "trash"
         }
     }
 
@@ -30,6 +32,8 @@ enum UtilityType: String, CaseIterable {
             return "Trim selected installed apps in place"
         case .applications:
             return "See everything each app stores on your Mac"
+        case .leftovers:
+            return "Find files left behind by removed apps, and old installers"
         }
     }
 
@@ -39,7 +43,8 @@ enum UtilityType: String, CaseIterable {
     ]
 
     static let manageTools: [UtilityType] = [
-        .applications
+        .applications,
+        .leftovers
     ]
 
     static let utilityTools: [UtilityType] = [
@@ -225,6 +230,8 @@ struct ContentView: View {
             BatchProcessingView()
         case .applications:
             ApplicationsView()
+        case .leftovers:
+            LeftoversView()
         }
     }
 }
@@ -283,5 +290,6 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(BatchProcessing())
             .environmentObject(SizeCalculation())
             .environmentObject(ApplicationsViewModel())
+            .environmentObject(LeftoversViewModel())
     }
 }

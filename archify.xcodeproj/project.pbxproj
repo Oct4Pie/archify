@@ -50,6 +50,11 @@
 		F20000000000000000000002 /* AppFootprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000010 /* AppFootprint.swift */; };
 		F20000000000000000000003 /* ApplicationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000011 /* ApplicationsView.swift */; };
 		F20000000000000000000004 /* AppFootprintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000012 /* AppFootprintTests.swift */; };
+		F20000000000000000000005 /* AppRemoval.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000013 /* AppRemoval.swift */; };
+		F20000000000000000000006 /* AppRemoval.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000013 /* AppRemoval.swift */; };
+		F20000000000000000000007 /* TrashReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000014 /* TrashReview.swift */; };
+		F20000000000000000000008 /* LeftoversView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000015 /* LeftoversView.swift */; };
+		F20000000000000000000009 /* AppRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000016 /* AppRemovalTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -152,6 +157,10 @@
 		F20000000000000000000010 /* AppFootprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFootprint.swift; sourceTree = "<group>"; };
 		F20000000000000000000011 /* ApplicationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationsView.swift; sourceTree = "<group>"; };
 		F20000000000000000000012 /* AppFootprintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFootprintTests.swift; sourceTree = "<group>"; };
+		F20000000000000000000013 /* AppRemoval.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRemoval.swift; sourceTree = "<group>"; };
+		F20000000000000000000014 /* TrashReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashReview.swift; sourceTree = "<group>"; };
+		F20000000000000000000015 /* LeftoversView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeftoversView.swift; sourceTree = "<group>"; };
+		F20000000000000000000016 /* AppRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRemovalTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -247,6 +256,9 @@
 				B2C0EC3A2C1AEE5800132B38 /* UniversalApps.swift */,
 				F20000000000000000000010 /* AppFootprint.swift */,
 				F20000000000000000000011 /* ApplicationsView.swift */,
+				F20000000000000000000013 /* AppRemoval.swift */,
+				F20000000000000000000014 /* TrashReview.swift */,
+				F20000000000000000000015 /* LeftoversView.swift */,
 				B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */,
 				B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */,
 				B2C0EC3C2C1AF49A00132B38 /* AppProcessingView.swift */,
@@ -267,6 +279,7 @@
 			children = (
 				D10000000000000000000021 /* CoreUtilitiesTests.swift */,
 				F20000000000000000000012 /* AppFootprintTests.swift */,
+				F20000000000000000000016 /* AppRemovalTests.swift */,
 				D10000000000000000000022 /* HelperPathValidatorTests.swift */,
 				D10000000000000000000034 /* ApplicationBundleSupportTests.swift */,
 			);
@@ -411,6 +424,8 @@
 				D10000000000000000000035 /* ApplicationBundleSupportTests.swift in Sources */,
 				F20000000000000000000002 /* AppFootprint.swift in Sources */,
 				F20000000000000000000004 /* AppFootprintTests.swift in Sources */,
+				F20000000000000000000006 /* AppRemoval.swift in Sources */,
+				F20000000000000000000009 /* AppRemovalTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -452,6 +467,9 @@
 				B2C0EC3B2C1AEE5800132B38 /* UniversalApps.swift in Sources */,
 				F20000000000000000000001 /* AppFootprint.swift in Sources */,
 				F20000000000000000000003 /* ApplicationsView.swift in Sources */,
+				F20000000000000000000005 /* AppRemoval.swift in Sources */,
+				F20000000000000000000007 /* TrashReview.swift in Sources */,
+				F20000000000000000000008 /* LeftoversView.swift in Sources */,
 				B2C0EC3F2C1AF5DD00132B38 /* SizeCalculationView.swift in Sources */,
 				B2C0EC1C2C1AB17500132B38 /* FileOperations.swift in Sources */,
 				B22648CE2C29B6AF00A54ADB /* SizeCalculation.swift in Sources */,

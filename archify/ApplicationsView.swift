@@ -9,6 +9,7 @@ import SwiftUI
 struct ApplicationsView: View {
     @EnvironmentObject var viewModel: ApplicationsViewModel
     @State private var expandedApps: Set<String> = []
+    @State private var review: TrashReview?
 
     var body: some View {
         ArchifyPage {
@@ -28,6 +29,11 @@ struct ApplicationsView: View {
                 notices
                 filterCard
                 appListCard
+            }
+        }
+        .sheet(item: $review) { review in
+            TrashReviewSheet(review: review) { paths in
+                viewModel.moveToTrash(paths, review: review)
             }
         }
     }
@@ -102,6 +108,18 @@ struct ApplicationsView: View {
 
     @ViewBuilder
     private var notices: some View {
+        if viewModel.isRemoving {
+            ArchifyProgressCard(title: "Moving to the Trash…", detail: "")
+        }
+
+        if let summary = viewModel.lastSummary {
+            ArchifyNotice(
+                title: summary.title,
+                message: summary.message,
+                kind: summary.failed.isEmpty ? .success : .warning
+            )
+        }
+
         if viewModel.wasStopped {
             ArchifyNotice(
                 title: "Scan canceled",
@@ -188,7 +206,10 @@ struct ApplicationsView: View {
                         AppFootprintRow(
                             footprint: footprint,
                             isUnused: viewModel.isUnused(footprint),
-                            isExpanded: expansion(for: footprint.id)
+                            isExpanded: expansion(for: footprint.id),
+                            isBusy: viewModel.isRemoving,
+                            uninstall: { review = viewModel.uninstallReview(for: footprint) },
+                            reset: { review = viewModel.resetReview(for: footprint) }
                         )
 
                         if footprint.id != apps.last?.id {
@@ -218,6 +239,9 @@ private struct AppFootprintRow: View {
     let footprint: AppFootprint
     let isUnused: Bool
     @Binding var isExpanded: Bool
+    let isBusy: Bool
+    let uninstall: () -> Void
+    let reset: () -> Void
 
     var body: some View {
         ArchifyDisclosure(isExpanded: $isExpanded) {
@@ -332,6 +356,17 @@ private struct AppFootprintRow: View {
                 Text("Apps from Apple are part of macOS, so only the app itself is shown.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Uninstall…", action: uninstall)
+                    if footprint.items.contains(where: { $0.category != .application }) {
+                        Button("Reset…", action: reset)
+                            .help("Remove this app's caches, logs, and settings, and keep the app.")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+                .padding(.top, 4)
             }
         }
     }
@@ -496,7 +531,13 @@ final class ApplicationsViewModel: ObservableObject {
     @Published var vendor: String?
     @Published var sortOrder: SortOrder = .size
 
+    @Published private(set) var isRemoving = false
+    @Published private(set) var lastSummary: TrashSummary?
+
     let control = RunControl()
+    /// Folders the scanned apps are in. Only apps directly inside one of
+    /// them may be moved to the Trash.
+    private var applicationDirectories: [String] = []
     /// Spotlight records when apps are opened. When it has no record for
     /// most apps, it is probably turned off, so a missing date means nothing.
     private var hasUsageRecords = true
@@ -511,8 +552,13 @@ final class ApplicationsViewModel: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async {
             let footprints = self.measureApplications()
+            let directories = Set(footprints.map {
+                URL(fileURLWithPath: $0.app.path).deletingLastPathComponent().path
+            })
             DispatchQueue.main.async {
                 self.footprints = footprints
+                self.applicationDirectories = directories.sorted()
+                self.lastSummary = nil
                 let recorded = footprints.filter { $0.app.lastUsed != nil }.count
                 self.hasUsageRecords = recorded * 2 >= footprints.count
                 self.wasStopped = self.control.isCanceled
@@ -591,6 +637,96 @@ final class ApplicationsViewModel: ObservableObject {
                 footprint.duplicatePaths = paths.map(\.1).filter { $0 != footprint.app.path }.sorted()
             }
             return footprint
+        }
+    }
+
+    // MARK: - Removal
+
+    private var trashPolicy: TrashPolicy {
+        TrashPolicy(
+            allowedDirectories: AppFootprintScanner().locations.map(\.directory.path),
+            applicationDirectories: applicationDirectories
+        )
+    }
+
+    func uninstallReview(for footprint: AppFootprint) -> TrashReview {
+        review(
+            for: footprint,
+            title: "Uninstall \(footprint.app.name)?",
+            message: "The app and the data that belongs only to it move to the Trash. Items shared with other apps or matched by name only are not selected.",
+            actionTitle: "Move to Trash",
+            items: footprint.items,
+            preselect: { $0.confidence == .exact }
+        )
+    }
+
+    func resetReview(for footprint: AppFootprint) -> TrashReview {
+        let resettable: Set<FootprintCategory> = [.caches, .logs, .preferences]
+        return review(
+            for: footprint,
+            title: "Reset \(footprint.app.name)?",
+            message: "The app's caches, logs, and settings move to the Trash, so it starts fresh the next time you open it. The app itself is kept.",
+            actionTitle: "Move to Trash",
+            items: footprint.items.filter { $0.category != .application },
+            preselect: { $0.confidence == .exact && resettable.contains($0.category) }
+        )
+    }
+
+    private func review(
+        for footprint: AppFootprint,
+        title: String,
+        message: String,
+        actionTitle: String,
+        items: [FootprintItem],
+        preselect: (FootprintItem) -> Bool
+    ) -> TrashReview {
+        let policy = trashPolicy
+        let reviewItems = items.map { item in
+            let note: String?
+            if item.category == .containers || item.category == .applicationSupport {
+                note = [item.confidence.note, "May contain your documents."].compactMap { $0 }.joined(separator: " ")
+            } else {
+                note = item.confidence.note
+            }
+            return TrashReviewItem(
+                path: item.path,
+                title: item.name,
+                detail: "\(item.category.title) · \(item.displayLocation)",
+                size: item.size,
+                note: note,
+                refusal: policy.refusal(for: item.path),
+                isPreselected: preselect(item)
+            )
+        }
+        return TrashReview(
+            title: title,
+            message: message,
+            actionTitle: actionTitle,
+            items: reviewItems,
+            appPaths: [footprint.app.path],
+            policy: policy
+        )
+    }
+
+    func moveToTrash(_ paths: [String], review: TrashReview) {
+        guard !isRemoving, !paths.isEmpty else { return }
+        isRemoving = true
+        lastSummary = nil
+        let sizes = Dictionary(
+            review.items.map { ($0.path, $0.size ?? 0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        TrashAction.run(paths, sizes: sizes, policy: review.policy, quitting: review.appPaths) { summary in
+            let moved = Set(summary.moved.map(\.path))
+            self.footprints = self.footprints
+                .filter { !moved.contains($0.app.path) }
+                .map { footprint in
+                    var footprint = footprint
+                    footprint.items.removeAll { moved.contains($0.path) }
+                    return footprint
+                }
+            self.lastSummary = summary
+            self.isRemoving = false
         }
     }
 

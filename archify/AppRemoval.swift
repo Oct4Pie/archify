@@ -1,0 +1,529 @@
+//
+//  AppRemoval.swift
+//  archify
+//
+
+import Foundation
+
+/// Decides whether Archify may move an item to the Trash. Only items
+/// directly inside a folder Archify scanned qualify, so a stale or edited
+/// path can never reach anything else.
+struct TrashPolicy {
+    /// Folders whose direct children may be moved to the Trash.
+    let allowedDirectories: [String]
+    /// Folders whose direct children may be moved only if they are apps.
+    let applicationDirectories: [String]
+    let fileManager: FileManager
+
+    init(
+        allowedDirectories: [String],
+        applicationDirectories: [String] = [],
+        fileManager: FileManager = .default
+    ) {
+        self.allowedDirectories = allowedDirectories.compactMap(Self.realPath)
+        self.applicationDirectories = applicationDirectories.compactMap(Self.realPath)
+        self.fileManager = fileManager
+    }
+
+    enum Refusal: Equatable {
+        case outsideScannedFolders
+        case partOfMacOS
+        case missing
+        case needsAdministrator
+        case protectedByMacOS
+
+        var message: String {
+            switch self {
+            case .outsideScannedFolders: return "Not in a folder Archify manages."
+            case .partOfMacOS: return "Part of macOS."
+            case .missing: return "No longer exists."
+            case .needsAdministrator: return "Needs an administrator. You can move it to the Trash in Finder."
+            case .protectedByMacOS: return "Protected by macOS. Turn on Full Disk Access for Archify to remove it."
+            }
+        }
+    }
+
+    /// Nil when the item may be moved to the Trash.
+    func refusal(for path: String) -> Refusal? {
+        let url = URL(fileURLWithPath: path)
+        let name = url.lastPathComponent
+        guard path.hasPrefix("/"),
+              url.standardized.path == path,
+              !name.isEmpty, name != ".", name != ".."
+        else {
+            return .outsideScannedFolders
+        }
+        if name.lowercased().hasPrefix("com.apple.") || name.lowercased().hasPrefix("group.com.apple.") {
+            return .partOfMacOS
+        }
+        // The parent is resolved, the item itself is not: a symbolic link is
+        // moved as a link and never followed.
+        guard let parent = Self.realPath(url.deletingLastPathComponent().path) else {
+            return .missing
+        }
+        let isApplication = applicationDirectories.contains(parent)
+            && url.pathExtension.lowercased() == "app"
+        guard allowedDirectories.contains(parent) || isApplication else {
+            return .outsideScannedFolders
+        }
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            return .missing
+        }
+        if isApplication, (info.st_mode & S_IFMT) != S_IFDIR {
+            return .outsideScannedFolders
+        }
+        // Moving an item needs write access to the folder it is in, and
+        // to the item itself when it is a folder. macOS privacy protection
+        // reports EPERM; ordinary file permissions report EACCES.
+        for target in (info.st_mode & S_IFMT) == S_IFDIR ? [parent, path] : [parent]
+        where access(target, W_OK) != 0 {
+            return errno == EPERM ? .protectedByMacOS : .needsAdministrator
+        }
+        return nil
+    }
+
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = Darwin.realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+
+struct TrashOutcome {
+    let path: String
+    /// Where the item went, or nil when it was not moved.
+    let trashedPath: String?
+    let error: String?
+
+    var succeeded: Bool { trashedPath != nil }
+}
+
+/// Moves items to the Trash, so every removal can be undone from Finder.
+struct Trasher {
+    let policy: TrashPolicy
+    var fileManager: FileManager = .default
+    /// Stops a launchd job before its property list goes to the Trash.
+    var stopLaunchAgent: (String) -> Void = Trasher.bootOutLaunchAgent
+
+    func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
+        paths.map { path in
+            if let refusal = policy.refusal(for: path) {
+                return TrashOutcome(path: path, trashedPath: nil, error: refusal.message)
+            }
+            if Self.isUserLaunchAgent(path) {
+                stopLaunchAgent(path)
+            }
+            do {
+                var trashed: NSURL?
+                try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
+                return TrashOutcome(path: path, trashedPath: trashed?.path ?? path, error: nil)
+            } catch {
+                return TrashOutcome(path: path, trashedPath: nil, error: error.localizedDescription)
+            }
+        }
+    }
+
+    static func isUserLaunchAgent(_ path: String) -> Bool {
+        let agents = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents").path
+        return URL(fileURLWithPath: path).deletingLastPathComponent().path == agents
+            && path.hasSuffix(".plist")
+    }
+
+    static func bootOutLaunchAgent(_ path: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["bootout", "gui/\(getuid())", path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        // Not loaded is fine: the job is about to be removed either way.
+        try? process.run()
+        process.waitUntilExit()
+    }
+}
+
+// MARK: - Leftovers
+
+/// Data in the user's Library named after an app that is no longer on the
+/// Mac. Only folders whose entries are named after bundle identifiers are
+/// searched, so every match is tied to one identifier.
+struct LeftoverGroup: Identifiable, Hashable {
+    var id: String { identifier }
+    let identifier: String
+    let items: [FootprintItem]
+    /// Changed recently, so something may still be using it.
+    let isRecentlyModified: Bool
+    /// An installed app comes from the same developer, so this may be a
+    /// part of it, or data its apps share.
+    let sharesDeveloper: Bool
+    /// Only apps have sandbox containers, saved window state, or app
+    /// scripts. Without one, the data may come from a command-line tool or
+    /// a framework that is still in use.
+    let hasAppEvidence: Bool
+
+    var size: UInt64 { items.reduce(0) { $0 + ($1.size ?? 0) } }
+
+    /// Safe to select without the user looking closer.
+    var isRecommended: Bool { !isRecentlyModified && !sharesDeveloper && hasAppEvidence }
+
+    var caution: String? {
+        if isRecentlyModified { return "Changed recently" }
+        if sharesDeveloper { return "Same developer as an installed app" }
+        if !hasAppEvidence { return "May belong to a tool, not an app" }
+        return nil
+    }
+}
+
+struct LeftoverScanner {
+    let homeLibrary: URL
+    let fileManager: FileManager
+    /// Data changed within this interval is never preselected.
+    static let recentInterval: TimeInterval = 14 * 24 * 60 * 60
+
+    init(
+        homeLibrary: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library", isDirectory: true),
+        fileManager: FileManager = .default
+    ) {
+        self.homeLibrary = homeLibrary
+        self.fileManager = fileManager
+    }
+
+    var locations: [(directory: URL, category: FootprintCategory)] {
+        [
+            ("Application Support", FootprintCategory.applicationSupport),
+            ("Application Scripts", .applicationSupport),
+            ("Containers", .containers),
+            ("Caches", .caches),
+            ("HTTPStorages", .caches),
+            ("WebKit", .caches),
+            ("Cookies", .caches),
+            ("Preferences", .preferences),
+            ("Saved Application State", .preferences),
+            ("Logs", .logs)
+        ].map { (homeLibrary.appendingPathComponent($0.0, isDirectory: true), $0.1) }
+    }
+
+    var launchAgentsDirectory: URL {
+        homeLibrary.appendingPathComponent("LaunchAgents", isDirectory: true)
+    }
+
+    /// Data written by macOS, developer tools, and frameworks that many apps
+    /// include. It is never listed.
+    static let excludedNamespaces = [
+        "com.apple.", "group.", "systemgroup.", "org.cups.", "org.swift.", "net.java.",
+        "org.python.", "org.sparkle-project.", "com.google.keystone.", "com.crashlytics.",
+        "io.branch.", "com.segment.", "com.google.gmp.", "org.webkit.", "org.chromium.",
+        "com.github.", "org.nodejs.", "homebrew.", "groups."
+    ]
+    private static let fileExtensions: Set<String> = [
+        "log", "txt", "json", "db", "sqlite", "lock", "pid", "out", "err", "tmp", "dat", "bin", "cache", "xml"
+    ]
+
+    /// `com.example.App.plist` → `com.example.App`, if the entry is named
+    /// like a bundle identifier with at least three parts. Team identifier
+    /// and Mac Catalyst prefixes are removed.
+    static func identifier(ofEntry entry: String) -> String? {
+        var name = entry
+        for suffix in [".plist", ".savedState", ".binarycookies"] where name.hasSuffix(suffix) {
+            name.removeLast(suffix.count)
+            break
+        }
+        if let dot = name.firstIndex(of: "."),
+           name.distance(from: name.startIndex, to: dot) == 10,
+           name[..<dot].allSatisfy({ ($0.isUppercase || $0.isNumber) && $0.isASCII }) {
+            name = String(name[name.index(after: dot)...])
+        }
+        if name.lowercased().hasPrefix("maccatalyst.") {
+            name.removeFirst("maccatalyst.".count)
+        }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 3,
+              let last = parts.last, !fileExtensions.contains(last.lowercased()),
+              parts.allSatisfy({ part in
+                  !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+              }),
+              parts[0].allSatisfy({ $0.isASCII })
+        else {
+            return nil
+        }
+        let lowered = name.lowercased()
+        if excludedNamespaces.contains(where: { lowered.hasPrefix($0) }) {
+            return nil
+        }
+        return name
+    }
+
+    /// True when `identifier` belongs to, or is shared by, a known app:
+    /// either it starts with a known identifier, or a known identifier
+    /// starts with it (data for a suite of apps).
+    static func isKnown(_ identifier: String, known: Set<String>) -> Bool {
+        let lowered = identifier.lowercased()
+        var parts = lowered.split(separator: ".")
+        while parts.count >= 2 {
+            if known.contains(parts.joined(separator: ".")) { return true }
+            parts.removeLast()
+        }
+        let prefix = lowered + "."
+        return known.contains { $0.hasPrefix(prefix) }
+    }
+
+    /// Leftover data, grouped by identifier. `knownIdentifiers` must hold the
+    /// lowercased identifier of every app and app component on the Mac.
+    ///
+    /// `isInstalled` is asked about each candidate as a second check, such
+    /// as whether macOS has an app registered under that identifier.
+    func leftovers(
+        knownIdentifiers: Set<String>,
+        isInstalled: (String) -> Bool = { _ in false },
+        now: Date = Date()
+    ) -> [LeftoverGroup] {
+        var groups: [String: [(path: String, category: FootprintCategory)]] = [:]
+        var names: [String: String] = [:]
+
+        for location in locations {
+            let entries = (try? fileManager.contentsOfDirectory(atPath: location.directory.path)) ?? []
+            for entry in entries {
+                guard let identifier = Self.identifier(ofEntry: entry),
+                      !Self.isKnown(identifier, known: knownIdentifiers)
+                else { continue }
+                let key = identifier.lowercased()
+                names[key] = names[key] ?? identifier
+                groups[key, default: []].append(
+                    (location.directory.appendingPathComponent(entry).path, location.category)
+                )
+            }
+        }
+
+        // A launch agent is a leftover only when it runs something from an
+        // app that is gone.
+        let agents = (try? fileManager.contentsOfDirectory(atPath: launchAgentsDirectory.path)) ?? []
+        for entry in agents where entry.hasSuffix(".plist") {
+            let path = launchAgentsDirectory.appendingPathComponent(entry).path
+            guard let job = LaunchJob(contentsOf: URL(fileURLWithPath: path)),
+                  let program = job.program,
+                  let range = program.range(of: ".app/"),
+                  !fileManager.fileExists(atPath: String(program[..<range.lowerBound]) + ".app"),
+                  let identifier = Self.identifier(ofEntry: entry),
+                  !Self.isKnown(identifier, known: knownIdentifiers)
+            else { continue }
+            let key = identifier.lowercased()
+            names[key] = names[key] ?? identifier
+            groups[key, default: []].append((path, .backgroundItems))
+        }
+
+        for (key, name) in names where isInstalled(name) {
+            groups[key] = nil
+        }
+        let developers = Set(knownIdentifiers.map(Self.developer))
+        let appEvidence: Set<String> = ["Containers", "Saved Application State", "Application Scripts"]
+        let scanner = AppFootprintScanner(homeLibrary: homeLibrary, fileManager: fileManager, lastUsedDate: { _ in nil })
+        return groups.map { key, entries in
+            var recent = false
+            let items = entries.map { entry -> FootprintItem in
+                if let modified = Self.latestModification(of: entry.path, fileManager: fileManager),
+                   now.timeIntervalSince(modified) < Self.recentInterval {
+                    recent = true
+                }
+                let measured = scanner.measure(path: entry.path)
+                return FootprintItem(
+                    path: entry.path,
+                    category: entry.category,
+                    confidence: .exact,
+                    size: measured.size,
+                    isComplete: measured.isComplete
+                )
+            }
+            return LeftoverGroup(
+                identifier: names[key] ?? key,
+                items: items,
+                isRecentlyModified: recent,
+                sharesDeveloper: developers.contains(Self.developer(of: key)),
+                hasAppEvidence: entries.contains {
+                    appEvidence.contains(URL(fileURLWithPath: $0.path).deletingLastPathComponent().lastPathComponent)
+                }
+            )
+        }
+        .sorted { $0.size > $1.size }
+    }
+
+    /// `com.example.app` → `com.example`.
+    static func developer(of identifier: String) -> String {
+        identifier.lowercased().split(separator: ".").prefix(2).joined(separator: ".")
+    }
+
+    /// The newest modification date of the item or, for a folder, of its
+    /// direct contents, which is where apps write.
+    static func latestModification(of path: String, fileManager: FileManager) -> Date? {
+        var dates: [Date] = []
+        if let date = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date {
+            dates.append(date)
+        }
+        for child in (try? fileManager.contentsOfDirectory(atPath: path)) ?? [] {
+            let childPath = (path as NSString).appendingPathComponent(child)
+            if let date = (try? fileManager.attributesOfItem(atPath: childPath))?[.modificationDate] as? Date {
+                dates.append(date)
+            }
+        }
+        return dates.max()
+    }
+}
+
+/// Every app on the Mac that Spotlight knows about, with the identifiers of
+/// the extensions, helpers, and login items inside it.
+enum KnownApplications {
+    struct Result {
+        let identifiers: Set<String>
+        let applicationCount: Int
+    }
+
+    /// Nil when Spotlight is unavailable or misses apps Archify found
+    /// itself: then data could be mistaken for leftovers of an app that is
+    /// still installed somewhere Spotlight does not look.
+    static func find(including discoveredPaths: [String]) -> Result? {
+        guard let spotlightPaths = spotlightApplicationPaths() else { return nil }
+        let indexed = Set(spotlightPaths)
+        let missed = discoveredPaths.filter { !indexed.contains($0) }.count
+        guard !discoveredPaths.isEmpty, missed * 10 <= discoveredPaths.count else { return nil }
+        let paths = indexed.union(discoveredPaths)
+        var identifiers = Set<String>()
+        for path in paths {
+            identifiers.formUnion(bundleIdentifiers(inApplication: path))
+        }
+        return Result(identifiers: identifiers, applicationCount: paths.count)
+    }
+
+    static func spotlightApplicationPaths() -> [String]? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+        process.arguments = ["kMDItemContentType == 'com.apple.application-bundle'"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+            .split(separator: "\n")
+            .map(String.init)
+            .filter { $0.hasSuffix(".app") }
+    }
+
+    /// The app's identifier and those of bundles it ships inside it.
+    static func bundleIdentifiers(inApplication path: String) -> Set<String> {
+        var identifiers = Set<String>()
+        func add(_ bundlePath: String) {
+            let info = ApplicationBundleInfo.infoDictionary(ofApplication: bundlePath)
+                ?? NSDictionary(contentsOfFile: bundlePath + "/Info.plist") as? [String: Any]
+            if let id = info?["CFBundleIdentifier"] as? String, !id.isEmpty {
+                identifiers.insert(id.lowercased())
+            }
+        }
+        add(path)
+        for folder in ["Contents/PlugIns", "Contents/Library/LoginItems", "Contents/Library/LaunchServices",
+                       "Contents/Library/SystemExtensions", "Contents/Helpers", "Contents/Frameworks",
+                       "WrappedBundle/PlugIns", "WrappedBundle/Extensions"] {
+            let directory = (path as NSString).appendingPathComponent(folder)
+            for entry in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {
+                let ext = (entry as NSString).pathExtension.lowercased()
+                if ["app", "appex", "xpc", "systemextension", "framework"].contains(ext) || ext.isEmpty {
+                    add((directory as NSString).appendingPathComponent(entry))
+                }
+            }
+        }
+        return identifiers
+    }
+}
+
+// MARK: - Installers
+
+struct InstallerFile: Identifiable, Hashable {
+    var id: String { path }
+    let path: String
+    let size: UInt64
+    let modified: Date?
+    /// The name of an installed app this installer appears to be for.
+    let installedApp: String?
+
+    var name: String { URL(fileURLWithPath: path).lastPathComponent }
+}
+
+struct InstallerScanner {
+    static let extensions: Set<String> = ["dmg", "pkg", "mpkg", "xip"]
+    let roots: [URL]
+    let fileManager: FileManager
+
+    init(
+        roots: [URL] = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+        ],
+        fileManager: FileManager = .default
+    ) {
+        self.roots = roots
+        self.fileManager = fileManager
+    }
+
+    /// The folders searched: each root and the folders directly inside it.
+    func directories() -> [URL] {
+        roots.flatMap { root -> [URL] in
+            let children = (try? fileManager.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            let folders = children.filter {
+                let values = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
+                return values?.isDirectory == true && values?.isSymbolicLink != true && values?.isPackage != true
+            }
+            return [root] + folders
+        }
+    }
+
+    func installers(installedAppNames: [String]) -> [InstallerFile] {
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .totalFileAllocatedSizeKey, .contentModificationDateKey, .isDirectoryKey]
+        let scanner = AppFootprintScanner(lastUsedDate: { _ in nil })
+        var result: [InstallerFile] = []
+        for directory in directories() {
+            let entries = (try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for url in entries where Self.extensions.contains(url.pathExtension.lowercased()) {
+                guard let values = try? url.resourceValues(forKeys: keys), values.isSymbolicLink != true else { continue }
+                // Some installer packages are folders.
+                let size = values.isDirectory == true
+                    ? scanner.measure(path: url.path).size ?? 0
+                    : UInt64(values.totalFileAllocatedSize ?? 0)
+                result.append(
+                    InstallerFile(
+                        path: url.path,
+                        size: size,
+                        modified: values.contentModificationDate,
+                        installedApp: Self.matchingApp(forInstaller: url.lastPathComponent, appNames: installedAppNames)
+                    )
+                )
+            }
+        }
+        return result.sorted { $0.size > $1.size }
+    }
+
+    /// "Visual-Studio-Code-1.2.dmg" matches "Visual Studio Code".
+    static func matchingApp(forInstaller fileName: String, appNames: [String]) -> String? {
+        let installer = normalized((fileName as NSString).deletingPathExtension)
+        return appNames
+            .filter { normalized($0).count >= 3 && installer.hasPrefix(normalized($0)) }
+            .max { normalized($0).count < normalized($1).count }
+    }
+
+    private static func normalized(_ name: String) -> String {
+        name.lowercased().filter { $0.isLetter }
+    }
+}

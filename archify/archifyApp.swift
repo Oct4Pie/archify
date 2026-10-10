@@ -14,6 +14,7 @@ struct archifyApp: App {
     @StateObject var batchProcessing = BatchProcessing()
     @StateObject var sizeCalculation = SizeCalculation()
     @StateObject var applications = ApplicationsViewModel()
+    @StateObject var leftovers = LeftoversViewModel()
     @StateObject var updateManager = UpdateManager()
 
     var body: some Scene {
@@ -24,6 +25,7 @@ struct archifyApp: App {
                 .environmentObject(batchProcessing)
                 .environmentObject(sizeCalculation)
                 .environmentObject(applications)
+                .environmentObject(leftovers)
         }
         .windowStyle(HiddenTitleBarWindowStyle())
         .commands {

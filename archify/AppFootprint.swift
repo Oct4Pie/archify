@@ -108,7 +108,7 @@ struct AppFootprint: Identifiable {
     let app: InstalledApplication
     let appType: String
     let architectures: [String]
-    let items: [FootprintItem]
+    var items: [FootprintItem]
     /// Other copies of the same app found on this Mac.
     var duplicatePaths: [String] = []
 
@@ -219,9 +219,7 @@ struct AppFootprintScanner {
 
     func application(atPath path: String) -> InstalledApplication {
         let url = URL(fileURLWithPath: path, isDirectory: true)
-        let info = NSDictionary(
-            contentsOf: url.appendingPathComponent("Contents/Info.plist")
-        ) as? [String: Any] ?? [:]
+        let info = ApplicationBundleInfo.infoDictionary(ofApplication: path) ?? [:]
         let fileName = url.deletingPathExtension().lastPathComponent
         let bundleIdentifier = (info["CFBundleIdentifier"] as? String)
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -239,6 +237,8 @@ struct AppFootprintScanner {
             source = .apple
         } else if fileManager.fileExists(
             atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path
+        ) || fileManager.fileExists(
+            atPath: url.appendingPathComponent("Wrapper/iTunesMetadata.plist").path
         ) {
             source = .appStore
         } else {
@@ -529,6 +529,22 @@ struct AppFootprintScanner {
                 if $0.category != $1.category { return $0.category < $1.category }
                 return ($0.size ?? 0) > ($1.size ?? 0)
             }
+    }
+}
+
+/// Reads an app's Info.plist. iPhone and iPad apps installed on a Mac keep
+/// theirs inside a wrapper rather than in Contents.
+enum ApplicationBundleInfo {
+    static let infoPaths = ["Contents/Info.plist", "WrappedBundle/Info.plist"]
+
+    static func infoDictionary(ofApplication path: String) -> [String: Any]? {
+        for infoPath in infoPaths {
+            let url = URL(fileURLWithPath: path).appendingPathComponent(infoPath)
+            if let info = NSDictionary(contentsOf: url) as? [String: Any] {
+                return info
+            }
+        }
+        return nil
     }
 }
 

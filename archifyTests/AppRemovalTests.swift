@@ -1,0 +1,263 @@
+import Foundation
+import XCTest
+
+/// Records what would go to the Trash instead of moving it.
+private final class RecordingFileManager: FileManager {
+    var trashed: [String] = []
+
+    override func trashItem(at url: URL, resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+        trashed.append(url.path)
+        outResultingURL?.pointee = NSURL(fileURLWithPath: "/Trash/" + url.lastPathComponent)
+    }
+}
+
+final class TrashPolicyTests: XCTestCase {
+    private var root: URL!
+    private var caches: URL!
+    private var applications: URL!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: TrashPolicy.realPath(NSTemporaryDirectory())!)
+            .appendingPathComponent("TrashPolicyTests-\(UUID().uuidString)", isDirectory: true)
+        caches = root.appendingPathComponent("Library/Caches", isDirectory: true)
+        applications = root.appendingPathComponent("Applications", isDirectory: true)
+        for directory in [caches!, applications!] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+    }
+
+    override func tearDownWithError() throws {
+        if let enumerator = FileManager.default.enumerator(atPath: root.path) {
+            for case let path as String in enumerator {
+                chmod(root.appendingPathComponent(path).path, 0o755)
+            }
+        }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private var policy: TrashPolicy {
+        TrashPolicy(allowedDirectories: [caches.path], applicationDirectories: [applications.path])
+    }
+
+    private func makeDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    func testAllowsOnlyDirectChildrenOfScannedFolders() throws {
+        let item = caches.appendingPathComponent("com.example.App")
+        let nested = item.appendingPathComponent("inner")
+        try makeDirectory(nested)
+
+        XCTAssertNil(policy.refusal(for: item.path))
+        XCTAssertEqual(policy.refusal(for: nested.path), .outsideScannedFolders)
+        XCTAssertEqual(policy.refusal(for: caches.path), .outsideScannedFolders)
+        XCTAssertEqual(policy.refusal(for: caches.path + "/../Caches/com.example.App"), .outsideScannedFolders)
+        XCTAssertEqual(policy.refusal(for: "relative/com.example.App"), .outsideScannedFolders)
+    }
+
+    func testRefusesMacOSDataAndMissingItems() throws {
+        let apple = caches.appendingPathComponent("com.apple.Safari")
+        try makeDirectory(apple)
+
+        XCTAssertEqual(policy.refusal(for: apple.path), .partOfMacOS)
+        XCTAssertEqual(policy.refusal(for: caches.appendingPathComponent("missing").path), .missing)
+    }
+
+    func testApplicationFoldersAllowOnlyApps() throws {
+        let app = applications.appendingPathComponent("Example.app")
+        let other = applications.appendingPathComponent("Notes.txt")
+        try makeDirectory(app)
+        try Data().write(to: other)
+
+        XCTAssertNil(policy.refusal(for: app.path))
+        XCTAssertEqual(policy.refusal(for: other.path), .outsideScannedFolders)
+    }
+
+    func testDoesNotFollowALinkedParentOutOfTheScannedFolder() throws {
+        let outside = root.appendingPathComponent("Outside", isDirectory: true)
+        try makeDirectory(outside.appendingPathComponent("victim"))
+        try FileManager.default.createSymbolicLink(
+            at: caches.appendingPathComponent("link"),
+            withDestinationURL: outside
+        )
+
+        XCTAssertEqual(
+            policy.refusal(for: caches.appendingPathComponent("link/victim").path),
+            .outsideScannedFolders
+        )
+        // The link itself may go: it is moved, not followed.
+        XCTAssertNil(policy.refusal(for: caches.appendingPathComponent("link").path))
+    }
+
+    func testReportsItemsThatNeedAnAdministrator() throws {
+        guard getuid() != 0 else { return }
+        let locked = caches.appendingPathComponent("com.example.Locked")
+        try makeDirectory(locked)
+        chmod(locked.path, 0o555)
+
+        XCTAssertEqual(policy.refusal(for: locked.path), .needsAdministrator)
+    }
+
+    func testTrasherMovesOnlyAllowedItemsAndStopsLaunchAgents() throws {
+        let allowed = caches.appendingPathComponent("com.example.App")
+        try makeDirectory(allowed)
+        let fileManager = RecordingFileManager()
+        var stopped: [String] = []
+        var trasher = Trasher(policy: policy)
+        trasher.fileManager = fileManager
+        trasher.stopLaunchAgent = { stopped.append($0) }
+
+        let outcomes = trasher.moveToTrash([allowed.path, "/etc/hosts"])
+
+        XCTAssertEqual(fileManager.trashed, [allowed.path])
+        XCTAssertTrue(outcomes[0].succeeded)
+        XCTAssertFalse(outcomes[1].succeeded)
+        XCTAssertTrue(stopped.isEmpty)
+    }
+}
+
+final class LeftoverScannerTests: XCTestCase {
+    private var library: URL!
+
+    override func setUpWithError() throws {
+        library = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LeftoverScannerTests-\(UUID().uuidString)/Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: library.deletingLastPathComponent())
+    }
+
+    private func make(_ path: String, directory: Bool = false, modified: Date? = nil, contents: Data = Data()) throws {
+        let url = library.appendingPathComponent(path)
+        try FileManager.default.createDirectory(
+            at: directory ? url : url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if !directory { try contents.write(to: url) }
+        if let modified {
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        }
+    }
+
+    func testIdentifierEntries() {
+        XCTAssertEqual(LeftoverScanner.identifier(ofEntry: "com.example.App.plist"), "com.example.App")
+        XCTAssertEqual(LeftoverScanner.identifier(ofEntry: "com.example.App.savedState"), "com.example.App")
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "Example"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "com.example"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: ".GlobalPreferences.plist"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "com.apple.Safari"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "group.com.example.shared"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "com.example..App"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "com.example.My App"))
+        XCTAssertEqual(LeftoverScanner.identifier(ofEntry: "6N38VWS5BX.ru.keepcoder.Telegram"), "ru.keepcoder.Telegram")
+        XCTAssertEqual(LeftoverScanner.identifier(ofEntry: "maccatalyst.com.example.App"), "com.example.App")
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "74J34U3R6X.com.apple.iWork"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "cloudflared-d3e2247a-7676.err.log"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "org.cups.PrintingPrefs.plist"))
+        XCTAssertNil(LeftoverScanner.identifier(ofEntry: "org.swift.swiftpm"))
+    }
+
+    func testKnownIdentifiersCoverComponentsAndSuites() {
+        let known: Set<String> = ["com.example.app", "com.vendor.suite.word"]
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.App", known: known))
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.App.Helper", known: known))
+        XCTAssertTrue(LeftoverScanner.isKnown("com.vendor.suite", known: known))
+        XCTAssertFalse(LeftoverScanner.isKnown("com.example.Other", known: known))
+        XCTAssertFalse(LeftoverScanner.isKnown("com.example.Application", known: known))
+    }
+
+    func testFindsDataOfRemovedAppsAndMarksRecentChanges() throws {
+        let old = Date(timeIntervalSinceNow: -60 * 24 * 60 * 60)
+        try make("Preferences/com.gone.App.plist", modified: old)
+        try make("Containers/com.gone.App", directory: true, modified: old)
+        try make("Preferences/com.recent.Tool.plist", modified: Date())
+        try make("Preferences/com.example.App.plist", modified: old)
+        try make("Containers/com.example.Widgets", directory: true, modified: old)
+        try make("Preferences/com.cli.tool.plist", modified: old)
+        try make("Application Support/Gone App", directory: true, modified: old)
+
+        let groups = LeftoverScanner(homeLibrary: library)
+            .leftovers(knownIdentifiers: ["com.example.app"])
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.identifier, $0) })
+
+        XCTAssertEqual(Set(byID.keys), ["com.gone.App", "com.recent.Tool", "com.example.Widgets", "com.cli.tool"])
+        XCTAssertEqual(byID["com.gone.App"]?.items.count, 2)
+        XCTAssertEqual(byID["com.gone.App"]?.isRecommended, true)
+        XCTAssertEqual(byID["com.recent.Tool"]?.isRecentlyModified, true)
+        XCTAssertEqual(byID["com.recent.Tool"]?.isRecommended, false)
+        XCTAssertEqual(byID["com.example.Widgets"]?.sharesDeveloper, true)
+        XCTAssertEqual(byID["com.example.Widgets"]?.isRecommended, false)
+        XCTAssertEqual(byID["com.cli.tool"]?.hasAppEvidence, false)
+        XCTAssertEqual(byID["com.cli.tool"]?.isRecommended, false)
+    }
+
+    func testRegisteredAppsAreNeverLeftovers() throws {
+        try make("Containers/com.registered.App", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
+
+        let groups = LeftoverScanner(homeLibrary: library)
+            .leftovers(knownIdentifiers: [], isInstalled: { $0 == "com.registered.App" })
+
+        XCTAssertTrue(groups.isEmpty)
+    }
+
+    func testFindsIdentifiersOfWrappedIPhoneApps() throws {
+        let app = library.deletingLastPathComponent().appendingPathComponent("Phone.app")
+        let inner = app.appendingPathComponent("Wrapper/Runner.app")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: app.appendingPathComponent("WrappedBundle").path,
+            withDestinationPath: "Wrapper/Runner.app"
+        )
+        let info = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "com.example.Phone"], format: .xml, options: 0
+        )
+        try info.write(to: inner.appendingPathComponent("Info.plist"))
+
+        XCTAssertEqual(KnownApplications.bundleIdentifiers(inApplication: app.path), ["com.example.phone"])
+    }
+
+    func testLaunchAgentsAreLeftoversOnlyWhenTheirAppIsGone() throws {
+        func agent(_ program: String) throws -> Data {
+            try PropertyListSerialization.data(
+                fromPropertyList: ["Label": "x", "ProgramArguments": [program]],
+                format: .xml,
+                options: 0
+            )
+        }
+        try make("LaunchAgents/com.gone.agent.plist", contents: try agent("/Applications/Gone-\(UUID().uuidString).app/Contents/MacOS/agent"))
+        try make("LaunchAgents/com.tool.agent.plist", contents: try agent("/usr/local/bin/tool"))
+
+        let groups = LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: [])
+
+        XCTAssertEqual(groups.map(\.identifier), ["com.gone.agent"])
+        XCTAssertEqual(groups.first?.items.first?.category, .backgroundItems)
+    }
+}
+
+final class InstallerScannerTests: XCTestCase {
+    func testMatchesInstallersToInstalledApps() {
+        let apps = ["Visual Studio Code", "Code", "Ghostty"]
+        XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Visual-Studio-Code-1.2.dmg", appNames: apps), "Visual Studio Code")
+        XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Ghostty.dmg", appNames: apps), "Ghostty")
+        XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "bootmod3-v3.3.1-macos.dmg", appNames: apps))
+    }
+
+    func testFindsInstallersInTheRootAndOneFolderDown() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InstallerScannerTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = root.appendingPathComponent("Apps/Deeper", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data(count: 10).write(to: root.appendingPathComponent("Ghostty.dmg"))
+        try Data(count: 10).write(to: root.appendingPathComponent("Apps/Tool.pkg"))
+        try Data(count: 10).write(to: nested.appendingPathComponent("Too Deep.dmg"))
+        try Data(count: 10).write(to: root.appendingPathComponent("notes.txt"))
+
+        let found = InstallerScanner(roots: [root]).installers(installedAppNames: ["Ghostty"])
+
+        XCTAssertEqual(Set(found.map(\.name)), ["Ghostty.dmg", "Tool.pkg"])
+        XCTAssertEqual(found.first { $0.name == "Ghostty.dmg" }?.installedApp, "Ghostty")
+    }
+}

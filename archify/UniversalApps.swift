@@ -88,6 +88,7 @@ class UniversalApps {
     func produceSortedAppSizes(
         systemArch: String,
         control: RunControl? = nil,
+        excludedIdentifiers: Set<String> = [],
         progressHandler: @escaping (String, Int, Int) -> Void,
         completion: @escaping ([(path: String, totalSize: UInt64, savableSize: UInt64)]) -> Void
     ) {
@@ -96,6 +97,7 @@ class UniversalApps {
             in: ApplicationDiscovery.defaultRoots()
         ).filter {
             !excludedNames.contains(URL(fileURLWithPath: $0).lastPathComponent)
+                && !Exclusions.isExcluded(applicationAt: $0, in: excludedIdentifiers)
         }
         var detailedAppSizes: [
             (path: String, totalSize: UInt64, savableSize: UInt64)

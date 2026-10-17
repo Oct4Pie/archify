@@ -284,9 +284,17 @@ struct LanguageCleanerView: View {
                             ) {
                                 viewModel.toggleApp(app.id)
                             }
+                            .contextMenu {
+                                Button("Always Skip This App") {
+                                    viewModel.alwaysSkip(app)
+                                }
+                                .disabled(viewModel.isRemoving)
+                            }
                         }
                         .listStyle(.inset)
                         .frame(minHeight: 200, maxHeight: 320)
+
+                        ExcludedAppsHint()
                     }
                     .padding(.top, 10)
                 },

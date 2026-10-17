@@ -242,6 +242,11 @@ private struct AppFootprintRow: View {
     let isBusy: Bool
     let uninstall: () -> Void
     let reset: () -> Void
+    @ObservedObject private var exclusions = Exclusions.shared
+
+    private var isExcluded: Bool {
+        exclusions.isExcluded(bundleIdentifier: footprint.app.bundleIdentifier)
+    }
 
     var body: some View {
         ArchifyDisclosure(isExpanded: $isExpanded) {
@@ -293,6 +298,9 @@ private struct AppFootprintRow: View {
 
             Spacer(minLength: 8)
 
+            if isExcluded {
+                ArchifyStatusPill(text: "Excluded", systemImage: "hand.raised", color: .secondary)
+            }
             if footprint.isIntelOnly {
                 ArchifyStatusPill(text: "Intel only", systemImage: "desktopcomputer", color: .orange)
             }
@@ -367,6 +375,20 @@ private struct AppFootprintRow: View {
                 .buttonStyle(.bordered)
                 .disabled(isBusy)
                 .padding(.top, 4)
+            }
+            if footprint.app.source != .apple, let identifier = footprint.app.bundleIdentifier {
+                Toggle("Exclude from Optimize Apps and Languages", isOn: Binding(
+                    get: { isExcluded },
+                    set: { exclude in
+                        if exclude {
+                            exclusions.exclude(bundleIdentifier: identifier, name: footprint.app.name)
+                        } else {
+                            exclusions.include(bundleIdentifier: identifier)
+                        }
+                    }
+                ))
+                .font(.caption)
+                .help("Archify won't remove code for other Macs or languages from this app, or any copy of it.")
             }
         }
     }

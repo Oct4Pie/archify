@@ -182,6 +182,17 @@ final class LanguageCleaner: ObservableObject {
         }
     }
 
+    /// Leaves the app, and every copy of it, out of this and future scans.
+    func alwaysSkip(_ app: AppLanguage) {
+        guard !isRemoving, Exclusions.shared.exclude(applicationAt: app.appPath) else { return }
+        let excluded = Exclusions.shared.appIdentifiers
+        let skipped = Set(apps.filter {
+            Exclusions.isExcluded(applicationAt: $0.appPath, in: excluded)
+        }.map(\.id))
+        apps.removeAll { skipped.contains($0.id) }
+        excludedApps.subtract(skipped)
+    }
+
     // MARK: - Open apps
 
     /// Apps with selected languages that are open right now.
@@ -228,11 +239,15 @@ final class LanguageCleaner: ObservableObject {
         lastRemoval = nil
         removalFailures = []
 
+        let excludedIdentifiers = Exclusions.shared.appIdentifiers
         DispatchQueue.global(qos: .userInitiated).async {
             let excludedNames = defaultMacOSApps()
             let appPaths = self.applicationDiscovery
                 .discoverApplicationPaths(in: ApplicationDiscovery.defaultRoots())
-                .filter { !excludedNames.contains(URL(fileURLWithPath: $0).lastPathComponent) }
+                .filter {
+                    !excludedNames.contains(URL(fileURLWithPath: $0).lastPathComponent)
+                        && !Exclusions.isExcluded(applicationAt: $0, in: excludedIdentifiers)
+                }
             let totalCount = appPaths.count
             var scannedApps: [AppLanguage] = []
             let queue = OperationQueue()

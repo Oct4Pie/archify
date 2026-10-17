@@ -174,6 +174,14 @@ struct LeftoversView: View {
                     Text(FootprintFormat.size(group.size))
                         .font(.subheadline)
                         .monospacedDigit()
+                    Button {
+                        viewModel.ignore(group)
+                    } label: {
+                        Image(systemName: "eye.slash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Don't list these files again. You can list them again in Settings.")
+                    .accessibilityLabel("Ignore \(group.identifier)")
                 }
                 .padding(.vertical, 6)
             }
@@ -318,6 +326,7 @@ final class LeftoversViewModel: ObservableObject {
         isScanning = true
         problem = nil
         lastSummary = nil
+        let ignored = Exclusions.shared.ignoredLeftoverIdentifiers
 
         DispatchQueue.global(qos: .userInitiated).async {
             switch kind {
@@ -341,7 +350,7 @@ final class LeftoversViewModel: ObservableObject {
                 let groups = LeftoverScanner().leftovers(
                     knownIdentifiers: identifiers,
                     isInstalled: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
-                )
+                ).filter { !ignored.contains($0.identifier.lowercased()) }
                 DispatchQueue.main.async {
                     self.leftovers = groups
                     self.finishScan(.leftovers)
@@ -393,6 +402,14 @@ final class LeftoversViewModel: ObservableObject {
     func selectAll() { selection = Set(allIDs) }
     func selectRecommended() { selection = recommended(for: kind) }
     func selectNone() { selection = [] }
+
+    /// Stops listing the group, in this and future searches.
+    func ignore(_ group: LeftoverGroup) {
+        guard !isBusy else { return }
+        Exclusions.shared.ignoreLeftover(group.identifier)
+        leftovers.removeAll { $0.id == group.id }
+        selection.remove(group.id)
+    }
 
     var selectedCount: Int { selection.count }
 

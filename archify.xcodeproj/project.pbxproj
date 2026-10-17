@@ -56,6 +56,10 @@
 		F20000000000000000000008 /* LeftoversView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000015 /* LeftoversView.swift */; };
 		F20000000000000000000009 /* AppRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000016 /* AppRemovalTests.swift */; };
 		F2000000000000000000000A /* HelperPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000013 /* HelperPathValidator.swift */; };
+		F2000000000000000000000B /* Exclusions.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000017 /* Exclusions.swift */; };
+		F2000000000000000000000C /* Exclusions.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000017 /* Exclusions.swift */; };
+		F2000000000000000000000D /* ExclusionsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000018 /* ExclusionsSettingsView.swift */; };
+		F2000000000000000000000E /* ExclusionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000019 /* ExclusionsTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -162,6 +166,9 @@
 		F20000000000000000000014 /* TrashReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashReview.swift; sourceTree = "<group>"; };
 		F20000000000000000000015 /* LeftoversView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeftoversView.swift; sourceTree = "<group>"; };
 		F20000000000000000000016 /* AppRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRemovalTests.swift; sourceTree = "<group>"; };
+		F20000000000000000000017 /* Exclusions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Exclusions.swift; sourceTree = "<group>"; };
+		F20000000000000000000018 /* ExclusionsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusionsSettingsView.swift; sourceTree = "<group>"; };
+		F20000000000000000000019 /* ExclusionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusionsTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -260,6 +267,8 @@
 				F20000000000000000000013 /* AppRemoval.swift */,
 				F20000000000000000000014 /* TrashReview.swift */,
 				F20000000000000000000015 /* LeftoversView.swift */,
+				F20000000000000000000017 /* Exclusions.swift */,
+				F20000000000000000000018 /* ExclusionsSettingsView.swift */,
 				B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */,
 				B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */,
 				B2C0EC3C2C1AF49A00132B38 /* AppProcessingView.swift */,
@@ -281,6 +290,7 @@
 				D10000000000000000000021 /* CoreUtilitiesTests.swift */,
 				F20000000000000000000012 /* AppFootprintTests.swift */,
 				F20000000000000000000016 /* AppRemovalTests.swift */,
+				F20000000000000000000019 /* ExclusionsTests.swift */,
 				D10000000000000000000022 /* HelperPathValidatorTests.swift */,
 				D10000000000000000000034 /* ApplicationBundleSupportTests.swift */,
 			);
@@ -427,6 +437,8 @@
 				F20000000000000000000004 /* AppFootprintTests.swift in Sources */,
 				F20000000000000000000006 /* AppRemoval.swift in Sources */,
 				F20000000000000000000009 /* AppRemovalTests.swift in Sources */,
+				F2000000000000000000000C /* Exclusions.swift in Sources */,
+				F2000000000000000000000E /* ExclusionsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -472,6 +484,8 @@
 				F20000000000000000000005 /* AppRemoval.swift in Sources */,
 				F20000000000000000000007 /* TrashReview.swift in Sources */,
 				F20000000000000000000008 /* LeftoversView.swift in Sources */,
+				F2000000000000000000000B /* Exclusions.swift in Sources */,
+				F2000000000000000000000D /* ExclusionsSettingsView.swift in Sources */,
 				B2C0EC3F2C1AF5DD00132B38 /* SizeCalculationView.swift in Sources */,
 				B2C0EC1C2C1AB17500132B38 /* FileOperations.swift in Sources */,
 				B22648CE2C29B6AF00A54ADB /* SizeCalculation.swift in Sources */,

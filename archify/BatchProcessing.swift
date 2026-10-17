@@ -69,11 +69,13 @@ class BatchProcessing: ObservableObject {
         currentApp = ""
         scanStartTime = Date()
         
+        let excluded = Exclusions.shared.appIdentifiers
         DispatchQueue.global(qos: .userInitiated).async {
             let systemArch = self.systemArchitecture()
             self.universalApps.produceSortedAppSizes(
                 systemArch: systemArch,
                 control: self.control,
+                excludedIdentifiers: excluded,
                 progressHandler: { app, processed, total in
                     DispatchQueue.main.async {
                         self.currentApp = URL(fileURLWithPath: app).lastPathComponent
@@ -375,6 +377,19 @@ class BatchProcessing: ObservableObject {
 
     func selectUpdatedApps() {
         selectedApps = Set(updatedApps.map(\.path))
+    }
+
+    /// Leaves the app at `path`, and every copy of it, out of this and
+    /// future scans.
+    func alwaysSkip(_ path: String) {
+        guard !isProcessing, Exclusions.shared.exclude(applicationAt: path) else { return }
+        let excluded = Exclusions.shared.appIdentifiers
+        let skipped = Set(appSizes.map(\.0).filter {
+            Exclusions.isExcluded(applicationAt: $0, in: excluded)
+        })
+        appSizes.removeAll { skipped.contains($0.0) }
+        selectedApps.subtract(skipped)
+        updatedApps.removeAll { skipped.contains($0.path) }
     }
     
     private func systemArchitecture() -> String {

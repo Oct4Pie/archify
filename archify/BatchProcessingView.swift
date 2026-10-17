@@ -226,11 +226,19 @@ struct BatchProcessingView: View {
                                     batchProcessing.selectedApps.insert(app)
                                 }
                             }
+                            .contextMenu {
+                                Button("Always Skip This App") {
+                                    batchProcessing.alwaysSkip(app)
+                                }
+                                .disabled(batchProcessing.isProcessing)
+                            }
                         }
                     }
                     .listStyle(.inset)
                     .frame(minHeight: 260, maxHeight: 420)
                 }
+
+                ExcludedAppsHint()
             }
         }
     }

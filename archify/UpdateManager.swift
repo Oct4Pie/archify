@@ -88,6 +88,11 @@ struct SettingsRootView: View {
                     Label("Helper", systemImage: "lock.shield")
                 }
 
+            ExclusionsSettingsView()
+                .tabItem {
+                    Label("Exclusions", systemImage: "hand.raised")
+                }
+
             AboutSettingsView()
                 .tabItem {
                     Label("About", systemImage: "info.circle")

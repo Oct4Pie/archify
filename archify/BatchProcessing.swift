@@ -299,6 +299,7 @@ class BatchProcessing: ObservableObject {
             processedAppSizes.append((app, originalSize, actualSavedSpace))
             savedSpaces[app] = actualSavedSpace
             totalSavedSpace += actualSavedSpace
+            SpaceSaved.shared.record(actualSavedSpace, as: .optimizedApps)
             finalTotalSize -= actualSavedSpace
             logMessages += "Processed \(app) successfully. Saved \(actualSavedSpace.humanReadableSize()) (Expected: \(expectedSavableSize.humanReadableSize()))\n"
 

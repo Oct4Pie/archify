@@ -149,6 +149,10 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
+
+            Divider()
+
+            SpaceSavedFooter()
         }
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
     }

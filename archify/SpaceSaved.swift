@@ -1,0 +1,80 @@
+//
+//  SpaceSaved.swift
+//  archify
+//
+
+import Foundation
+
+/// A running total of the space Archify has freed on this Mac. Only what
+/// Archify removes itself counts as saved; items moved to the Trash are
+/// kept apart, because they use space until the Trash is emptied. Stored
+/// only on this Mac, in Archify's preferences.
+final class SpaceSaved: ObservableObject {
+    enum Kind: String, CaseIterable {
+        /// Architectures removed by Optimize Apps.
+        case optimizedApps
+        /// Language folders removed by Languages.
+        case languages
+        /// Apps, leftovers, and installers moved to the Trash.
+        case movedToTrash
+    }
+
+    static let shared = SpaceSaved()
+
+    private static let totalsKey = "SpaceSaved"
+    private static let sinceKey = "SpaceSavedSince"
+
+    @Published private(set) var totals: [Kind: UInt64] = [:]
+    /// When counting started, or nil before anything was counted.
+    @Published private(set) var since: Date?
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        load()
+    }
+
+    /// Space freed by Archify itself, not counting the Trash.
+    var saved: UInt64 {
+        let (sum, overflow) = total(.optimizedApps).addingReportingOverflow(total(.languages))
+        return overflow ? .max : sum
+    }
+
+    func total(_ kind: Kind) -> UInt64 {
+        totals[kind] ?? 0
+    }
+
+    func record(_ bytes: UInt64, as kind: Kind) {
+        guard bytes > 0 else { return }
+        var stored = storedTotals()
+        let (sum, overflow) = (stored[kind.rawValue] ?? 0).addingReportingOverflow(bytes)
+        stored[kind.rawValue] = overflow ? .max : sum
+        // Property lists can't hold UInt64, so totals are stored as strings.
+        defaults.set(stored.mapValues(String.init), forKey: Self.totalsKey)
+        if defaults.object(forKey: Self.sinceKey) == nil {
+            defaults.set(Date(), forKey: Self.sinceKey)
+        }
+        load()
+    }
+
+    func reset() {
+        defaults.removeObject(forKey: Self.totalsKey)
+        defaults.removeObject(forKey: Self.sinceKey)
+        load()
+    }
+
+    private func storedTotals() -> [String: UInt64] {
+        let stored = defaults.dictionary(forKey: Self.totalsKey) as? [String: String] ?? [:]
+        return stored.compactMapValues(UInt64.init)
+    }
+
+    private func load() {
+        var totals: [Kind: UInt64] = [:]
+        for (key, value) in storedTotals() {
+            if let kind = Kind(rawValue: key) { totals[kind] = value }
+        }
+        self.totals = totals
+        since = defaults.object(forKey: Self.sinceKey) as? Date
+    }
+}

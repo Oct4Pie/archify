@@ -123,7 +123,10 @@ enum TrashAction {
                     failed: outcomes.filter { !$0.succeeded },
                     freed: moved.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
                 )
-                DispatchQueue.main.async { completion(summary) }
+                DispatchQueue.main.async {
+                    SpaceSaved.shared.record(summary.freed, as: .movedToTrash)
+                    completion(summary)
+                }
             }
         }
 

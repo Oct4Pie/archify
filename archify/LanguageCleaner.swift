@@ -536,6 +536,7 @@ final class LanguageCleaner: ObservableObject {
         progress = 1
         currentlyRemovingFile = ""
         lastRemoval = (removedFiles.count, freedBytes)
+        SpaceSaved.shared.record(freedBytes, as: .languages)
         if !removedFiles.isEmpty {
             let successfulLog = removedFiles.joined(separator: "\n")
             removedFilesLog = removedFilesLog.isEmpty

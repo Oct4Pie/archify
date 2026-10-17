@@ -269,6 +269,10 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     }
 #endif
 
+    func ping(withReply reply: @escaping (String) -> Void) {
+        reply(Self.version)
+    }
+
     func removeLanguageResource(
         atPath path: String,
         authorization: Data,

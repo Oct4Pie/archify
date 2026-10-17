@@ -40,6 +40,9 @@ enum HelperService {
 #if DEBUG
     func healthCheck(withReply reply: @escaping (Bool, String?) -> Void)
 #endif
+    /// Answers with the helper's version, so the app can tell a helper that
+    /// launchd can't start from one that is busy.
+    func ping(withReply reply: @escaping (String) -> Void)
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func removeLanguageResource(

@@ -386,6 +386,10 @@ class BatchProcessing: ObservableObject {
         }
     }
 
+    private func logMessages(append line: String) {
+        DispatchQueue.main.async { self.logMessages += line + "\n" }
+    }
+
     private struct Outcome {
         /// Space on disk after thinning, or nil if it didn't run or failed.
         var sizeAfterThinning: UInt64?
@@ -434,8 +438,15 @@ class BatchProcessing: ObservableObject {
         thinApplication(app, targetArchitecture: targetArchitecture) { success, error in
             DispatchQueue.global(qos: .userInitiated).async {
                 guard success else {
-                    outcome.error = error ?? "Unknown error"
-                    completion(outcome)
+                    // The app is unchanged, and compressing keeps every
+                    // file's contents, so it can still be compressed.
+                    if error == ApplicationThinner.thinningWouldBreakSignatureMessage {
+                        self.logMessages(append: "Kept code for other Macs in \(app): \(error ?? "")")
+                        compressStep()
+                    } else {
+                        outcome.error = error ?? "Unknown error"
+                        completion(outcome)
+                    }
                     return
                 }
                 outcome.sizeAfterThinning = self.universalApps.calculateDirectorySize(path: app)

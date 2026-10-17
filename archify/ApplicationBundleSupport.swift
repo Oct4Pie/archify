@@ -579,30 +579,39 @@ final class SealedResourceIndex {
         rootPath = applicationPath
     }
 
+    /// Whether any bundle enclosing `path` seals it by content hash. Not
+    /// only the innermost: a helper app kept in a framework's Resources
+    /// folder (as older Sparkle versions do) has its own signature, yet the
+    /// framework's seal also hashes its executables as plain files.
     func isSealedResource(_ path: String) -> Bool {
-        let directory = (path as NSString).deletingLastPathComponent
-        guard let sealingDirectory = sealingDirectory(for: directory),
-              path.hasPrefix(sealingDirectory + "/")
-        else {
-            return false
+        enclosingSeals(of: (path as NSString).deletingLastPathComponent).contains { directory in
+            path.hasPrefix(directory + "/")
+                && seal(of: directory).resources.contains(String(path.dropFirst(directory.count + 1)))
         }
-        let relativePath = String(path.dropFirst(sealingDirectory.count + 1))
-        return seal(of: sealingDirectory).resources.contains(relativePath)
     }
 
-    /// Whether removing `directory` would break the enclosing bundle's
-    /// signature because the seal requires a file inside it.
+    /// Whether removing `directory` would break an enclosing bundle's
+    /// signature because its seal requires a file inside it.
     func containsRequiredResources(inDirectory directory: String) -> Bool {
-        let parent = (directory as NSString).deletingLastPathComponent
-        guard let sealingDirectory = sealingDirectory(for: parent),
-              directory.hasPrefix(sealingDirectory + "/")
-        else {
-            return false
+        enclosingSeals(of: (directory as NSString).deletingLastPathComponent).contains { sealingDirectory in
+            guard directory.hasPrefix(sealingDirectory + "/") else { return false }
+            let prefix = String(directory.dropFirst(sealingDirectory.count + 1)) + "/"
+            return seal(of: sealingDirectory).requiredResources.contains {
+                $0.hasPrefix(prefix)
+            }
         }
-        let prefix = String(directory.dropFirst(sealingDirectory.count + 1)) + "/"
-        return seal(of: sealingDirectory).requiredResources.contains {
-            $0.hasPrefix(prefix)
+    }
+
+    /// Every sealing directory at or above `directory`, innermost first.
+    private func enclosingSeals(of directory: String) -> [String] {
+        var result: [String] = []
+        var next = sealingDirectory(for: directory)
+        while let current = next {
+            result.append(current)
+            guard current != rootPath else { break }
+            next = sealingDirectory(for: (current as NSString).deletingLastPathComponent)
         }
+        return result
     }
 
     /// The innermost directory at or above `directory` whose
@@ -674,6 +683,10 @@ final class ApplicationThinner {
     /// other developers' software; Full Disk Access lifts that protection.
     static let changeNotPermittedMessage =
         "macOS protected this app from changes. No files were changed."
+    /// Thinning was rolled back because the app's signature would break;
+    /// every file is as it was.
+    static let thinningWouldBreakSignatureMessage =
+        "Thinning would invalidate the application's existing code signature."
 
     enum SignaturePolicy {
         /// Keep a valid existing signature valid: skip binaries sealed as
@@ -1044,7 +1057,7 @@ final class ApplicationThinner {
                 transactionFailure(
                     operation.isCompress
                         ? "Compressing would invalidate the application's existing code signature."
-                        : "Thinning would invalidate the application's existing code signature.",
+                        : Self.thinningWouldBreakSignatureMessage,
                     rollbackError: rollbackError
                 )
             )

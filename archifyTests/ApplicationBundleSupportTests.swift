@@ -706,6 +706,57 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
     }
 
+    /// Older Sparkle keeps Autoupdate.app in a framework's Resources: it
+    /// has its own signature, and the outer seal also hashes its executable.
+    func testThinningSkipsExecutablesOfAppsKeptAsResources() throws {
+        let runner = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: runner.path)
+        let helper = appURL.appendingPathComponent("Contents/Resources/Helper.app", isDirectory: true)
+        let helperMacOS = helper.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: helperMacOS, withIntermediateDirectories: true)
+        let helperBinary = helperMacOS.appendingPathComponent("Helper")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: helperBinary.path)
+        try PropertyListSerialization.data(
+            fromPropertyList: [
+                "CFBundleExecutable": "Helper",
+                "CFBundleIdentifier": "test.archify.helper",
+                "CFBundlePackageType": "APPL"
+            ],
+            format: .xml,
+            options: 0
+        ).write(to: helper.appendingPathComponent("Contents/Info.plist"))
+        try writeTestAppInfoPlist(executableName: "Runner")
+        XCTAssertTrue(sign(helper.path))
+        XCTAssertTrue(sign(appURL.path))
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+        let helperBefore = try Data(contentsOf: helperBinary)
+
+        XCTAssertTrue(
+            SealedResourceIndex(applicationPath: appURL.path).isSealedResource(helperBinary.path)
+        )
+        let result = try thin()
+
+        XCTAssertEqual(result.changedPaths, [runner.path], result.error ?? "")
+        XCTAssertEqual(try Data(contentsOf: helperBinary), helperBefore)
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+    }
+
+    /// Signs one bundle without signing what's inside it.
+    private func sign(_ path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--force", "--sign", "-", path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
     func testThinningForResignIncludesBinariesSealedAsResources() throws {
         let (runner, resource) = try makeSignedAppWithSealedResource()
         let target = ProcessInfo.processInfo.machineArchitecture

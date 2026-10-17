@@ -8,6 +8,7 @@ enum UtilityType: String, CaseIterable {
     case batchProcessor = "Optimize Apps"
     case applications = "Applications"
     case leftovers = "Leftovers"
+    case compressApps = "Compress Apps"
 
     var icon: String {
         switch self {
@@ -17,6 +18,7 @@ enum UtilityType: String, CaseIterable {
         case .batchProcessor: return "square.stack.3d.up"
         case .applications: return "square.grid.2x2"
         case .leftovers: return "trash"
+        case .compressApps: return "arrow.down.right.and.arrow.up.left"
         }
     }
 
@@ -34,12 +36,15 @@ enum UtilityType: String, CaseIterable {
             return "See everything each app stores on your Mac"
         case .leftovers:
             return "Find files left behind by removed apps, and old installers"
+        case .compressApps:
+            return "Store installed apps compressed on disk"
         }
     }
 
     static let optimizeTools: [UtilityType] = [
         .appProcessor,
-        .batchProcessor
+        .batchProcessor,
+        .compressApps
     ]
 
     static let manageTools: [UtilityType] = [
@@ -254,6 +259,8 @@ struct ContentView: View {
             ApplicationsView()
         case .leftovers:
             LeftoversView()
+        case .compressApps:
+            CompressAppsView()
         }
     }
 }

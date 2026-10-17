@@ -684,6 +684,24 @@ final class ApplicationThinner {
         case willResign
     }
 
+    /// What a transaction does to each file it replaces.
+    private enum Operation {
+        /// Remove every slice but this architecture's from universal binaries.
+        case thin(targetArchitecture: String)
+        /// Store files with macOS transparent compression. Their contents,
+        /// and so the app's signature, stay the same.
+        case compress
+
+        var isCompress: Bool {
+            if case .compress = self { return true }
+            return false
+        }
+    }
+
+    /// Files larger than this are left uncompressed; compressing reads the
+    /// whole file into memory, several at a time.
+    static let largestCompressibleFile: Int64 = 256 * 1024 * 1024
+
     private struct PreparedReplacement {
         let originalPath: String
         let relativePath: String
@@ -745,18 +763,37 @@ final class ApplicationThinner {
         completion: @escaping ([String]?, String?) -> Void
     ) {
         thinningQueue.async {
-            self.performThinning(
+            self.performTransaction(
+                .thin(targetArchitecture: targetArchitecture),
                 in: appPath,
-                targetArchitecture: targetArchitecture,
                 signaturePolicy: signaturePolicy,
                 completion: completion
             )
         }
     }
 
-    private func performThinning(
+    /// Compresses every file in the app that macOS's transparent
+    /// compression makes smaller, with the same all-or-nothing transaction
+    /// as thinning. A signature that was valid must still verify, or every
+    /// file is put back.
+    func compressApplication(
+        atPath appPath: String,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        thinningQueue.async {
+            self.performTransaction(
+                .compress,
+                in: appPath,
+                signaturePolicy: .preserve
+            ) { changedPaths, error in
+                completion(changedPaths != nil, error)
+            }
+        }
+    }
+
+    private func performTransaction(
+        _ operation: Operation,
         in appPath: String,
-        targetArchitecture: String,
         signaturePolicy: SignaturePolicy,
         completion: @escaping ([String]?, String?) -> Void
     ) {
@@ -848,7 +885,9 @@ final class ApplicationThinner {
             relativePaths.append(relativePath)
         }
 
-        if requireSignatureValidation {
+        // Compression keeps every file's contents, so sealed resources
+        // stay valid.
+        if requireSignatureValidation, case .thin = operation {
             let sealedResources = SealedResourceIndex(applicationPath: appPath)
             relativePaths.removeAll {
                 sealedResources.isSealedResource(
@@ -882,21 +921,35 @@ final class ApplicationThinner {
                 }
 
                 let fullPath = (appPath as NSString).appendingPathComponent(relativePath)
-                guard let architecture = self.thinnableArchitecture(
-                    atPath: fullPath,
-                    targetArchitecture: targetArchitecture
-                ) else {
-                    return
+                let result: (replacement: PreparedReplacement?, error: String?)
+                switch operation {
+                case .thin(let targetArchitecture):
+                    guard let architecture = self.thinnableArchitecture(
+                        atPath: fullPath,
+                        targetArchitecture: targetArchitecture
+                    ) else {
+                        return
+                    }
+                    result = self.prepareBinary(
+                        atPath: fullPath,
+                        relativePath: relativePath,
+                        architecture: architecture,
+                        appDirectoryFD: appDirectoryFD,
+                        transactionDirectory: transactionDirectory,
+                        transactionFD: transactionFD
+                    )
+                case .compress:
+                    guard Self.isCompressionCandidate(atPath: fullPath) else {
+                        return
+                    }
+                    result = self.prepareCompressedFile(
+                        atPath: fullPath,
+                        relativePath: relativePath,
+                        appDirectoryFD: appDirectoryFD,
+                        transactionDirectory: transactionDirectory,
+                        transactionFD: transactionFD
+                    )
                 }
-
-                let result = self.prepareBinary(
-                    atPath: fullPath,
-                    relativePath: relativePath,
-                    architecture: architecture,
-                    appDirectoryFD: appDirectoryFD,
-                    transactionDirectory: transactionDirectory,
-                    transactionFD: transactionFD
-                )
 
                 stateLock.lock()
                 if let replacement = result.replacement {
@@ -931,7 +984,9 @@ final class ApplicationThinner {
             requireDirectory: true
         ) else {
             cleanupTransactionDirectory(transactionDirectory)
-            completion(nil, "The application changed while binaries were being prepared.")
+            completion(nil, operation.isCompress
+                ? "The application changed while files were being compressed."
+                : "The application changed while binaries were being prepared.")
             return
         }
 
@@ -962,7 +1017,9 @@ final class ApplicationThinner {
             completion(
                 nil,
                 transactionFailure(
-                    "The application path changed during thinning.",
+                    operation.isCompress
+                        ? "The application path changed during compression."
+                        : "The application path changed during thinning.",
                     rollbackError: rollbackError
                 )
             )
@@ -985,7 +1042,9 @@ final class ApplicationThinner {
             completion(
                 nil,
                 transactionFailure(
-                    "Thinning would invalidate the application's existing code signature.",
+                    operation.isCompress
+                        ? "Compressing would invalidate the application's existing code signature."
+                        : "Thinning would invalidate the application's existing code signature.",
                     rollbackError: rollbackError
                 )
             )
@@ -1137,6 +1196,106 @@ final class ApplicationThinner {
             requireRegularFile: true
         ) else {
             return discard("The prepared binary is not a stable regular file.")
+        }
+
+        return (
+            PreparedReplacement(
+                originalPath: path,
+                relativePath: relativePath,
+                preparedPath: preparedPath,
+                preparedName: preparedName,
+                originalIdentity: originalIdentity,
+                preparedIdentity: preparedIdentity
+            ),
+            nil
+        )
+    }
+
+    /// A regular file, not yet compressed and not shared with another
+    /// link, that is large enough to gain from compression and small enough
+    /// to compress in memory. Checked again on the staged copy.
+    static func isCompressionCandidate(atPath path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
+            && info.st_flags & UInt32(UF_COMPRESSED) == 0
+            && info.st_nlink == 1
+            && info.st_size > 8 * 1024
+            && info.st_size <= largestCompressibleFile
+    }
+
+    /// Stages a compressed copy of one file. Files that don't get smaller
+    /// are left out without an error.
+    private func prepareCompressedFile(
+        atPath path: String,
+        relativePath: String,
+        appDirectoryFD: Int32,
+        transactionDirectory: URL,
+        transactionFD: Int32
+    ) -> (replacement: PreparedReplacement?, error: String?) {
+        // As with thinning, read only through a descriptor opened without
+        // following links inside the app.
+        let originalFD = openEntry(
+            relativePath: relativePath,
+            under: appDirectoryFD
+        )
+        guard originalFD >= 0 else {
+            return (nil, "A file changed before it could be compressed.")
+        }
+        defer { close(originalFD) }
+        guard let originalIdentity = FileSystemUtilities.identity(
+            ofFileDescriptor: originalFD,
+            requireRegularFile: true
+        ) else {
+            return (nil, "A file changed before it could be compressed.")
+        }
+
+        let preparedName = "prepared-\(UUID().uuidString)"
+        guard cloneFile(originalFD, into: transactionFD, name: preparedName) else {
+            return (nil, "Failed to stage a file for compression.")
+        }
+
+        func discard(_ message: String?) -> (replacement: PreparedReplacement?, error: String?) {
+            _ = unlinkEntry(
+                directoryFD: transactionFD,
+                name: preparedName,
+                removeDirectory: false
+            )
+            return (nil, message)
+        }
+
+        guard copyMetadata(
+            from: originalFD,
+            toEntry: preparedName,
+            in: transactionFD
+        ) else {
+            return discard("Failed to preserve file metadata while compressing.")
+        }
+
+        let preparedPath = transactionDirectory
+            .appendingPathComponent(preparedName).path
+        switch TransparentCompression.compressFile(atPath: preparedPath) {
+        case .compressed:
+            break
+        case .unchanged:
+            return discard(nil)
+        case .damaged:
+            return discard("Failed to compress a file.")
+        }
+
+        guard entryIdentity(
+            relativePath: relativePath,
+            under: appDirectoryFD
+        ) == originalIdentity else {
+            return discard("A file changed while it was being compressed.")
+        }
+
+        guard let preparedIdentity = FileSystemUtilities.identity(
+            atDirectoryFD: transactionFD,
+            name: preparedName,
+            requireRegularFile: true
+        ) else {
+            return discard("The compressed file is not a stable regular file.")
         }
 
         return (

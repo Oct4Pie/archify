@@ -349,6 +349,31 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         }
     }
 
+    func compressApplication(
+        atPath path: String,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard isAuthorized(authorization) else {
+            reply(false, Self.notAuthorizedMessage)
+            NSLog("Rejected unauthorized application-compression request.")
+            return
+        }
+
+        guard let target = pathValidator.applicationTarget(path) else {
+            reply(false, "Only application bundles under /Applications may be compressed.")
+            NSLog("Rejected an application-compression request.")
+            return
+        }
+
+        beginActivity(connection: false)
+        applicationThinner.compressApplication(atPath: target.path) { success, error in
+            defer { self.endActivity(connection: false) }
+            reply(success, error)
+            NSLog(success ? "Compressed an application." : "Failed to compress an application.")
+        }
+    }
+
     func moveItemToTrash(
         atPath path: String,
         authorization: Data,

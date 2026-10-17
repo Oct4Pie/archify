@@ -857,6 +857,80 @@ final class ApplicationThinnerTests: XCTestCase {
         }
     }
 
+    func testCompressingAWholeAppKeepsItsContentsAndSignature() throws {
+        let runner = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: runner.path)
+        let resources = appURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+
+        let text = Data(String(repeating: "{\"key\": \"value\"}\n", count: 20_000).utf8)
+        let json = resources.appendingPathComponent("data.json")
+        try text.write(to: json)
+        var generator = SystemRandomNumberGenerator()
+        let noise = Data((0..<(200 * 1024)).map { _ in UInt8.random(in: 0...255, using: &generator) })
+        let random = resources.appendingPathComponent("random.bin")
+        try noise.write(to: random)
+        let linked = resources.appendingPathComponent("linked.txt")
+        try text.write(to: linked)
+        try FileManager.default.linkItem(
+            at: linked,
+            to: resources.appendingPathComponent("linked-again.txt")
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: resources.appendingPathComponent("alias.json").path,
+            withDestinationPath: "data.json"
+        )
+        try writeTestAppInfoPlist(executableName: "Runner")
+        XCTAssertTrue(signTestApp())
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+
+        let result = try compress()
+
+        XCTAssertTrue(result.success, result.error ?? "unknown error")
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: json.path))
+        XCTAssertEqual(try Data(contentsOf: json), text)
+        // Incompressible and hard-linked files are left as they were.
+        XCTAssertFalse(TransparentCompression.isCompressed(atPath: random.path))
+        XCTAssertEqual(try Data(contentsOf: random), noise)
+        XCTAssertFalse(TransparentCompression.isCompressed(atPath: linked.path))
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(
+                atPath: resources.appendingPathComponent("alias.json").path
+            ),
+            "data.json"
+        )
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+        XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
+
+        // A second run finds nothing left to do.
+        XCTAssertTrue(try compress().success)
+    }
+
+    func testCompressingAnUnsignedAppNeedsNoSignature() throws {
+        let file = appURL.appendingPathComponent("Contents/notes.txt")
+        let text = Data(String(repeating: "archify ", count: 10_000).utf8)
+        try text.write(to: file)
+
+        let result = try compress()
+
+        XCTAssertTrue(result.success, result.error ?? "unknown error")
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: file), text)
+    }
+
+    private func compress() throws -> (success: Bool, error: String?) {
+        let completion = expectation(description: "compress application")
+        var success = false
+        var error: String?
+        ApplicationThinner().compressApplication(atPath: appURL.path) { result, resultError in
+            success = result
+            error = resultError
+            completion.fulfill()
+        }
+        wait(for: [completion], timeout: 20)
+        return (success, error)
+    }
+
     /// The sandbox without symbolic links (`/var` is one), as trusted
     /// staging requires real paths.
     private func realSandboxURL() throws -> URL {

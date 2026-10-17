@@ -15,6 +15,8 @@ final class SpaceSaved: ObservableObject {
         case optimizedApps
         /// Language folders removed by Languages.
         case languages
+        /// Space freed by Compress Apps.
+        case compressedApps
         /// Apps, leftovers, and installers moved to the Trash.
         case movedToTrash
     }
@@ -37,8 +39,10 @@ final class SpaceSaved: ObservableObject {
 
     /// Space freed by Archify itself, not counting the Trash.
     var saved: UInt64 {
-        let (sum, overflow) = total(.optimizedApps).addingReportingOverflow(total(.languages))
-        return overflow ? .max : sum
+        [Kind.optimizedApps, .languages, .compressedApps].reduce(0) { sum, kind in
+            let (next, overflow) = sum.addingReportingOverflow(total(kind))
+            return overflow ? .max : next
+        }
     }
 
     func total(_ kind: Kind) -> UInt64 {

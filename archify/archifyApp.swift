@@ -16,6 +16,7 @@ struct archifyApp: App {
     @StateObject var sizeCalculation = SizeCalculation()
     @StateObject var applications = ApplicationsViewModel()
     @StateObject var leftovers = LeftoversViewModel()
+    @StateObject var compression = AppCompression()
     @StateObject var updateManager = UpdateManager()
 
     var body: some Scene {
@@ -27,6 +28,7 @@ struct archifyApp: App {
                 .environmentObject(sizeCalculation)
                 .environmentObject(applications)
                 .environmentObject(leftovers)
+                .environmentObject(compression)
         }
         .windowStyle(HiddenTitleBarWindowStyle())
         .commands {

@@ -55,6 +55,14 @@ enum HelperService {
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
+    /// Stores the app's files with macOS transparent compression.
+    /// `authorization` is an `AuthorizationExternalForm` holding
+    /// `HelperAuthorization.rightName`.
+    func compressApplication(
+        atPath path: String,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
     /// Moves one app, or one item an app installed in /Library, to the
     /// requesting user's Trash. On success the reply carries its new path.
     /// `authorization` is an `AuthorizationExternalForm` holding

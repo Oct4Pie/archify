@@ -162,6 +162,8 @@ struct AppFootprintScanner {
         let directory: URL
         let category: FootprintCategory
         let rule: Rule
+        /// In /Library, where only administrators can add items.
+        var isSystemWide = false
     }
 
     let fileManager: FileManager
@@ -185,7 +187,8 @@ struct AppFootprintScanner {
             Location(
                 directory: library.appendingPathComponent(path, isDirectory: true),
                 category: category,
-                rule: rule
+                rule: rule,
+                isSystemWide: library == systemLibrary
             )
         }
 
@@ -392,7 +395,11 @@ struct AppFootprintScanner {
                     let owners = candidates.filter { job.belongs(to: $0) }
                     guard !owners.isEmpty else { continue }
                     claim(owners, path, location.category, .exact)
-                    if let program = job.helperToolPath(under: locations) {
+                    // Anything running as the user can add a launch agent
+                    // to their own Library, so only a job an administrator
+                    // installed can tie a root helper tool to an app.
+                    if location.isSystemWide,
+                       let program = job.helperToolPath(under: locations) {
                         claim(owners, program, .backgroundItems, .exact)
                     }
                 }

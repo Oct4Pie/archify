@@ -377,7 +377,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             excludedApplication: ownApplication
         ) else {
             reply(false, "Archify can only remove apps, and files they installed in /Library.")
-            NSLog("Rejected move-to-Trash request: %@", path)
+            NSLog("Rejected a move-to-Trash request.")
             return
         }
 
@@ -385,18 +385,20 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         defer { endActivity(connection: false) }
 
         // Stop a launchd job before its property list moves, so it does not
-        // keep running or restart from the Trash.
-        if case .launchdJob(let isDaemon) = kind {
-            let domain = isDaemon ? "system" : "gui/\(uid)"
-            _ = Self.runLaunchctl(["bootout", domain, target.path])
+        // keep running or restart from the Trash. Only once the move can
+        // go ahead, so a job is never stopped and left in place.
+        let outcome = SecureTrashMover().move(target, toTrashOfUser: uid, homeDirectory: home) {
+            if case .launchdJob(let isDaemon) = kind {
+                let domain = isDaemon ? "system" : "gui/\(uid)"
+                _ = Self.runLaunchctl(["bootout", domain, target.path])
+            }
         }
-
-        switch SecureTrashMover().move(target, toTrashOfUser: uid, homeDirectory: home) {
+        switch outcome {
         case .moved(let trashedPath):
-            NSLog("Moved to the Trash: %@", target.path)
+            NSLog("Moved an item to the Trash.")
             reply(true, trashedPath)
         case .failed(let message):
-            NSLog("Failed to move %@ to the Trash: %@", target.path, message)
+            NSLog("Failed to move an item to the Trash: %@", message)
             reply(false, message)
         }
     }

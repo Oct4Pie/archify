@@ -529,15 +529,45 @@ struct InstallerScanner {
         return result.sorted { $0.size > $1.size }
     }
 
-    /// "Visual-Studio-Code-1.2.dmg" matches "Visual Studio Code".
+    /// Words in installer names that only describe the download.
+    private static let downloadWords: Set<String> = [
+        "mac", "macos", "osx", "darwin", "universal", "apple", "silicon",
+        "arm", "arm64", "aarch64", "intel", "x64", "x86", "amd64",
+        "installer", "install", "setup", "latest", "stable", "release",
+        "beta", "full", "offline", "signed", "v", "build", "update"
+    ]
+
+    /// "Visual-Studio-Code-1.2.dmg" and "VisualStudioCode_arm64.dmg" match
+    /// "Visual Studio Code". Anything else in the name must be a version or
+    /// describe the download, so "Pages-export.dmg" doesn't match "Pages".
     static func matchingApp(forInstaller fileName: String, appNames: [String]) -> String? {
-        let installer = normalized((fileName as NSString).deletingPathExtension)
+        let words = Self.words((fileName as NSString).deletingPathExtension)
         return appNames
-            .filter { normalized($0).count >= 3 && installer.hasPrefix(normalized($0)) }
-            .max { normalized($0).count < normalized($1).count }
+            .filter { name in
+                let joined = Self.words(name).joined()
+                guard joined.count >= 3 else { return false }
+                var prefix = ""
+                for (index, word) in words.enumerated() {
+                    prefix += word
+                    if prefix == joined {
+                        return words.dropFirst(index + 1).allSatisfy(Self.describesDownload)
+                    }
+                    if !joined.hasPrefix(prefix) { return false }
+                }
+                return false
+            }
+            .max { Self.words($0).joined().count < Self.words($1).joined().count }
     }
 
-    private static func normalized(_ name: String) -> String {
-        name.lowercased().filter { $0.isLetter }
+    private static func words(_ name: String) -> [String] {
+        name.lowercased()
+            .split { !($0.isLetter || $0.isNumber) }
+            .map(String.init)
+    }
+
+    private static func describesDownload(_ word: String) -> Bool {
+        downloadWords.contains(word)
+            || word.allSatisfy(\.isNumber)
+            || (word.first == "v" && word.dropFirst().allSatisfy(\.isNumber))
     }
 }

@@ -242,6 +242,10 @@ final class InstallerScannerTests: XCTestCase {
         XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Visual-Studio-Code-1.2.dmg", appNames: apps), "Visual Studio Code")
         XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Ghostty.dmg", appNames: apps), "Ghostty")
         XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "bootmod3-v3.3.1-macos.dmg", appNames: apps))
+        XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "VisualStudioCode_v1.2-arm64.dmg", appNames: apps), "Visual Studio Code")
+        XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "Archive.dmg", appNames: ["Arc"]))
+        XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "Pages-export.dmg", appNames: ["Pages"]))
+        XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Arc-1.2.3-universal.dmg", appNames: ["Arc"]), "Arc")
     }
 
     func testFindsInstallersInTheRootAndOneFolderDown() throws {

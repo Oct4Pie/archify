@@ -467,8 +467,25 @@ enum PrivilegedTrashRules {
         let lowered = name.lowercased()
         return lowered.hasPrefix(".")
             || lowered.hasPrefix("com.apple.")
+            || lowered.hasPrefix("apple")
+            || lowered.hasPrefix("org.cups.")
             || lowered.hasPrefix("com.oct4pie.archify")
     }
+
+    /// Items macOS keeps in the system-wide Library folders whose names
+    /// don't say they are Apple's.
+    static let macOSLibraryNames: Set<String> = [
+        "app store", "audio", "bluetooth", "btserver", "colorsync",
+        "crashreporter", "desktop pictures", "diagnosticreports",
+        "directoryservice", "hidfw-crashlogs", "ilifemediabrowser",
+        "keychains", "livefsd", "lkdc-setup.log", "logging", "logic",
+        "managed preferences", "mcxtools.log", "opendirectory", "proapps",
+        "script editor", "systemconfiguration", "systemmigration",
+        "systemmigrationd.plist", "windowserver", "xsan"
+    ]
+
+    /// Flags macOS sets on items that must stay put.
+    private static let protectedFlags = UInt32(SF_RESTRICTED | SF_NOUNLINK | SF_IMMUTABLE | UF_IMMUTABLE | SF_APPEND | UF_APPEND)
 
     /// The validated item and what kind it is, or nil when the helper must
     /// refuse it. `excludedApplication` is Archify's own bundle.
@@ -487,7 +504,9 @@ enum PrivilegedTrashRules {
             else { return nil }
 
             var info = stat()
-            guard lstat(target.path, &info) == 0 else { return nil }
+            guard lstat(target.path, &info) == 0,
+                  info.st_flags & protectedFlags == 0
+            else { return nil }
             let type = info.st_mode & S_IFMT
 
             switch root.kind {
@@ -497,8 +516,9 @@ enum PrivilegedTrashRules {
                 guard components.count == 1 || inFolder,
                       name.lowercased().hasSuffix(".app"),
                       type == S_IFDIR,
-                      target.path != excludedApplication,
-                      !isAppleApplication(target.path)
+                      target.path.lowercased() != excludedApplication?.lowercased(),
+                      let identifier = bundleIdentifier(of: target),
+                      !isProtectedName(identifier)
                 else { return nil }
             case .launchdJob:
                 guard components.count == 1,
@@ -508,23 +528,77 @@ enum PrivilegedTrashRules {
             case .helperTool:
                 guard components.count == 1, type == S_IFREG else { return nil }
             case .libraryItem:
-                guard components.count == 1, type == S_IFREG || type == S_IFDIR else { return nil }
+                guard components.count == 1,
+                      type == S_IFREG || type == S_IFDIR,
+                      !macOSLibraryNames.contains(name.lowercased())
+                else { return nil }
             }
             return (target, root.kind)
         }
         return nil
     }
 
-    /// Apps from Apple are part of macOS, wherever they are installed.
-    static func isAppleApplication(_ path: String) -> Bool {
-        for infoPath in ["Contents/Info.plist", "WrappedBundle/Info.plist"] {
-            let url = URL(fileURLWithPath: path).appendingPathComponent(infoPath)
-            if let info = NSDictionary(contentsOf: url),
-               let identifier = info["CFBundleIdentifier"] as? String {
-                return identifier.lowercased().hasPrefix("com.apple.")
+    /// The bundle identifier of the validated app, read without following
+    /// symbolic links from the very folder that was validated. Apps from
+    /// the App Store made for iPhone and iPad keep it in Wrapper/*.app.
+    static func bundleIdentifier(of target: ValidatedHelperPath) -> String? {
+        let rootFD = open(target.rootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard rootFD >= 0 else { return nil }
+        defer { close(rootFD) }
+        guard let parent = SecureDirectoryRemover().openParentDirectory(
+            rootFD: rootFD,
+            components: target.relativeComponents
+        ) else { return nil }
+        defer { close(parent.fd) }
+
+        let bundleFD = openat(parent.fd, parent.leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard bundleFD >= 0 else { return nil }
+        defer { close(bundleFD) }
+        guard FileSystemUtilities.identity(ofFileDescriptor: bundleFD) == target.identity else { return nil }
+
+        if let contentsFD = openDirectory(bundleFD, "Contents") {
+            defer { close(contentsFD) }
+            return infoValue("CFBundleIdentifier", in: contentsFD)
+        }
+        guard let wrapperFD = openDirectory(bundleFD, "Wrapper"),
+              let listing = fdopendir(dup(wrapperFD))
+        else { return nil }
+        defer { close(wrapperFD); closedir(listing) }
+        while let entry = readdir(listing) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) {
+                String(cString: $0.bindMemory(to: CChar.self).baseAddress!)
+            }
+            guard name.lowercased().hasSuffix(".app"),
+                  let appFD = openDirectory(wrapperFD, name)
+            else { continue }
+            defer { close(appFD) }
+            if let identifier = infoValue("CFBundleIdentifier", in: appFD) {
+                return identifier
             }
         }
-        return false
+        return nil
+    }
+
+    private static func openDirectory(_ parentFD: Int32, _ name: String) -> Int32? {
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        return fd >= 0 ? fd : nil
+    }
+
+    /// Reads a value from the Info.plist in `directoryFD`, only from a
+    /// regular file of reasonable size.
+    private static func infoValue(_ key: String, in directoryFD: Int32) -> String? {
+        let fd = openat(directoryFD, "Info.plist", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              info.st_mode & S_IFMT == S_IFREG,
+              info.st_size <= 4 * 1024 * 1024,
+              let data = try? handle.readToEnd(),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist[key] as? String
     }
 
     /// The app bundle containing `executablePath`, if any.
@@ -548,10 +622,13 @@ struct SecureTrashMover {
         "This item is on another disk. Move it to the Trash in Finder."
 
     /// Returns the item's path in the Trash, or an error message.
+    /// `beforeMove` runs once every check has passed, right before the
+    /// item moves.
     func move(
         _ target: ValidatedHelperPath,
         toTrashOfUser uid: uid_t,
-        homeDirectory: String
+        homeDirectory: String,
+        beforeMove: () -> Void = {}
     ) -> Outcome {
         let rootFD = open(target.rootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootFD >= 0 else {
@@ -584,6 +661,10 @@ struct SecureTrashMover {
         guard parentInfo.st_dev == trashInfo.st_dev else {
             return .failed(Self.otherVolumeMessage)
         }
+        guard FileSystemUtilities.identity(atDirectoryFD: parent.fd, name: parent.leaf) == target.identity else {
+            return .failed("The item changed before it could be moved.")
+        }
+        beforeMove()
 
         for candidate in Self.trashNames(for: parent.leaf) {
             let status = parent.leaf.withCString { from in
@@ -592,8 +673,15 @@ struct SecureTrashMover {
                 }
             }
             if status == 0 {
-                if FileSystemUtilities.identity(atDirectoryFD: trashFD, name: candidate) != target.identity {
-                    NSLog("Moved item does not match the validated item: %@", target.path)
+                // Something swapped the item in after it was checked: put
+                // it back where it was.
+                guard FileSystemUtilities.identity(atDirectoryFD: trashFD, name: candidate) == target.identity else {
+                    _ = candidate.withCString { from in
+                        parent.leaf.withCString { to in
+                            renameatx_np(trashFD, from, parent.fd, to, UInt32(RENAME_EXCL))
+                        }
+                    }
+                    return .failed("The item changed before it could be moved.")
                 }
                 return .moved(
                     URL(fileURLWithPath: homeDirectory)

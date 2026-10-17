@@ -201,6 +201,21 @@ final class AppFootprintScannerTests: XCTestCase {
         ])
     }
 
+    func testUserLaunchAgentCannotClaimAHelperTool() throws {
+        let app = try makeApp("Example", identifier: "com.example.App")
+        let helper = system.appendingPathComponent("PrivilegedHelperTools/com.other.helper").path
+        try make("PrivilegedHelperTools/com.other.helper", in: system)
+        let agent: [String: Any] = ["Label": "com.example.App.agent", "Program": helper]
+        try make(
+            "LaunchAgents/com.example.App.agent.plist", in: home,
+            contents: try PropertyListSerialization.data(fromPropertyList: agent, format: .xml, options: 0)
+        )
+
+        XCTAssertEqual(related([app])[app.path], [
+            "home/Library/LaunchAgents/com.example.App.agent.plist": .exact
+        ])
+    }
+
     func testLaunchJobDoesNotMatchAnAppWithASharedPathPrefix() {
         let app = InstalledApplication(
             path: "/Applications/Example.app", name: "Example", bundleIdentifier: "com.example.App",

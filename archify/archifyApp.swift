@@ -9,6 +9,7 @@ import SwiftUI
 
 @main
 struct archifyApp: App {
+    @NSApplicationDelegateAdaptor(ArchifyAppDelegate.self) var appDelegate
     @StateObject var appState = AppState()
     @StateObject var languageCleaner = LanguageCleaner()
     @StateObject var batchProcessing = BatchProcessing()

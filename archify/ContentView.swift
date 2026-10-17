@@ -55,6 +55,7 @@ enum UtilityType: String, CaseIterable {
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var batchProcessing: BatchProcessing
     @ObservedObject private var helperAccess = HelperAccess.shared
     @State private var selectedUtility: UtilityType? = .appProcessor
 
@@ -209,6 +210,13 @@ struct ContentView: View {
             }
         }
         .onAppear { UpdatedAppsCheck.shared.runOnce() }
+        .onReceive(FinderService.shared.$pendingApps) { apps in
+            guard apps != nil, let apps = FinderService.shared.takePendingApps() else { return }
+            // Listed before the page opens, so its automatic scan doesn't
+            // replace them.
+            batchProcessing.addFromFinder(apps)
+            selectedUtility = .batchProcessor
+        }
         .onChange(of: selectedUtility) { utility in
             // Optimize Apps lists the updated apps itself.
             if utility == .batchProcessor { UpdatedAppsCheck.shared.dismiss() }

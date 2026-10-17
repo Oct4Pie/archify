@@ -32,6 +32,8 @@ class BatchProcessing: ObservableObject {
     /// Apps optimized before that have removable code again, usually
     /// because they updated themselves.
     @Published private(set) var updatedApps: [OptimizationHistory.Update] = []
+    /// Apps sent from Finder that couldn't be listed, and why.
+    @Published private(set) var finderSkips: [(path: String, reason: String)] = []
     /// Pause/Resume and Cancel for the scan and for optimization runs.
     let control = RunControl()
     
@@ -42,6 +44,9 @@ class BatchProcessing: ObservableObject {
     private var scanStartTime: Date?
     private var lastScanDate: Date?
     private var processStartTime: Date?
+    /// The list holds apps sent from Finder, so it isn't replaced by an
+    /// automatic scan.
+    private var listsFinderApps = false
     
     /// Scans when Optimize Apps opens, but only for someone who has
     /// optimized apps before, so updated ones are pointed out right away.
@@ -49,7 +54,7 @@ class BatchProcessing: ObservableObject {
     /// meantime are found; a recent scan is reused.
     func scanIfPreviouslyOptimized() {
         guard !isScanning, !isProcessing, !isQuittingApps, !scanWasStopped,
-              !history.isEmpty
+              !listsFinderApps, !history.isEmpty
         else {
             return
         }
@@ -63,6 +68,8 @@ class BatchProcessing: ObservableObject {
         guard !isScanning, !isProcessing, !isQuittingApps else { return }
         isScanning = true
         scanWasStopped = false
+        listsFinderApps = false
+        finderSkips = []
         control.begin()
         appSizes = []
         scanningProgress = 0.0
@@ -106,6 +113,98 @@ class BatchProcessing: ObservableObject {
         }
     }
     
+    /// Lists the apps sent from Finder and selects those that can be
+    /// optimized. Nothing changes until the person clicks Optimize.
+    func addFromFinder(_ paths: [String]) {
+        guard !isScanning, !isProcessing, !isQuittingApps else {
+            finderSkips = paths.map {
+                ($0, "Optimize Apps was busy. Try again when it finishes.")
+            }
+            return
+        }
+        isScanning = true
+        scanWasStopped = false
+        listsFinderApps = true
+        finderSkips = []
+        control.begin()
+        scanningProgress = 0
+        currentApp = ""
+
+        let excluded = Exclusions.shared.appIdentifiers
+        let roots = ApplicationDiscovery.defaultRoots().map(\.path)
+        let macOSApps = defaultMacOSApps()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let systemArch = self.systemArchitecture()
+            var found: [(String, UInt64, UInt64)] = []
+            var skips: [(path: String, reason: String)] = []
+            for (index, path) in paths.enumerated() {
+                guard self.control.checkpoint() else { break }
+                DispatchQueue.main.async {
+                    self.currentApp = URL(fileURLWithPath: path).lastPathComponent
+                    self.scanningProgress = Double(index) / Double(paths.count)
+                }
+                if let reason = Self.finderSkipReason(
+                    path,
+                    roots: roots,
+                    macOSApps: macOSApps,
+                    excluded: excluded,
+                    discovery: self.applicationDiscovery
+                ) {
+                    skips.append((path, reason))
+                    continue
+                }
+                let analysis = self.universalApps.analyzeApplication(
+                    appPath: path,
+                    systemArch: systemArch,
+                    progressHandler: nil,
+                    maxConcurrentProcesses: 8
+                )
+                if analysis.removableSize > 0 {
+                    found.append((path, analysis.totalSize, analysis.removableSize))
+                } else {
+                    skips.append((path, "Has nothing to remove for this Mac."))
+                }
+            }
+            let updatedApps = self.history.updates(among: found.map(\.0))
+            DispatchQueue.main.async {
+                let added = Set(found.map(\.0))
+                self.appSizes = (self.appSizes.filter { !added.contains($0.0) } + found)
+                    .sorted { $0.2 > $1.2 }
+                self.selectedApps = added
+                self.updatedApps = updatedApps
+                self.finderSkips = skips
+                self.scanWasStopped = self.control.isCanceled
+                self.control.finish()
+                self.isScanning = false
+                self.scanningProgress = 1
+                self.currentApp = ""
+            }
+        }
+    }
+
+    /// Why an app sent from Finder can't be optimized here, or nil if it
+    /// can.
+    static func finderSkipReason(
+        _ path: String,
+        roots: [String],
+        macOSApps: Set<String>,
+        excluded: Set<String>,
+        discovery: ApplicationDiscovery
+    ) -> String? {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        if macOSApps.contains(URL(fileURLWithPath: path).lastPathComponent)
+            || resolved.hasPrefix("/System/") {
+            return "Comes with macOS."
+        }
+        guard roots.contains(where: { discovery.isWithinRoot(path, rootPath: $0) }) else {
+            return "Isn't in an Applications folder. Use Optimize App to make a smaller copy."
+        }
+        if Exclusions.isExcluded(applicationAt: path, in: excluded) {
+            return "Is excluded in Settings."
+        }
+        return nil
+    }
+
     func startProcessingSelectedApps(completion: (() -> Void)? = nil) {
         guard !selectedApps.isEmpty, !isProcessing else { return }
         let appsToProcess = appSizes.map(\.0).filter { selectedApps.contains($0) }

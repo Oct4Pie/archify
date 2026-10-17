@@ -54,6 +54,10 @@ struct BatchProcessingView: View {
                 )
             }
 
+            if !batchProcessing.finderSkips.isEmpty, !batchProcessing.isScanning {
+                finderSkipsNotice
+            }
+
             if hasRunOutcome {
                 resultsCard
             }
@@ -241,6 +245,21 @@ struct BatchProcessingView: View {
                 ExcludedAppsHint()
             }
         }
+    }
+
+    private var finderSkipsNotice: some View {
+        let skips = batchProcessing.finderSkips
+        let lines = skips.prefix(5).map {
+            "\(URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent): \($0.reason)"
+        }
+        let more = skips.count > 5 ? "\n…and \(skips.count - 5) more." : ""
+        return ArchifyNotice(
+            title: skips.count == 1
+                ? "1 app from Finder isn't listed"
+                : "\(skips.count) apps from Finder aren't listed",
+            message: lines.joined(separator: "\n") + more,
+            kind: .info
+        )
     }
 
     private var updatedAppsNotice: some View {

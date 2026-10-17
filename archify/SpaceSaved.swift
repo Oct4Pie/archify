@@ -11,11 +11,11 @@ import Foundation
 /// only on this Mac, in Archify's preferences.
 final class SpaceSaved: ObservableObject {
     enum Kind: String, CaseIterable {
-        /// Architectures removed by Optimize Apps.
+        /// Code for other Macs removed by Optimize Apps.
         case optimizedApps
         /// Language folders removed by Languages.
         case languages
-        /// Space freed by Compress Apps.
+        /// Space freed by compressing apps.
         case compressedApps
         /// Apps, leftovers, and installers moved to the Trash.
         case movedToTrash

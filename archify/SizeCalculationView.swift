@@ -16,7 +16,7 @@ struct SizeCalculationView: View {
             ArchifyPage {
                 ArchifyPageHeader(
                     title: "Estimate Space Savings",
-                    subtitle: "Preview removable architecture data. Nothing is changed.",
+                    subtitle: "See exactly how much optimizing would save. Nothing is changed.",
                     systemImage: "chart.bar.xaxis"
                 )
 
@@ -83,7 +83,7 @@ struct SizeCalculationView: View {
                 if sizeCalculation.selectedAppPaths.isEmpty {
                     ArchifyEmptyState(
                         title: "No apps selected",
-                        message: "Choose applications to see how much architecture data could be removed.",
+                        message: "Choose apps to measure what removing code for other Macs and compressing their files would save.",
                         systemImage: "app.dashed"
                     )
                 } else {
@@ -193,42 +193,67 @@ struct SizeCalculationView: View {
     private var resultsCard: some View {
         ArchifyCard(
             title: "Potential savings",
-            subtitle: "Estimated removable architecture data for this Mac.",
+            subtitle: "Measured for this Mac. Compression is worked out in memory, the way Optimize Apps would do it.",
             systemImage: "chart.bar.fill"
         ) {
-            if sizeCalculation.unneededArchSizes.isEmpty {
+            if sizeCalculation.results.allSatisfy({ $0.thinSize + $0.compressSize == 0 }) {
                 ArchifyEmptyState(
-                    title: "No extra architecture data found",
-                    message: "The selected apps do not appear to contain removable architecture slices for this Mac.",
+                    title: "Nothing to save",
+                    message: "The selected apps have no code for other Macs and are already stored compressed, or wouldn't get smaller.",
                     systemImage: "checkmark.circle"
                 )
             } else {
+                HStack(spacing: 24) {
+                    ArchifyMetric(title: "Code for other Macs", value: sizeCalculation.humanReadableSize(totalThin))
+                    ArchifyMetric(title: "Compression", value: sizeCalculation.humanReadableSize(totalCompress))
+                    ArchifyMetric(
+                        title: "Total",
+                        value: sizeCalculation.humanReadableSize(totalThin + totalCompress),
+                        emphasis: .green
+                    )
+                }
+
+                Divider()
+
                 VStack(spacing: 0) {
-                    ForEach(sizeCalculation.unneededArchSizes, id: \.0) { app in
+                    ForEach(sizeCalculation.results, id: \.path) { app in
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text((app.0 as NSString).lastPathComponent)
+                                Text((app.path as NSString).lastPathComponent)
                                     .font(.subheadline.weight(.medium))
-                                Text(app.0)
+                                Text(app.path)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
                             Spacer()
-                            Text(sizeCalculation.humanReadableSize(app.1))
-                                .font(.body.weight(.semibold))
-                                .monospacedDigit()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(sizeCalculation.humanReadableSize(app.thinSize + app.compressSize))
+                                    .font(.body.weight(.semibold))
+                                    .monospacedDigit()
+                                Text("\(sizeCalculation.humanReadableSize(app.thinSize)) other Macs' code · \(sizeCalculation.humanReadableSize(app.compressSize)) compressing")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.vertical, 10)
 
-                        if app.0 != sizeCalculation.unneededArchSizes.last?.0 {
+                        if app.path != sizeCalculation.results.last?.path {
                             Divider()
                         }
                     }
                 }
             }
         }
+    }
+
+    private var totalThin: UInt64 {
+        sizeCalculation.results.reduce(0) { $0 + $1.thinSize }
+    }
+
+    private var totalCompress: UInt64 {
+        sizeCalculation.results.reduce(0) { $0 + $1.compressSize }
     }
 
     private func architectureName(_ architecture: String) -> String {

@@ -102,6 +102,26 @@ class FileOperations {
         universalApps: UniversalApps,
         success: Bool
     ) {
+        // Compress last: signing rewrites binaries, which would store them
+        // uncompressed again.
+        guard success, appState.compressCopy else {
+            reportFinalSize(directory: directory, universalApps: universalApps, success: success)
+            return
+        }
+        appState.appendLog("Compressing app files…")
+        applicationThinner.compressApplication(atPath: directory) { compressed, error in
+            if !compressed {
+                self.appState.appendLog("Files were not compressed: \(error ?? "Unknown error")")
+            }
+            self.reportFinalSize(directory: directory, universalApps: universalApps, success: success)
+        }
+    }
+
+    private func reportFinalSize(
+        directory: String,
+        universalApps: UniversalApps,
+        success: Bool
+    ) {
         let finalSize = universalApps.calculateDirectorySize(path: directory)
         DispatchQueue.main.async {
             self.appState.finalAppSize = finalSize

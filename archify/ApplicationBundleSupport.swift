@@ -1985,6 +1985,50 @@ enum TransparentCompression {
         return .compressed
     }
 
+    /// Bytes the file would take compressed, worked out a chunk at a time
+    /// in memory. Nothing is written. Nil if the file can't be read.
+    static func compressedSize(ofFileAtPath path: String) -> UInt64? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+
+        let scratch = UnsafeMutableRawPointer.allocate(
+            byteCount: compression_encode_scratch_buffer_size(COMPRESSION_LZFSE),
+            alignment: 16
+        )
+        defer { scratch.deallocate() }
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        var encoded = [UInt8](repeating: 0, count: chunkSize + 1024)
+        // The chunk table: one offset per chunk, plus the end.
+        var total = UInt64(MemoryLayout<UInt32>.size)
+        var offset: off_t = 0
+        while offset < info.st_size {
+            let count = chunk.withUnsafeMutableBytes { bytes in
+                pread(fd, bytes.baseAddress!, chunkSize, offset)
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return nil }
+            let encodedLength = chunk.withUnsafeBufferPointer { source in
+                encoded.withUnsafeMutableBufferPointer { destination in
+                    compression_encode_buffer(
+                        destination.baseAddress!,
+                        destination.count,
+                        source.baseAddress!,
+                        count,
+                        scratch,
+                        COMPRESSION_LZFSE
+                    )
+                }
+            }
+            guard encodedLength > 0 else { return nil }
+            total += UInt64(encodedLength) + UInt64(MemoryLayout<UInt32>.size)
+            offset += off_t(count)
+        }
+        return total
+    }
+
     /// Anything but a clear "no such attribute" counts as present.
     private static func hasAttribute(_ fd: Int32, _ name: String) -> Bool {
         fgetxattr(fd, name, nil, 0, 0, XATTR_SHOWCOMPRESSION) >= 0
@@ -2101,5 +2145,84 @@ enum TransparentCompression {
             offset += count
         }
         return true
+    }
+}
+
+/// How much transparent compression would save, without changing anything.
+enum CompressionEstimate {
+    case none
+    /// Instant: typical savings for each kind of file, measured across
+    /// real apps and rounded down.
+    case byType
+    /// Exact: compresses each file in memory, the way Archify would, and
+    /// discards the result.
+    case measured
+
+    private static let blockSize: UInt64 = 4096
+
+    /// Space saved by compressing `keptBytes` of the file at `path`, which
+    /// uses `allocatedSize` on disk. `keptBytes` is less than the file when
+    /// thinning removes part of it first.
+    func savings(
+        atPath path: String,
+        isMachO: Bool,
+        allocatedSize: UInt64,
+        keptBytes: UInt64
+    ) -> UInt64 {
+        let saved: UInt64
+        switch self {
+        case .none:
+            return 0
+        case .byType:
+            saved = UInt64(Double(keptBytes) * Self.typicalSavings(forPath: path, isMachO: isMachO))
+        case .measured:
+            guard let compressed = TransparentCompression.compressedSize(ofFileAtPath: path) else {
+                return 0
+            }
+            let fileSize = Self.fileSize(atPath: path)
+            guard fileSize > 0 else { return 0 }
+            // Only files that gain at least a block are compressed.
+            guard compressed + Self.blockSize <= fileSize else { return 0 }
+            let stored = (compressed + Self.blockSize - 1) / Self.blockSize * Self.blockSize
+            let fullSavings = allocatedSize > stored ? allocatedSize - stored : 0
+            saved = UInt64(Double(fullSavings) * Double(keptBytes) / Double(fileSize))
+        }
+        return saved >= Self.blockSize ? min(saved, allocatedSize) : 0
+    }
+
+    /// Fraction of a file's size that compression typically saves.
+    static func typicalSavings(forPath path: String, isMachO: Bool) -> Double {
+        if isMachO { return 0.55 }
+        switch (path as NSString).pathExtension.lowercased() {
+        case "js", "mjs", "cjs", "json", "css", "html", "htm", "txt", "strings",
+             "stringsdict", "loctable", "plist", "xml", "svg", "md", "map", "ts",
+             "py", "lua", "sh", "rb", "pl", "yaml", "yml", "csv", "h", "swift":
+            return 0.65
+        case "pak":
+            return 0.6
+        case "asar", "nib":
+            return 0.45
+        case "ttf", "otf", "ttc":
+            return 0.4
+        case "dat", "bin", "db", "sqlite":
+            return 0.35
+        case "zip", "gz", "xz", "7z", "dmg", "jar", "bz2", "zst", "br", "lz4", "pkg":
+            return 0.3
+        case "car":
+            return 0.15
+        case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "tif", "bmp", "icns":
+            return 0.05
+        case "mp3", "mp4", "mov", "m4a", "m4v", "aac", "caf", "wav", "aiff", "ogg",
+             "opus", "woff", "woff2":
+            return 0
+        default:
+            return 0.2
+        }
+    }
+
+    private static func fileSize(atPath path: String) -> UInt64 {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_size > 0 else { return 0 }
+        return UInt64(info.st_size)
     }
 }

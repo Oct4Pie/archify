@@ -167,6 +167,18 @@ struct AppProcessingView: View {
                     kind: .warning
                 )
             }
+
+            Divider()
+
+            Toggle(isOn: $appState.compressCopy) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Compress app files")
+                    Text("Stores the copy's files compressed, as macOS does for its own. Copies on other drives or in zip files are full size.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(appState.isProcessing)
         }
     }
 

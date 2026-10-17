@@ -8,7 +8,6 @@ enum UtilityType: String, CaseIterable {
     case batchProcessor = "Optimize Apps"
     case applications = "Applications"
     case leftovers = "Leftovers"
-    case compressApps = "Compress Apps"
 
     var icon: String {
         switch self {
@@ -18,7 +17,6 @@ enum UtilityType: String, CaseIterable {
         case .batchProcessor: return "square.stack.3d.up"
         case .applications: return "square.grid.2x2"
         case .leftovers: return "trash"
-        case .compressApps: return "arrow.down.right.and.arrow.up.left"
         }
     }
 
@@ -27,24 +25,21 @@ enum UtilityType: String, CaseIterable {
         case .appProcessor:
             return "Create a smaller copy of one app"
         case .sizeCalculation:
-            return "Preview removable architecture data"
+            return "See exactly how much optimizing would save"
         case .langCleaner:
             return "Remove unused localization files"
         case .batchProcessor:
-            return "Trim selected installed apps in place"
+            return "Make installed apps smaller in place"
         case .applications:
             return "See everything each app stores on your Mac"
         case .leftovers:
             return "Find files left behind by removed apps, and old installers"
-        case .compressApps:
-            return "Store installed apps compressed on disk"
         }
     }
 
     static let optimizeTools: [UtilityType] = [
-        .appProcessor,
         .batchProcessor,
-        .compressApps
+        .appProcessor
     ]
 
     static let manageTools: [UtilityType] = [
@@ -62,7 +57,7 @@ struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var batchProcessing: BatchProcessing
     @ObservedObject private var helperAccess = HelperAccess.shared
-    @State private var selectedUtility: UtilityType? = .appProcessor
+    @State private var selectedUtility: UtilityType? = .batchProcessor
 
     var body: some View {
         NavigationView {
@@ -259,8 +254,6 @@ struct ContentView: View {
             ApplicationsView()
         case .leftovers:
             LeftoversView()
-        case .compressApps:
-            CompressAppsView()
         }
     }
 }

@@ -7,8 +7,8 @@ import Foundation
 import SwiftUI
 
 /// When Archify opens, looks at the apps Optimize Apps changed before and
-/// counts those that have code for other Macs again, usually because they
-/// updated themselves. Only those apps are read, on this Mac; nothing is
+/// counts those that have code for other Macs, or uncompressed files, again,
+/// usually because they updated themselves. Only those apps are read, on this Mac; nothing is
 /// checked online and nothing runs while Archify is closed.
 final class UpdatedAppsCheck: ObservableObject {
     static let shared = UpdatedAppsCheck()
@@ -34,12 +34,7 @@ final class UpdatedAppsCheck: ObservableObject {
             let systemArch = ProcessInfo.processInfo.machineArchitecture
             let updated = OptimizationHistory().optimizedApps().filter { path in
                 !Exclusions.isExcluded(applicationAt: path, in: excluded)
-                    && universalApps.analyzeApplication(
-                        appPath: path,
-                        systemArch: systemArch,
-                        progressHandler: nil,
-                        maxConcurrentProcesses: 2
-                    ).removableSize > 0
+                    && universalApps.scan(path, systemArch: systemArch).isWorthOptimizingAgain
             }
             DispatchQueue.main.async {
                 self.count = updated.count
@@ -69,7 +64,7 @@ struct UpdatedAppsBanner: View {
                          ? "1 optimized app has updated"
                          : "\(check.count) optimized apps have updated")
                         .font(.subheadline.weight(.semibold))
-                    Text("Updates can put back the code for other Macs. Optimize Apps can remove it again.")
+                    Text("Updates undo optimizing. Optimize Apps can make them smaller again.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)

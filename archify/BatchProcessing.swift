@@ -34,8 +34,22 @@ class BatchProcessing: ObservableObject {
     @Published private(set) var updatedApps: [OptimizationHistory.Update] = []
     /// Apps sent from Finder that couldn't be listed, and why.
     @Published private(set) var finderSkips: [(path: String, reason: String)] = []
+    /// Remove the code for other Macs from universal apps.
+    @Published var removesOtherArchitectures = BatchProcessing.option(BatchProcessing.thinKey) {
+        didSet { optionChanged(removesOtherArchitectures, key: Self.thinKey) }
+    }
+    /// Store apps' files with macOS transparent compression.
+    @Published var compressesFiles = BatchProcessing.option(BatchProcessing.compressKey) {
+        didSet { optionChanged(compressesFiles, key: Self.compressKey) }
+    }
     /// Pause/Resume and Cancel for the scan and for optimization runs.
     let control = RunControl()
+
+    private static let thinKey = "OptimizeRemovesOtherArchitectures"
+    private static let compressKey = "OptimizeCompressesFiles"
+    /// Every app the latest scan could make smaller, whichever options are
+    /// on. `appSizes` lists those the current options apply to.
+    private var scannedApps: [ScannedApp] = []
     
     private let universalApps = UniversalApps()
     private let applicationDiscovery = ApplicationDiscovery()
@@ -48,6 +62,43 @@ class BatchProcessing: ObservableObject {
     /// automatic scan.
     private var listsFinderApps = false
     
+    private static func option(_ key: String) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
+
+    private func optionChanged(_ value: Bool, key: String) {
+        UserDefaults.standard.set(value, forKey: key)
+        refreshList()
+    }
+
+    /// What optimizing the app would save with the current options.
+    func savings(of app: ScannedApp) -> UInt64 {
+        (removesOtherArchitectures ? app.thinSize : 0) + (compressesFiles ? app.compressSize : 0)
+    }
+
+    func scanned(_ path: String) -> ScannedApp? {
+        scannedApps.first { $0.path == path }
+    }
+
+    private func isListed(_ app: ScannedApp) -> Bool {
+        (removesOtherArchitectures && app.thinSize > 0)
+            || (compressesFiles && app.compressSize >= UniversalApps.smallestCompressionSavings)
+    }
+
+    /// Lists the scanned apps the current options would change.
+    private func refreshList() {
+        appSizes = scannedApps
+            .filter(isListed)
+            .map { ($0.path, $0.totalSize, savings(of: $0)) }
+            .sorted { $0.2 > $1.2 }
+        let listed = Set(appSizes.map(\.0))
+        selectedApps.formIntersection(listed)
+    }
+
+    private func worthOptimizingAgain(_ apps: [ScannedApp]) -> [String] {
+        apps.filter(\.isWorthOptimizingAgain).map(\.path)
+    }
+
     /// Scans when Optimize Apps opens, but only for someone who has
     /// optimized apps before, so updated ones are pointed out right away.
     /// Coming back later rescans too, so apps that updated in the
@@ -71,6 +122,7 @@ class BatchProcessing: ObservableObject {
         listsFinderApps = false
         finderSkips = []
         control.begin()
+        scannedApps = []
         appSizes = []
         scanningProgress = 0.0
         currentApp = ""
@@ -91,15 +143,14 @@ class BatchProcessing: ObservableObject {
                             : Double(processed) / Double(total)
                     }
                 }
-            ) { sortedAppSizes in
+            ) { scanned in
                 // Reads each app's Info.plist, so keep it off the main thread.
                 let updatedApps = self.history.updates(
-                    among: sortedAppSizes.map(\.path)
+                    among: self.worthOptimizingAgain(scanned)
                 )
                 DispatchQueue.main.async {
-                    self.appSizes = sortedAppSizes.map {
-                        ($0.path, $0.totalSize, $0.savableSize)
-                    }
+                    self.scannedApps = scanned
+                    self.refreshList()
                     self.updatedApps = updatedApps
                     self.lastScanDate = Date()
                     self.scanWasStopped = self.control.isCanceled
@@ -135,7 +186,7 @@ class BatchProcessing: ObservableObject {
         let macOSApps = defaultMacOSApps()
         DispatchQueue.global(qos: .userInitiated).async {
             let systemArch = self.systemArchitecture()
-            var found: [(String, UInt64, UInt64)] = []
+            var found: [ScannedApp] = []
             var skips: [(path: String, reason: String)] = []
             for (index, path) in paths.enumerated() {
                 guard self.control.checkpoint() else { break }
@@ -153,24 +204,18 @@ class BatchProcessing: ObservableObject {
                     skips.append((path, reason))
                     continue
                 }
-                let analysis = self.universalApps.analyzeApplication(
-                    appPath: path,
-                    systemArch: systemArch,
-                    progressHandler: nil,
-                    maxConcurrentProcesses: 8
-                )
-                if analysis.removableSize > 0 {
-                    found.append((path, analysis.totalSize, analysis.removableSize))
-                } else {
-                    skips.append((path, "Has nothing to remove for this Mac."))
-                }
+                found.append(self.universalApps.scan(path, systemArch: systemArch))
             }
-            let updatedApps = self.history.updates(among: found.map(\.0))
+            let updatedApps = self.history.updates(among: self.worthOptimizingAgain(found))
             DispatchQueue.main.async {
-                let added = Set(found.map(\.0))
-                self.appSizes = (self.appSizes.filter { !added.contains($0.0) } + found)
-                    .sorted { $0.2 > $1.2 }
-                self.selectedApps = added
+                let listed = found.filter(self.isListed)
+                skips += found.filter { !self.isListed($0) }.map {
+                    ($0.path, "Has nothing to save with the options that are on.")
+                }
+                let added = Set(found.map(\.path))
+                self.scannedApps = self.scannedApps.filter { !added.contains($0.path) } + found
+                self.refreshList()
+                self.selectedApps = Set(listed.map(\.path))
                 self.updatedApps = updatedApps
                 self.finderSkips = skips
                 self.scanWasStopped = self.control.isCanceled
@@ -309,10 +354,8 @@ class BatchProcessing: ObservableObject {
         guard !RunningApplications.isRunning(app) else {
             recordResult(
                 app: app,
-                success: false,
-                errorString: RunningApplications.skippedWhileRunningMessage,
+                outcome: Outcome(error: RunningApplications.skippedWhileRunningMessage),
                 originalSize: appInfo.1,
-                newSize: 0,
                 expectedSavableSize: appInfo.2
             )
             next()
@@ -321,29 +364,82 @@ class BatchProcessing: ObservableObject {
 
         let originalSize = appInfo.1
         let expectedSavableSize = appInfo.2
+        let thins = removesOtherArchitectures && (scanned(app)?.thinSize ?? 0) > 0
+        let compresses = compressesFiles
 
-        processApplication(app, targetArchitecture: targetArchitecture) { success, errorString in
-            // Measure off the main thread; large bundles take a while to walk.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let newSize = success
-                    ? self.universalApps.calculateDirectorySize(path: app)
-                    : 0
-                DispatchQueue.main.async {
-                    self.recordResult(
-                        app: app,
-                        success: success,
-                        errorString: errorString,
-                        originalSize: originalSize,
-                        newSize: newSize,
-                        expectedSavableSize: expectedSavableSize
-                    )
-                    // Canceling the administrator prompt cancels the run
-                    // rather than asking again for every remaining app.
-                    if errorString == HelperToolManager.authorizationCanceledMessage {
-                        self.control.cancel()
-                    }
-                    next()
+        optimize(app, thinning: thins, compressing: compresses, targetArchitecture: targetArchitecture) { outcome in
+            DispatchQueue.main.async {
+                let errorString = outcome.error
+                self.recordResult(
+                    app: app,
+                    outcome: outcome,
+                    originalSize: originalSize,
+                    expectedSavableSize: expectedSavableSize
+                )
+                // Canceling the administrator prompt cancels the run
+                // rather than asking again for every remaining app.
+                if errorString == HelperToolManager.authorizationCanceledMessage {
+                    self.control.cancel()
                 }
+                next()
+            }
+        }
+    }
+
+    private struct Outcome {
+        /// Space on disk after thinning, or nil if it didn't run or failed.
+        var sizeAfterThinning: UInt64?
+        /// Space on disk after compressing, or nil if it didn't run or failed.
+        var sizeAfterCompressing: UInt64?
+        var error: String?
+
+        var changedApp: Bool {
+            sizeAfterThinning != nil || sizeAfterCompressing != nil
+        }
+    }
+
+    /// Thins, then compresses, each as its own all-or-nothing transaction,
+    /// measuring the app after each. Compressing is skipped if thinning
+    /// failed. Calls `completion` on a background queue.
+    private func optimize(
+        _ app: String,
+        thinning: Bool,
+        compressing: Bool,
+        targetArchitecture: String,
+        completion: @escaping (Outcome) -> Void
+    ) {
+        var outcome = Outcome()
+        let compressStep = {
+            guard compressing else {
+                completion(outcome)
+                return
+            }
+            self.compressApplication(app) { success, error in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if success {
+                        // Measure off the main thread; large bundles take a
+                        // while to walk.
+                        outcome.sizeAfterCompressing = self.universalApps.calculateDirectorySize(path: app)
+                    } else {
+                        outcome.error = error ?? "Unknown error"
+                    }
+                    completion(outcome)
+                }
+            }
+        }
+        guard thinning else {
+            compressStep()
+            return
+        }
+        thinApplication(app, targetArchitecture: targetArchitecture) { success, error in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard success else {
+                    outcome.error = error ?? "Unknown error"
+                    completion(outcome)
+                    return
+                }
+                outcome.sizeAfterThinning = self.universalApps.calculateDirectorySize(path: app)
+                compressStep()
             }
         }
     }
@@ -383,36 +479,40 @@ class BatchProcessing: ObservableObject {
 
     private func recordResult(
         app: String,
-        success: Bool,
-        errorString: String?,
+        outcome: Outcome,
         originalSize: UInt64,
-        newSize: UInt64,
         expectedSavableSize: UInt64
     ) {
-        if success {
-            let actualSavedSpace = StorageUtilities.savedSpace(
-                originalSize: originalSize,
-                newSize: newSize
-            )
-
-            processedAppSizes.append((app, originalSize, actualSavedSpace))
-            savedSpaces[app] = actualSavedSpace
-            totalSavedSpace += actualSavedSpace
-            SpaceSaved.shared.record(actualSavedSpace, as: .optimizedApps)
-            finalTotalSize -= actualSavedSpace
-            logMessages += "Processed \(app) successfully. Saved \(actualSavedSpace.humanReadableSize()) (Expected: \(expectedSavableSize.humanReadableSize()))\n"
-
-            if let appIndex = appSizes.firstIndex(where: { $0.0 == app }) {
-                appSizes.remove(at: appIndex)
-            }
-            selectedApps.remove(app)
-            history.record(app)
-            updatedApps.removeAll { $0.path == app }
-        } else {
-            let reason = errorString ?? "Unknown error"
+        guard outcome.changedApp else {
+            let reason = outcome.error ?? "Unknown error"
             failedApps.append((app, reason))
             logMessages += "Failed to process \(app): \(reason)\n"
+            return
         }
+
+        let afterThinning = outcome.sizeAfterThinning ?? originalSize
+        let finalSize = outcome.sizeAfterCompressing ?? afterThinning
+        let thinned = StorageUtilities.savedSpace(originalSize: originalSize, newSize: afterThinning)
+        let compressed = StorageUtilities.savedSpace(originalSize: afterThinning, newSize: finalSize)
+        let actualSavedSpace = thinned + compressed
+
+        processedAppSizes.append((app, originalSize, actualSavedSpace))
+        savedSpaces[app] = actualSavedSpace
+        totalSavedSpace += actualSavedSpace
+        SpaceSaved.shared.record(thinned, as: .optimizedApps)
+        SpaceSaved.shared.record(compressed, as: .compressedApps)
+        finalTotalSize -= actualSavedSpace
+        logMessages += "Processed \(app) successfully. Saved \(actualSavedSpace.humanReadableSize()) (Expected: \(expectedSavableSize.humanReadableSize()))\n"
+        if let error = outcome.error {
+            // Thinned, but compressing afterwards failed; the app is fine.
+            logMessages += "Not compressed: \(error)\n"
+        }
+
+        scannedApps.removeAll { $0.path == app }
+        appSizes.removeAll { $0.0 == app }
+        selectedApps.remove(app)
+        history.record(app)
+        updatedApps.removeAll { $0.path == app }
     }
 
     /// If macOS app protection refused any app, explain how to allow it and
@@ -432,7 +532,7 @@ class BatchProcessing: ObservableObject {
         }
     }
 
-    private func processApplication(
+    private func thinApplication(
         _ app: String,
         targetArchitecture: String,
         completion: @escaping (Bool, String?) -> Void
@@ -463,6 +563,29 @@ class BatchProcessing: ObservableObject {
         )
     }
 
+    private func compressApplication(
+        _ app: String,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        if isSystemApplication(app) {
+            HelperToolManager.shared.interactWithHelperTool(
+                command: .compressApplication(path: app),
+                completion: completion
+            )
+            return
+        }
+
+        let userApplicationsRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications", isDirectory: true)
+            .path
+        guard applicationDiscovery.isWithinRoot(app, rootPath: userApplicationsRoot) else {
+            completion(false, "Application is outside Archify's supported application folders.")
+            return
+        }
+
+        localApplicationThinner.compressApplication(atPath: app, completion: completion)
+    }
+
     private func isSystemApplication(_ path: String) -> Bool {
         applicationDiscovery.isWithinRoot(path, rootPath: "/Applications")
     }
@@ -487,6 +610,7 @@ class BatchProcessing: ObservableObject {
         let skipped = Set(appSizes.map(\.0).filter {
             Exclusions.isExcluded(applicationAt: $0, in: excluded)
         })
+        scannedApps.removeAll { skipped.contains($0.path) }
         appSizes.removeAll { skipped.contains($0.0) }
         selectedApps.subtract(skipped)
         updatedApps.removeAll { skipped.contains($0.path) }

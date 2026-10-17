@@ -66,8 +66,6 @@
 		F20000000000000000000020 /* SpaceSavedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001C /* SpaceSavedTests.swift */; };
 		F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000022 /* UpdatedAppsCheck.swift */; };
 		F20000000000000000000023 /* FinderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000024 /* FinderService.swift */; };
-		F20000000000000000000025 /* AppCompression.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000026 /* AppCompression.swift */; };
-		F20000000000000000000027 /* CompressAppsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000028 /* CompressAppsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -182,8 +180,6 @@
 		F2000000000000000000001C /* SpaceSavedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedTests.swift; sourceTree = "<group>"; };
 		F20000000000000000000022 /* UpdatedAppsCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatedAppsCheck.swift; sourceTree = "<group>"; };
 		F20000000000000000000024 /* FinderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderService.swift; sourceTree = "<group>"; };
-		F20000000000000000000026 /* AppCompression.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCompression.swift; sourceTree = "<group>"; };
-		F20000000000000000000028 /* CompressAppsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompressAppsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -287,8 +283,6 @@
 				F2000000000000000000001B /* SpaceSavedView.swift */,
 				F20000000000000000000022 /* UpdatedAppsCheck.swift */,
 				F20000000000000000000024 /* FinderService.swift */,
-				F20000000000000000000026 /* AppCompression.swift */,
-				F20000000000000000000028 /* CompressAppsView.swift */,
 				F20000000000000000000018 /* ExclusionsSettingsView.swift */,
 				B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */,
 				B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */,
@@ -513,8 +507,6 @@
 				F2000000000000000000001F /* SpaceSavedView.swift in Sources */,
 				F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */,
 				F20000000000000000000023 /* FinderService.swift in Sources */,
-				F20000000000000000000025 /* AppCompression.swift in Sources */,
-				F20000000000000000000027 /* CompressAppsView.swift in Sources */,
 				F2000000000000000000000D /* ExclusionsSettingsView.swift in Sources */,
 				B2C0EC3F2C1AF5DD00132B38 /* SizeCalculationView.swift in Sources */,
 				B2C0EC1C2C1AB17500132B38 /* FileOperations.swift in Sources */,

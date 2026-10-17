@@ -57,9 +57,9 @@ private struct SpaceSavedDetails: View {
             }
 
             VStack(spacing: 6) {
-                row("Optimize Apps", spaceSaved.total(.optimizedApps))
+                row("Code for other Macs", spaceSaved.total(.optimizedApps))
                 row("Languages", spaceSaved.total(.languages))
-                row("Compress Apps", spaceSaved.total(.compressedApps))
+                row("Compression", spaceSaved.total(.compressedApps))
                 Divider()
                 row("Saved", spaceSaved.saved, emphasized: true)
             }

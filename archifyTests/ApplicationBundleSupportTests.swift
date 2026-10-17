@@ -1068,6 +1068,99 @@ final class ApplicationThinnerTests: XCTestCase {
     }
 }
 
+final class CompressionEstimateTests: XCTestCase {
+    private var sandboxURL: URL!
+
+    override func setUpWithError() throws {
+        sandboxURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("archify-estimate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandboxURL, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: sandboxURL)
+    }
+
+    private func allocatedSize(_ url: URL) -> UInt64 {
+        var info = stat()
+        XCTAssertEqual(lstat(url.path, &info), 0)
+        return UInt64(info.st_blocks) * 512
+    }
+
+    func testMeasuredEstimateMatchesWhatCompressionSaves() throws {
+        let file = sandboxURL.appendingPathComponent("data.json")
+        try Data(String(repeating: "{\"name\": \"archify\", \"n\": 12345}\n", count: 30_000).utf8)
+            .write(to: file)
+        let before = allocatedSize(file)
+        let size = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber).uint64Value
+
+        let estimate = CompressionEstimate.measured.savings(
+            atPath: file.path,
+            isMachO: false,
+            allocatedSize: before,
+            keptBytes: size
+        )
+        XCTAssertEqual(TransparentCompression.compressFile(atPath: file.path), .compressed)
+        let actual = before - allocatedSize(file)
+
+        XCTAssertGreaterThan(estimate, 0)
+        // Within a couple of disk blocks.
+        XCTAssertLessThanOrEqual(abs(Int64(estimate) - Int64(actual)), 8192, "estimate \(estimate), actual \(actual)")
+    }
+
+    func testMeasuredEstimateIsZeroForFilesThatWouldNotShrink() throws {
+        let random = sandboxURL.appendingPathComponent("random.bin")
+        var generator = SystemRandomNumberGenerator()
+        try Data((0..<(300 * 1024)).map { _ in UInt8.random(in: 0...255, using: &generator) }).write(to: random)
+        XCTAssertEqual(
+            CompressionEstimate.measured.savings(
+                atPath: random.path, isMachO: false,
+                allocatedSize: allocatedSize(random), keptBytes: 300 * 1024
+            ),
+            0
+        )
+    }
+
+    func testEstimatesScaleWithWhatThinningKeeps() throws {
+        let file = sandboxURL.appendingPathComponent("notes.txt")
+        try Data(String(repeating: "archify ", count: 100_000).utf8).write(to: file)
+        let allocated = allocatedSize(file)
+        let whole = CompressionEstimate.measured.savings(
+            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 800_000
+        )
+        let half = CompressionEstimate.measured.savings(
+            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 400_000
+        )
+        XCTAssertEqual(Double(half), Double(whole) / 2, accuracy: Double(whole) * 0.01)
+    }
+
+    func testTypicalSavingsByKindOfFile() {
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/App", isMachO: true), 0.55)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/main.JS", isMachO: false), 0.65)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/movie.mov", isMachO: false), 0)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/icon.png", isMachO: false), 0.05)
+        XCTAssertEqual(
+            CompressionEstimate.byType.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+            ),
+            65_000
+        )
+        // Savings under a disk block aren't worth counting.
+        XCTAssertEqual(
+            CompressionEstimate.byType.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 6_000, keptBytes: 6_000
+            ),
+            0
+        )
+        XCTAssertEqual(
+            CompressionEstimate.none.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+            ),
+            0
+        )
+    }
+}
+
 final class LanguageProtectionTests: XCTestCase {
     func testLanguageCodeNormalizesRegionsScriptsAndLegacyNames() {
         XCTAssertEqual(LanguageProtection.languageCode("en_GB"), "en")

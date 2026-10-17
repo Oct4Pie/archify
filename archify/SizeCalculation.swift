@@ -12,7 +12,9 @@ import UniformTypeIdentifiers
 
 final class SizeCalculation: ObservableObject {
     @Published var selectedAppPaths: [String] = []
-    @Published var unneededArchSizes: [(String, UInt64)] = []
+    /// What optimizing each app would save. Compression is measured by
+    /// compressing in memory, so it is exact but slower than Optimize Apps.
+    @Published var results: [ScannedApp] = []
     @Published var showCalculationResult = false
     @Published var progress: Double = 0.0
     @Published var isCalculating = false
@@ -61,7 +63,7 @@ final class SizeCalculation: ObservableObject {
         control.begin()
         showCalculationResult = false
         progress = 0
-        unneededArchSizes.removeAll()
+        results.removeAll()
         currentApp = ""
 
         // Process apps sequentially. UniversalApps already bounds parallel work
@@ -70,7 +72,7 @@ final class SizeCalculation: ObservableObject {
         // spikes on large installations.
         DispatchQueue.global(qos: .userInitiated).async {
             let finder = UniversalApps()
-            var results: [(String, UInt64)] = []
+            var results: [ScannedApp] = []
             let appCount = appPaths.count
 
             for (appIndex, appPath) in appPaths.enumerated() {
@@ -85,6 +87,7 @@ final class SizeCalculation: ObservableObject {
                 let analysis = finder.analyzeApplication(
                     appPath: appPath,
                     systemArch: self.systemArch,
+                    compression: .measured,
                     progressHandler: { processedFiles, totalFiles in
                         let appFraction: Double
                         if totalFiles > 0 {
@@ -106,12 +109,17 @@ final class SizeCalculation: ObservableObject {
                     },
                     maxConcurrentProcesses: concurrency
                 )
-                results.append((appPath, analysis.removableSize))
+                results.append(ScannedApp(
+                    path: appPath,
+                    totalSize: analysis.totalSize,
+                    thinSize: analysis.removableSize,
+                    compressSize: analysis.compressibleSize
+                ))
             }
 
-            results.sort { $0.1 > $1.1 }
+            results.sort { $0.thinSize + $0.compressSize > $1.thinSize + $1.compressSize }
             DispatchQueue.main.async {
-                self.unneededArchSizes = results
+                self.results = results
                 self.wasStopped = self.control.isCanceled
                 self.control.finish()
                 self.progress = 1

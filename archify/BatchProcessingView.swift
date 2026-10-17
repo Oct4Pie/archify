@@ -25,6 +25,8 @@ struct BatchProcessingView: View {
                 systemImage: "square.stack.3d.up"
             )
 
+            optionsCard
+
             scanCard
 
             if batchProcessing.isScanning {
@@ -67,11 +69,19 @@ struct BatchProcessingView: View {
                 optimizeCard
             } else if !batchProcessing.isScanning {
                 ArchifyCard {
-                    ArchifyEmptyState(
-                        title: "No scan results yet",
-                        message: "Run a scan to find universal apps that contain architecture data your Mac does not need.",
-                        systemImage: "magnifyingglass"
-                    )
+                    if !batchProcessing.removesOtherArchitectures && !batchProcessing.compressesFiles {
+                        ArchifyEmptyState(
+                            title: "Both options are off",
+                            message: "Turn on at least one option to see which apps it would make smaller.",
+                            systemImage: "slider.horizontal.3"
+                        )
+                    } else {
+                        ArchifyEmptyState(
+                            title: "No scan results yet",
+                            message: "Run a scan to find apps that can be made smaller.",
+                            systemImage: "magnifyingglass"
+                        )
+                    }
                 }
             }
 
@@ -123,6 +133,34 @@ struct BatchProcessingView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(processingConfirmationMessage)
+        }
+    }
+
+    private var optionsCard: some View {
+        ArchifyCard(
+            title: "Options",
+            subtitle: "Both keep apps working as before. Apps that update themselves undo them.",
+            systemImage: "slider.horizontal.3"
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $batchProcessing.removesOtherArchitectures) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Remove code for other Macs")
+                        Text("Universal apps carry code for both Apple Silicon and Intel. Only this Mac's is kept.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $batchProcessing.compressesFiles) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Compress app files")
+                        Text("Stores files compressed, as macOS does for its own. Copies on other drives or in zip files are full size.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .disabled(batchProcessing.isProcessing || batchProcessing.isQuittingApps)
         }
     }
 
@@ -221,6 +259,7 @@ struct BatchProcessingView: View {
                                 app: app,
                                 totalSize: totalSize,
                                 savableSize: savableSize,
+                                breakdown: breakdown(for: app),
                                 update: batchProcessing.updatedApps.first { $0.path == app },
                                 isSelected: batchProcessing.selectedApps.contains(app)
                             ) {
@@ -269,8 +308,8 @@ struct BatchProcessingView: View {
                 title: count == 1
                     ? "1 app updated since you optimized it"
                     : "\(count) apps updated since you optimized them",
-                message: "Updates can put back the code for other Macs. "
-                    + "Optimizing again removes it, the same way as before.",
+                message: "Updates put back code for other Macs and store files uncompressed. "
+                    + "Optimizing again makes them smaller, the same way as before.",
                 kind: .info
             )
 
@@ -316,6 +355,7 @@ struct BatchProcessingView: View {
                 .controlSize(.large)
                 .disabled(
                     batchProcessing.selectedApps.isEmpty
+                        || !(batchProcessing.removesOtherArchitectures || batchProcessing.compressesFiles)
                         || batchProcessing.isProcessing
                         || batchProcessing.isScanning
                         || batchProcessing.isQuittingApps
@@ -462,6 +502,20 @@ struct BatchProcessingView: View {
         }
     }
 
+    /// What each option adds, when both apply.
+    private func breakdown(for app: String) -> String? {
+        guard let scanned = batchProcessing.scanned(app) else { return nil }
+        var parts: [String] = []
+        if batchProcessing.removesOtherArchitectures, scanned.thinSize > 0 {
+            parts.append("\(scanned.thinSize.humanReadableSize()) other Macs' code")
+        }
+        if batchProcessing.compressesFiles,
+           scanned.compressSize >= UniversalApps.smallestCompressionSavings {
+            parts.append("about \(scanned.compressSize.humanReadableSize()) compressing")
+        }
+        return parts.count > 1 ? parts.joined(separator: " · ") : nil
+    }
+
     private var totalPotentialSavings: UInt64 {
         batchProcessing.appSizes.reduce(0) { $0 + $1.2 }
     }
@@ -546,6 +600,7 @@ private struct BatchAppRow: View {
     let app: String
     let totalSize: UInt64
     let savableSize: UInt64
+    var breakdown: String?
     var update: OptimizationHistory.Update?
     let isSelected: Bool
     let action: () -> Void
@@ -586,7 +641,7 @@ private struct BatchAppRow: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.green)
                         .monospacedDigit()
-                    Text("of \(totalSize.humanReadableSize())")
+                    Text(breakdown ?? "of \(totalSize.humanReadableSize())")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

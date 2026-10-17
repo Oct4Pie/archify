@@ -8,10 +8,30 @@
 import Foundation
 import AppKit
 
+/// One app's size on disk and what optimizing it would save.
+struct ScannedApp: Equatable {
+    let path: String
+    let totalSize: UInt64
+    /// Code for other Macs that thinning removes.
+    let thinSize: UInt64
+    /// Estimated savings from compressing what's left.
+    let compressSize: UInt64
+
+    /// For an app optimized before: an update put back code for other Macs
+    /// or replaced many compressed files. Files that never compressed well
+    /// don't count.
+    var isWorthOptimizingAgain: Bool {
+        thinSize > 0
+            || compressSize >= max(UniversalApps.smallestCompressionSavings, totalSize / 10)
+    }
+}
+
 struct ApplicationArchitectureScanResult {
     let totalSize: UInt64
     let removableSize: UInt64
     let fileCount: Int
+    /// Space compression would save on top of thinning, as estimated.
+    var compressibleSize: UInt64 = 0
 }
 
 class UniversalApps {
@@ -63,34 +83,17 @@ class UniversalApps {
         }
     }
 
-    func calculateUnneededArchSize(
-        appPath: String, systemArch: String, progressHandler: @escaping (Int) -> Void, maxConcurrentProcesses: Int
-    ) -> UInt64 {
-        analyzeApplication(
-            appPath: appPath,
-            systemArch: systemArch,
-            progressHandler: { processed, _ in
-                progressHandler(processed)
-            },
-            maxConcurrentProcesses: maxConcurrentProcesses
-        ).removableSize
-    }
+    /// Compression-only savings below this aren't worth listing an app for.
+    static let smallestCompressionSavings: UInt64 = 1024 * 1024
 
-    func produceSortedList(systemArch: String, progressHandler: @escaping (String, Int, Int) -> Void, completion: @escaping ([(String, UInt64)]) -> Void) {
-        produceSortedAppSizes(
-            systemArch: systemArch,
-            progressHandler: progressHandler
-        ) { appSizes in
-            completion(appSizes.map { ($0.path, $0.savableSize) })
-        }
-    }
-
+    /// Installed apps that thinning or compression would make smaller,
+    /// largest savings first.
     func produceSortedAppSizes(
         systemArch: String,
         control: RunControl? = nil,
         excludedIdentifiers: Set<String> = [],
         progressHandler: @escaping (String, Int, Int) -> Void,
-        completion: @escaping ([(path: String, totalSize: UInt64, savableSize: UInt64)]) -> Void
+        completion: @escaping ([ScannedApp]) -> Void
     ) {
         let excludedNames = Set(defaultMacOSApps())
         let appPaths = applicationDiscovery.discoverApplicationPaths(
@@ -99,9 +102,7 @@ class UniversalApps {
             !excludedNames.contains(URL(fileURLWithPath: $0).lastPathComponent)
                 && !Exclusions.isExcluded(applicationAt: $0, in: excludedIdentifiers)
         }
-        var detailedAppSizes: [
-            (path: String, totalSize: UInt64, savableSize: UInt64)
-        ] = []
+        var scanned: [ScannedApp] = []
 
         let totalApps = appPaths.count
         var processedApps = 0
@@ -112,29 +113,35 @@ class UniversalApps {
                 break
             }
             progressHandler(app, processedApps, totalApps)
-            let analysis = analyzeApplication(
-                appPath: app,
-                systemArch: systemArch,
-                progressHandler: nil,
-                maxConcurrentProcesses: 8
-            )
-            if analysis.removableSize > 0 {
-                detailedAppSizes.append(
-                    (
-                        path: app,
-                        totalSize: analysis.totalSize,
-                        savableSize: analysis.removableSize
-                    )
-                )
+            let result = scan(app, systemArch: systemArch)
+            if result.thinSize > 0 || result.compressSize >= Self.smallestCompressionSavings {
+                scanned.append(result)
             }
             processedApps += 1
             progressHandler(app, processedApps, totalApps)
         }
 
-        let sorted = detailedAppSizes.sorted {
-            $0.savableSize > $1.savableSize
-        }
-        completion(sorted)
+        completion(scanned.sorted {
+            $0.thinSize + $0.compressSize > $1.thinSize + $1.compressSize
+        })
+    }
+
+    /// What thinning and compression would save in one app. Compression is
+    /// estimated by file type, so this stays as fast as a thinning scan.
+    func scan(_ appPath: String, systemArch: String) -> ScannedApp {
+        let analysis = analyzeApplication(
+            appPath: appPath,
+            systemArch: systemArch,
+            compression: .byType,
+            progressHandler: nil,
+            maxConcurrentProcesses: 8
+        )
+        return ScannedApp(
+            path: appPath,
+            totalSize: analysis.totalSize,
+            thinSize: analysis.removableSize,
+            compressSize: analysis.compressibleSize
+        )
     }
 
     public func calculateDirectorySize(path: String) -> UInt64 {
@@ -171,6 +178,7 @@ class UniversalApps {
     func analyzeApplication(
         appPath: String,
         systemArch: String,
+        compression: CompressionEstimate = .none,
         progressHandler: ((Int, Int) -> Void)?,
         maxConcurrentProcesses: Int
     ) -> ApplicationArchitectureScanResult {
@@ -193,7 +201,7 @@ class UniversalApps {
             )
         }
 
-        var files: [(path: String, size: UInt64, allocatedSize: UInt64)] = []
+        var files: [(path: String, size: UInt64, allocatedSize: UInt64, thinnable: Bool, compressible: Bool)] = []
         var totalSize: UInt64 = 0
         // Match ApplicationThinner: binaries sealed as resources are left
         // alone in signed apps, so they are not removable savings.
@@ -214,9 +222,12 @@ class UniversalApps {
             totalSize += allocatedSize
             // Slices in a universal binary are page aligned, so anything
             // smaller than a page cannot have a removable slice.
-            if size >= Self.minimumUniversalBinarySize,
-               !sealedResources.isSealedResource(url.path) {
-                files.append((url.path, size, allocatedSize))
+            let thinnable = size >= Self.minimumUniversalBinarySize
+                && !sealedResources.isSealedResource(url.path)
+            let compressible = compression != .none
+                && ApplicationThinner.isCompressionCandidate(atPath: url.path)
+            if thinnable || compressible {
+                files.append((url.path, size, allocatedSize, thinnable, compressible))
             }
         }
 
@@ -251,6 +262,7 @@ class UniversalApps {
         let semaphore = DispatchSemaphore(value: workerCount)
         let lock = NSLock()
         var removableSize: UInt64 = 0
+        var compressibleSize: UInt64 = 0
         var processedFiles = 0
 
         if let progressHandler {
@@ -269,11 +281,12 @@ class UniversalApps {
                 }
 
                 var removable: UInt64 = 0
-                if let architectureSizes = MachOInspector.architectureSizes(
-                    atPath: file.path,
-                    fileSize: file.size
-                ),
-                architectureSizes.count > 1 {
+                let architectureSizes = file.size >= Self.minimumUniversalBinarySize
+                    ? MachOInspector.architectureSizes(atPath: file.path, fileSize: file.size)
+                    : nil
+                if file.thinnable,
+                   let architectureSizes,
+                   architectureSizes.count > 1 {
                     removable = ArchitectureUtilities.removableSize(
                         architectureSizes: architectureSizes,
                         targetArchitecture: systemArch
@@ -287,8 +300,22 @@ class UniversalApps {
                     }
                 }
 
+                var compressible: UInt64 = 0
+                if file.compressible {
+                    let kept = file.size > removable ? file.size - removable : 0
+                    compressible = compression.savings(
+                        atPath: file.path,
+                        isMachO: architectureSizes != nil,
+                        allocatedSize: file.allocatedSize > removable
+                            ? file.allocatedSize - removable
+                            : 0,
+                        keptBytes: kept
+                    )
+                }
+
                 lock.lock()
                 removableSize += removable
+                compressibleSize += compressible
                 processedFiles += 1
                 let processed = processedFiles
                 let shouldReport = processed == totalFiles
@@ -307,7 +334,8 @@ class UniversalApps {
         return ApplicationArchitectureScanResult(
             totalSize: totalSize,
             removableSize: removableSize,
-            fileCount: totalFiles
+            fileCount: totalFiles,
+            compressibleSize: compressibleSize
         )
     }
 }

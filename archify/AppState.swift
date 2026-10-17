@@ -24,6 +24,11 @@ class AppState: ObservableObject {
     @Published var ldidPath: String = ""
     @Published var entitlements: Bool = false
     @Published var launchSign: Bool = false
+    /// Store the copy's files compressed after thinning and signing.
+    @Published var compressCopy = UserDefaults.standard.object(forKey: AppState.compressCopyKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(compressCopy, forKey: Self.compressCopyKey) }
+    }
+    private static let compressCopyKey = "OptimizeAppCompressesCopy"
     @Published var logMessages: String = ""
     @Published var initialAppSize: UInt64 = 0
     @Published var finalAppSize: UInt64 = 0

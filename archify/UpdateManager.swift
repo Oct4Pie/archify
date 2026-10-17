@@ -104,6 +104,7 @@ struct SettingsRootView: View {
 
 struct UpdateSettingsView: View {
     @ObservedObject var updateManager: UpdateManager
+    @AppStorage(UpdatedAppsCheck.enabledKey) private var checksOptimizedApps = true
 
     var body: some View {
         ScrollView {
@@ -144,6 +145,22 @@ struct UpdateSettingsView: View {
                     }
                 }
 
+                ArchifyCard(
+                    title: "Optimized apps",
+                    subtitle: "Apps that update themselves can put back the code for other Macs.",
+                    systemImage: "square.stack.3d.up"
+                ) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(
+                            "Tell me when optimized apps have updated",
+                            isOn: $checksOptimizedApps
+                        )
+                        Text("Archify checks the apps you optimized each time it opens. It doesn't go online or run in the background.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             .padding(24)
         }

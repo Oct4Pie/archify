@@ -64,6 +64,7 @@
 		F2000000000000000000001E /* SpaceSaved.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001A /* SpaceSaved.swift */; };
 		F2000000000000000000001F /* SpaceSavedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001B /* SpaceSavedView.swift */; };
 		F20000000000000000000020 /* SpaceSavedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001C /* SpaceSavedTests.swift */; };
+		F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000022 /* UpdatedAppsCheck.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -176,6 +177,7 @@
 		F2000000000000000000001A /* SpaceSaved.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSaved.swift; sourceTree = "<group>"; };
 		F2000000000000000000001B /* SpaceSavedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedView.swift; sourceTree = "<group>"; };
 		F2000000000000000000001C /* SpaceSavedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedTests.swift; sourceTree = "<group>"; };
+		F20000000000000000000022 /* UpdatedAppsCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatedAppsCheck.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -277,6 +279,7 @@
 				F20000000000000000000017 /* Exclusions.swift */,
 				F2000000000000000000001A /* SpaceSaved.swift */,
 				F2000000000000000000001B /* SpaceSavedView.swift */,
+				F20000000000000000000022 /* UpdatedAppsCheck.swift */,
 				F20000000000000000000018 /* ExclusionsSettingsView.swift */,
 				B22671F52C25C9F3006D8ADF /* BatchProcessingView.swift */,
 				B22648CB2C29B5AA00A54ADB /* BatchProcessing.swift */,
@@ -499,6 +502,7 @@
 				F2000000000000000000000B /* Exclusions.swift in Sources */,
 				F2000000000000000000001D /* SpaceSaved.swift in Sources */,
 				F2000000000000000000001F /* SpaceSavedView.swift in Sources */,
+				F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */,
 				F2000000000000000000000D /* ExclusionsSettingsView.swift in Sources */,
 				B2C0EC3F2C1AF5DD00132B38 /* SizeCalculationView.swift in Sources */,
 				B2C0EC1C2C1AB17500132B38 /* FileOperations.swift in Sources */,

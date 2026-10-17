@@ -203,6 +203,16 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if selectedUtility != .batchProcessor {
+                UpdatedAppsBanner { selectedUtility = .batchProcessor }
+            }
+        }
+        .onAppear { UpdatedAppsCheck.shared.runOnce() }
+        .onChange(of: selectedUtility) { utility in
+            // Optimize Apps lists the updated apps itself.
+            if utility == .batchProcessor { UpdatedAppsCheck.shared.dismiss() }
+        }
     }
 
     private var welcomeView: some View {

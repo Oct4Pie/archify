@@ -31,6 +31,9 @@ struct ApplicationsView: View {
                 appListCard
             }
         }
+        .archifyActionBar(isShown: !viewModel.selectedItems.isEmpty && !viewModel.isScanning) {
+            selectionBar
+        }
         .sheet(item: $review) { review in
             TrashReviewSheet(review: review) { paths in
                 viewModel.moveToTrash(paths, review: review)
@@ -53,8 +56,42 @@ struct ApplicationsView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
-                .disabled(viewModel.isScanning)
+                .disabled(viewModel.isScanning || viewModel.isRemoving)
             }
+        }
+    }
+
+    private var selectionBar: some View {
+        let apps = viewModel.selectedAppCount
+        let items = viewModel.selectedItems.count
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Frees \(FootprintFormat.size(viewModel.selectedSize))")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text("\(items) \(items == 1 ? "item" : "items") from \(apps) \(apps == 1 ? "app" : "apps") selected. You review everything before it moves.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("Clear") {
+                viewModel.clearSelection()
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.isRemoving)
+
+            Button(role: .destructive) {
+                review = viewModel.selectionReview()
+            } label: {
+                Label("Move to Trash…", systemImage: "trash")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.large)
+            .disabled(viewModel.isRemoving)
         }
     }
 
@@ -182,6 +219,14 @@ struct ApplicationsView: View {
                 .frame(width: 150)
 
                 Spacer(minLength: 0)
+
+                if viewModel.filter == .duplicates, !viewModel.olderCopies.isEmpty {
+                    Button("Select Older Copies") {
+                        viewModel.selectOlderCopies()
+                    }
+                    .disabled(viewModel.isRemoving)
+                    .help("Select every copy that has a newer copy on this Mac. Their data stays, because the newest copy uses it.")
+                }
             }
             .labelsHidden()
         }
@@ -191,7 +236,7 @@ struct ApplicationsView: View {
         let apps = viewModel.visibleFootprints
         return ArchifyCard(
             title: "\(apps.count) Apps",
-            subtitle: "\(FootprintFormat.size(ApplicationsViewModel.totalSize(of: apps))) in total. Open an app to see where its space goes.",
+            subtitle: "\(FootprintFormat.size(ApplicationsViewModel.totalSize(of: apps))) in total. Select apps, or open one to pick only some of its files.",
             systemImage: "square.grid.2x2"
         ) {
             if apps.isEmpty {
@@ -208,6 +253,10 @@ struct ApplicationsView: View {
                             isUnused: viewModel.isUnused(footprint),
                             isExpanded: expansion(for: footprint.id),
                             isBusy: viewModel.isRemoving,
+                            selection: viewModel.selectionState(of: footprint),
+                            isItemSelected: { viewModel.selectedItems.contains($0) },
+                            toggleApp: { viewModel.toggleSelection(of: footprint) },
+                            toggleItem: { viewModel.toggleItem($0) },
                             uninstall: { review = viewModel.uninstallReview(for: footprint) },
                             reset: { review = viewModel.resetReview(for: footprint) }
                         )
@@ -240,6 +289,10 @@ private struct AppFootprintRow: View {
     let isUnused: Bool
     @Binding var isExpanded: Bool
     let isBusy: Bool
+    let selection: ApplicationsViewModel.SelectionState
+    let isItemSelected: (String) -> Bool
+    let toggleApp: () -> Void
+    let toggleItem: (String) -> Void
     let uninstall: () -> Void
     let reset: () -> Void
     @ObservedObject private var exclusions = Exclusions.shared
@@ -248,25 +301,84 @@ private struct AppFootprintRow: View {
         exclusions.isExcluded(bundleIdentifier: footprint.app.bundleIdentifier)
     }
 
+    private var canRemove: Bool { footprint.app.source != .apple }
+
+    private var hasData: Bool {
+        footprint.items.contains { $0.category != .application }
+    }
+
     var body: some View {
-        ArchifyDisclosure(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                details
-                ForEach(FootprintCategory.allCases, id: \.self) { category in
-                    let items = footprint.items(in: category)
-                    if !items.isEmpty {
-                        FootprintCategorySection(
-                            category: category,
-                            items: items,
-                            size: footprint.size(of: category)
-                        )
+        HStack(alignment: .top, spacing: 10) {
+            Group {
+                if canRemove {
+                    Button(action: toggleApp) {
+                        ArchifySelectionMark(isSelected: selection == .all, isMixed: selection == .some)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .accessibilityLabel("Select \(footprint.app.name)")
+                    .accessibilityValue(selection == .none ? "Not selected" : selection == .all ? "Selected" : "Partly selected")
+                } else {
+                    ArchifySelectionMark(isSelected: false)
+                        .hidden()
                 }
             }
-            .padding(.leading, 70)
-            .padding(.bottom, 12)
+            .padding(.top, 17)
+
+            disclosure
+        }
+    }
+
+    private var disclosure: some View {
+        ArchifyDisclosure(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(facts)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !footprint.duplicatePaths.isEmpty {
+                    Label(
+                        "Also installed at " + ListFormatter.localizedString(byJoining: footprint.duplicatePaths),
+                        systemImage: "square.on.square"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                }
+
+                ArchifyRowList(data: FootprintCategory.allCases.flatMap { footprint.items(in: $0) }) { item in
+                    if canRemove {
+                        FootprintItemRow(
+                            item: item,
+                            isSelected: isItemSelected(item.path),
+                            toggle: isBusy ? nil : { toggleItem(item.path) }
+                        )
+                    } else {
+                        FootprintItemRow(item: item)
+                    }
+                }
+
+                actions
+            }
+            .padding(.leading, 18)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
         } label: {
             summary
+        }
+        .contextMenu {
+            if canRemove {
+                Button("Uninstall…", action: uninstall).disabled(isBusy)
+                if hasData {
+                    Button("Reset…", action: reset).disabled(isBusy)
+                }
+                Divider()
+            }
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: footprint.app.path)])
+            }
         }
     }
 
@@ -278,21 +390,13 @@ private struct AppFootprintRow: View {
                 .frame(width: 38, height: 38)
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(footprint.app.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let version = footprint.app.version {
-                        Text(version)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
+                Text(footprint.app.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isUnused ? .orange : .secondary)
                     .lineLimit(1)
             }
 
@@ -304,7 +408,12 @@ private struct AppFootprintRow: View {
             if footprint.isIntelOnly {
                 ArchifyStatusPill(text: "Intel only", systemImage: "desktopcomputer", color: .orange)
             }
-            if !footprint.duplicatePaths.isEmpty {
+            if footprint.isOptimized {
+                ArchifyStatusPill(text: "Optimized", systemImage: "checkmark.seal", color: .green)
+            }
+            if footprint.isOlderCopy {
+                ArchifyStatusPill(text: "Older copy", systemImage: "clock.arrow.circlepath", color: .orange)
+            } else if !footprint.duplicatePaths.isEmpty {
                 ArchifyStatusPill(text: "\(footprint.duplicatePaths.count + 1) copies", systemImage: "square.on.square", color: .purple)
             }
 
@@ -313,7 +422,7 @@ private struct AppFootprintRow: View {
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                 if footprint.dataSize > 0 {
-                    Text("\(FootprintFormat.size(footprint.dataSize)) data")
+                    Text("incl. \(FootprintFormat.size(footprint.dataSize)) of data")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -325,7 +434,7 @@ private struct AppFootprintRow: View {
                         .monospacedDigit()
                 }
             }
-            .frame(minWidth: 80, alignment: .trailing)
+            .frame(minWidth: 110, alignment: .trailing)
         }
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
@@ -343,103 +452,100 @@ private struct AppFootprintRow: View {
         return parts.joined(separator: " · ")
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ArchifyLabeledValue(
-                title: "Architectures",
-                value: footprint.architectures.isEmpty
-                    ? "Unknown"
-                    : footprint.architectures.map(UniversalApps.architectureName).joined(separator: ", ")
-            )
-            if let identifier = footprint.app.bundleIdentifier {
-                ArchifyLabeledValue(title: "Identifier", value: identifier)
-            }
-            if !footprint.duplicatePaths.isEmpty {
-                ArchifyLabeledValue(
-                    title: "Other copies",
-                    value: footprint.duplicatePaths.joined(separator: "\n")
-                )
-            }
-            if footprint.app.source == .apple {
-                Text("Apps from Apple are part of macOS, so only the app itself is shown.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 8) {
-                    Button("Uninstall…", action: uninstall)
-                    if footprint.items.contains(where: { $0.category != .application }) {
-                        Button("Reset…", action: reset)
-                            .help("Remove this app's caches, logs, and settings, and keep the app.")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(isBusy)
-                .padding(.top, 4)
-            }
-            if footprint.app.source != .apple, let identifier = footprint.app.bundleIdentifier {
-                Toggle("Exclude from Optimize Apps and Languages", isOn: Binding(
-                    get: { isExcluded },
-                    set: { exclude in
-                        if exclude {
-                            exclusions.exclude(bundleIdentifier: identifier, name: footprint.app.name)
-                        } else {
-                            exclusions.include(bundleIdentifier: identifier)
-                        }
-                    }
-                ))
-                .font(.caption)
-                .help("Archify won't remove code for other Macs or languages from this app, or any copy of it.")
-            }
+    /// Version, the Macs it runs on, and its identifier, on one line.
+    private var facts: String {
+        var parts: [String] = []
+        if let version = footprint.app.version {
+            parts.append("Version \(version)")
         }
+        if !footprint.architectures.isEmpty {
+            parts.append("Runs on " + ListFormatter.localizedString(
+                byJoining: footprint.architectures.map(UniversalApps.architectureName)
+            ))
+        }
+        if let identifier = footprint.app.bundleIdentifier {
+            parts.append(identifier)
+        }
+        return parts.joined(separator: " · ")
     }
-}
 
-private struct FootprintCategorySection: View {
-    let category: FootprintCategory
-    let items: [FootprintItem]
-    let size: UInt64
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    @ViewBuilder
+    private var actions: some View {
+        if canRemove {
             HStack(spacing: 8) {
-                Image(systemName: category.systemImage)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(category.title)
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(FootprintFormat.size(size))
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+                Button(role: .destructive, action: uninstall) {
+                    Label("Uninstall…", systemImage: "trash")
+                }
+                .help("Move this app and its data to the Trash. You choose what goes.")
+                if hasData {
+                    Button(action: reset) {
+                        Label("Reset…", systemImage: "arrow.counterclockwise")
+                    }
+                    .help("Remove this app's caches, logs, and settings, and keep the app.")
+                }
 
-            ForEach(items) { item in
-                FootprintItemRow(item: item)
+                Spacer(minLength: 12)
+
+                if let identifier = footprint.app.bundleIdentifier {
+                    Toggle("Exclude from optimizing", isOn: Binding(
+                        get: { isExcluded },
+                        set: { exclude in
+                            if exclude {
+                                exclusions.exclude(bundleIdentifier: identifier, name: footprint.app.name)
+                            } else {
+                                exclusions.include(bundleIdentifier: identifier)
+                            }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .help("Optimize Apps and Languages leave this app, and any copy of it, as it is.")
+                }
             }
+            .buttonStyle(.bordered)
+            .disabled(isBusy)
+        } else {
+            Label("Apps from Apple are part of macOS, so only the app itself is shown.", systemImage: "apple.logo")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-private struct FootprintItemRow: View {
+/// One file or folder an app uses, with its size and Show in Finder.
+struct FootprintItemRow: View {
     let item: FootprintItem
+    /// Replaces the folder it is in as the second line.
+    var detail: String?
+    var isSelected = false
+    /// When set, the row shows a selection circle and clicking it calls this.
+    var toggle: (() -> Void)?
+    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
+            if let toggle {
+                Button(action: toggle) {
+                    ArchifySelectionMark(isSelected: isSelected)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Select \(item.name)")
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+            }
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.path))
                 .resizable()
-                .frame(width: 18, height: 18)
+                .frame(width: 20, height: 20)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name)
-                    .font(.caption)
+                    .font(.subheadline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(location)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Text(detail ?? location)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -456,7 +562,7 @@ private struct FootprintItemRow: View {
             Spacer(minLength: 8)
 
             Text(sizeText)
-                .font(.caption)
+                .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(item.size == nil ? .orange : .secondary)
                 .help(item.size == nil
@@ -466,15 +572,21 @@ private struct FootprintItemRow: View {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
             } label: {
-                Image(systemName: "arrow.right.circle")
+                Image(systemName: "magnifyingglass.circle.fill")
+                    .font(.body)
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .opacity(isHovered ? 1 : 0.35)
             .help("Show in Finder")
             .accessibilityLabel("Show \(item.name) in Finder")
         }
-        .padding(.leading, 26)
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 
+    /// The folder it is in, such as ~/Library/Caches.
     private var location: String {
         let parent = URL(fileURLWithPath: item.path).deletingLastPathComponent().path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -483,6 +595,7 @@ private struct FootprintItemRow: View {
 
     private var sizeText: String {
         guard let size = item.size else { return "No access" }
+        if size == 0 { return "Empty" }
         return (item.isComplete ? "" : "≥ ") + FootprintFormat.size(size)
     }
 }
@@ -555,6 +668,14 @@ final class ApplicationsViewModel: ObservableObject {
 
     @Published private(set) var isRemoving = false
     @Published private(set) var lastSummary: TrashSummary?
+    /// Paths of the apps and items picked for the Trash.
+    @Published private(set) var selectedItems: Set<String> = []
+
+    enum SelectionState {
+        case none
+        case some
+        case all
+    }
 
     let control = RunControl()
     /// Folders the scanned apps are in. Only apps directly inside one of
@@ -565,7 +686,7 @@ final class ApplicationsViewModel: ObservableObject {
     private var hasUsageRecords = true
 
     func scan() {
-        guard !isScanning else { return }
+        guard !isScanning, !isRemoving else { return }
         isScanning = true
         wasStopped = false
         progress = 0
@@ -579,6 +700,9 @@ final class ApplicationsViewModel: ObservableObject {
             })
             DispatchQueue.main.async {
                 self.footprints = footprints
+                // What an item belongs to may have changed, so nothing
+                // stays selected from before.
+                self.selectedItems = []
                 self.applicationDirectories = directories.sorted()
                 self.lastSummary = nil
                 let recorded = footprints.filter { $0.app.lastUsed != nil }.count
@@ -650,17 +774,21 @@ final class ApplicationsViewModel: ObservableObject {
         }
 
         let copies = Dictionary(grouping: footprints.compactMap { footprint in
-            footprint.app.bundleIdentifier.map { ($0.lowercased(), footprint.app.path) }
+            footprint.app.bundleIdentifier.map { ($0.lowercased(), footprint.app) }
         }, by: { $0.0 })
+        let optimized = Set(OptimizationHistory().optimizedApps())
         return footprints.map { footprint in
             var footprint = footprint
+            footprint.isOptimized = optimized.contains(footprint.app.path)
             if let id = footprint.app.bundleIdentifier?.lowercased(),
-               let paths = copies[id], paths.count > 1 {
-                footprint.duplicatePaths = paths.map(\.1).filter { $0 != footprint.app.path }.sorted()
+               let apps = copies[id]?.map(\.1), apps.count > 1 {
+                footprint.duplicatePaths = apps.map(\.path).filter { $0 != footprint.app.path }.sorted()
+                footprint.isOlderCopy = InstalledApplication.newest(of: apps)?.path != footprint.app.path
             }
             return footprint
         }
     }
+
 
     // MARK: - Removal
 
@@ -668,6 +796,95 @@ final class ApplicationsViewModel: ObservableObject {
         TrashPolicy(
             allowedDirectories: AppFootprintScanner().locations.map(\.directory.path),
             applicationDirectories: applicationDirectories
+        )
+    }
+
+    // MARK: - Selection
+
+    /// Selecting an app picks the app and the data that surely belongs
+    /// to it, the same items Uninstall starts with.
+    private func defaultSelection(of footprint: AppFootprint) -> [String] {
+        footprint.items.filter { $0.confidence == .exact }.map(\.path)
+    }
+
+    func selectionState(of footprint: AppFootprint) -> SelectionState {
+        let paths = footprint.items.map(\.path)
+        let selected = paths.filter(selectedItems.contains)
+        if selected.isEmpty { return .none }
+        let wanted = defaultSelection(of: footprint)
+        return !wanted.isEmpty && wanted.allSatisfy(selectedItems.contains) ? .all : .some
+    }
+
+    func toggleSelection(of footprint: AppFootprint) {
+        guard footprint.app.source != .apple else { return }
+        if selectionState(of: footprint) == .all {
+            selectedItems.subtract(footprint.items.map(\.path))
+        } else {
+            selectedItems.formUnion(defaultSelection(of: footprint))
+        }
+    }
+
+    func toggleItem(_ path: String) {
+        if selectedItems.contains(path) {
+            selectedItems.remove(path)
+        } else {
+            selectedItems.insert(path)
+        }
+    }
+
+    func clearSelection() {
+        selectedItems = []
+    }
+
+    var olderCopies: [AppFootprint] {
+        footprints.filter { $0.isOlderCopy && $0.app.source != .apple }
+    }
+
+    /// Selects every older copy. Their data is shared with the newest
+    /// copy, so only the apps themselves are selected.
+    func selectOlderCopies() {
+        selectedItems.formUnion(olderCopies.flatMap(defaultSelection))
+    }
+
+    private var footprintsWithSelection: [AppFootprint] {
+        footprints.filter { footprint in
+            footprint.items.contains { selectedItems.contains($0.path) }
+        }
+    }
+
+    var selectedAppCount: Int { footprintsWithSelection.count }
+
+    /// Space the selected items use, counting an item shared by apps once.
+    var selectedSize: UInt64 {
+        var seen = Set<String>()
+        return footprints
+            .flatMap(\.items)
+            .filter { selectedItems.contains($0.path) && seen.insert($0.path).inserted }
+            .reduce(0) { $0 + ($1.size ?? 0) }
+    }
+
+    /// Everything selected, across apps, for one review before it moves.
+    func selectionReview() -> TrashReview {
+        let policy = trashPolicy
+        let apps = footprintsWithSelection
+        var seen = Set<String>()
+        let items = apps.flatMap { footprint in
+            footprint.items
+                .filter { selectedItems.contains($0.path) && seen.insert($0.path).inserted }
+                .map { item in
+                    var reviewed = reviewItem(item, appName: footprint.app.name, policy: policy, isPreselected: true)
+                    reviewed.appPaths = apps.filter { $0.items.contains { $0.path == item.path } }.map(\.app.path)
+                    return reviewed
+                }
+        }
+        let count = items.count
+        return TrashReview(
+            title: count == 1 ? "Move 1 item to the Trash?" : "Move \(count) items to the Trash?",
+            message: "The selected apps and files move to the Trash. Open apps are asked to quit first. You can put everything back from the Trash until you empty it.",
+            actionTitle: "Move to Trash",
+            items: items,
+            appPaths: apps.map(\.app.path),
+            policy: policy
         )
     }
 
@@ -703,22 +920,10 @@ final class ApplicationsViewModel: ObservableObject {
         preselect: (FootprintItem) -> Bool
     ) -> TrashReview {
         let policy = trashPolicy
-        let reviewItems = items.map { item in
-            let note: String?
-            if item.category == .containers || item.category == .applicationSupport {
-                note = [item.confidence.note, "May contain your documents."].compactMap { $0 }.joined(separator: " ")
-            } else {
-                note = item.confidence.note
-            }
-            return TrashReviewItem.make(
-                path: item.path,
-                title: item.name,
-                detail: "\(item.category.title) · \(item.displayLocation)",
-                size: item.size,
-                note: note,
-                policy: policy,
-                isPreselected: preselect(item)
-            )
+        let reviewItems = items.map { item -> TrashReviewItem in
+            var reviewed = reviewItem(item, policy: policy, isPreselected: preselect(item))
+            reviewed.appPaths = [footprint.app.path]
+            return reviewed
         }
         return TrashReview(
             title: title,
@@ -730,6 +935,30 @@ final class ApplicationsViewModel: ObservableObject {
         )
     }
 
+    private func reviewItem(
+        _ item: FootprintItem,
+        appName: String? = nil,
+        policy: TrashPolicy,
+        isPreselected: Bool
+    ) -> TrashReviewItem {
+        let note: String?
+        if item.category == .containers || item.category == .applicationSupport {
+            note = [item.confidence.note, "May contain your documents."].compactMap { $0 }.joined(separator: " ")
+        } else {
+            note = item.confidence.note
+        }
+        let detail = [appName, item.category.title, item.displayLocation].compactMap { $0 }
+        return TrashReviewItem.make(
+            path: item.path,
+            title: item.name,
+            detail: detail.joined(separator: " · "),
+            size: item.size,
+            note: note,
+            policy: policy,
+            isPreselected: isPreselected
+        )
+    }
+
     func moveToTrash(_ paths: [String], review: TrashReview) {
         guard !isRemoving, !paths.isEmpty else { return }
         isRemoving = true
@@ -738,7 +967,7 @@ final class ApplicationsViewModel: ObservableObject {
             review.items.map { ($0.path, $0.size ?? 0) },
             uniquingKeysWith: { first, _ in first }
         )
-        TrashAction.run(paths, sizes: sizes, policy: review.policy, quitting: review.appPaths) { summary in
+        TrashAction.run(paths, sizes: sizes, policy: review.policy, quitting: review.appPaths(for: Set(paths))) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.footprints = self.footprints
                 .filter { !moved.contains($0.app.path) }
@@ -747,6 +976,7 @@ final class ApplicationsViewModel: ObservableObject {
                     footprint.items.removeAll { moved.contains($0.path) }
                     return footprint
                 }
+            self.selectedItems.subtract(moved)
             self.lastSummary = summary
             self.isRemoving = false
         }

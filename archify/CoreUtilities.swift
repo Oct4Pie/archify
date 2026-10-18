@@ -578,9 +578,18 @@ struct OptimizationHistory {
             .sorted()
     }
 
-    /// Previously optimized apps among `scannedPaths`, the apps that have
-    /// removable code again. An app replaced by a different one at the same
-    /// path is not included. Records of apps that are gone are dropped.
+    /// Optimized apps whose version changed since, sorted: only an update
+    /// brings back what optimizing removed. An app that kept code because
+    /// removing it would break its signature, or whose files didn't
+    /// compress, is not reported again and again.
+    func updatedApps() -> [String] {
+        updates(among: optimizedApps()).map(\.path)
+    }
+
+    /// Previously optimized apps among `scannedPaths` whose version changed
+    /// since, from the apps that have removable code again. An app replaced
+    /// by a different one at the same path is not included. Records of apps
+    /// that are gone are dropped.
     func updates(among scannedPaths: [String]) -> [Update] {
         let records = currentRecords()
         return scannedPaths.compactMap { path in
@@ -590,10 +599,12 @@ struct OptimizationHistory {
                 return nil
             }
             let previous = record["version"].flatMap { $0.isEmpty ? nil : $0 }
+            let current = Self.version(of: path)
+            guard previous != current else { return nil }
             return Update(
                 path: path,
                 previousVersion: previous,
-                currentVersion: Self.version(of: path)
+                currentVersion: current
             )
         }
     }

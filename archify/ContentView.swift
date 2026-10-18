@@ -7,7 +7,7 @@ enum UtilityType: String, CaseIterable {
     case langCleaner = "Languages"
     case batchProcessor = "Optimize Apps"
     case applications = "Applications"
-    case leftovers = "Leftovers"
+    case leftovers = "Cleanup"
 
     var icon: String {
         switch self {
@@ -33,7 +33,7 @@ enum UtilityType: String, CaseIterable {
         case .applications:
             return "See everything each app stores on your Mac"
         case .leftovers:
-            return "Find files left behind by removed apps, and old installers"
+            return "Remove leftovers, old installers, and developer caches"
         }
     }
 
@@ -126,9 +126,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 16)
-            .padding(.bottom, 12)
-
-            Divider()
+            .padding(.bottom, 6)
 
             List {
                 Section("OPTIMIZE") {
@@ -206,20 +204,47 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
             if selectedUtility != .batchProcessor {
-                UpdatedAppsBanner { selectedUtility = .batchProcessor }
+                UpdatedAppsBanner {
+                    selectedUtility = .batchProcessor
+                    batchProcessing.startCalculatingSizes()
+                }
             }
         }
         .onAppear { UpdatedAppsCheck.shared.runOnce() }
-        .onReceive(FinderService.shared.$pendingApps) { apps in
-            guard apps != nil, let apps = FinderService.shared.takePendingApps() else { return }
-            // Listed before the page opens, so its automatic scan doesn't
-            // replace them.
-            batchProcessing.addFromFinder(apps)
-            selectedUtility = .batchProcessor
+        .onReceive(FinderService.shared.$pendingApps) { _ in takeFinderApps() }
+        .onReceive(UpdatedAppsCheck.shared.$paths) { _ in optimizeUpdatedAppsIfWanted() }
+        .onChange(of: batchProcessing.isScanning) { isScanning in
+            // A scan lists the updated apps in Optimize Apps.
+            if isScanning { UpdatedAppsCheck.shared.dismiss() }
+            whenOptimizeAppsIsFree()
         }
-        .onChange(of: selectedUtility) { utility in
-            // Optimize Apps lists the updated apps itself.
-            if utility == .batchProcessor { UpdatedAppsCheck.shared.dismiss() }
+        .onChange(of: batchProcessing.isProcessing) { _ in whenOptimizeAppsIsFree() }
+    }
+
+    /// Apps from Finder wait while Optimize Apps is busy, rather than being
+    /// turned away.
+    private func takeFinderApps() {
+        guard !batchProcessing.isBusy,
+              FinderService.shared.pendingApps != nil,
+              let apps = FinderService.shared.takePendingApps()
+        else { return }
+        batchProcessing.addFromFinder(apps)
+        selectedUtility = .batchProcessor
+    }
+
+    private func optimizeUpdatedAppsIfWanted() {
+        guard !batchProcessing.isBusy,
+              let paths = UpdatedAppsCheck.shared.takeForAutomaticOptimizing()
+        else { return }
+        UpdatedAppsCheck.shared.dismiss()
+        selectedUtility = .batchProcessor
+        batchProcessing.optimizeUpdatedApps(paths)
+    }
+
+    private func whenOptimizeAppsIsFree() {
+        DispatchQueue.main.async {
+            takeFinderApps()
+            optimizeUpdatedAppsIfWanted()
         }
     }
 

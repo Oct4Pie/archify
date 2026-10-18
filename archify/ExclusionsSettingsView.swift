@@ -53,7 +53,7 @@ struct ExclusionsSettingsView: View {
 
                 ArchifyCard(
                     title: "Ignored leftovers",
-                    subtitle: "Leftovers doesn't list files for these identifiers.",
+                    subtitle: "Cleanup doesn't list leftover files for these identifiers.",
                     systemImage: "eye.slash"
                 ) {
                     if exclusions.ignoredLeftovers.isEmpty {

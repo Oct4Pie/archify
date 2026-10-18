@@ -103,6 +103,21 @@ struct InstalledApplication: Hashable {
     let lastUsed: Date?
 }
 
+extension InstalledApplication {
+    /// Of several copies of an app, the one with the highest version, then
+    /// the one opened last.
+    static func newest(of copies: [InstalledApplication]) -> InstalledApplication? {
+        copies.max { lhs, rhs in
+            let order = (lhs.version ?? "").compare(rhs.version ?? "", options: .numeric)
+            if order != .orderedSame { return order == .orderedAscending }
+            let left = lhs.lastUsed ?? .distantPast
+            let right = rhs.lastUsed ?? .distantPast
+            if left != right { return left < right }
+            return lhs.path > rhs.path
+        }
+    }
+}
+
 struct AppFootprint: Identifiable {
     var id: String { app.path }
     let app: InstalledApplication
@@ -111,6 +126,11 @@ struct AppFootprint: Identifiable {
     var items: [FootprintItem]
     /// Other copies of the same app found on this Mac.
     var duplicatePaths: [String] = []
+    /// Another copy of the same app is newer, or the same version and
+    /// opened more recently.
+    var isOlderCopy = false
+    /// Optimize Apps made this app smaller.
+    var isOptimized = false
 
     /// Space used by this app alone. Items shared with other apps are
     /// listed but not counted, so totals across apps add up.
@@ -236,14 +256,17 @@ struct AppFootprintScanner {
 
         let signing = Self.signingInfo(for: url)
         let source: ApplicationSource
-        if bundleIdentifier?.lowercased().hasPrefix("com.apple.") == true {
-            source = .apple
-        } else if fileManager.fileExists(
+        let fromAppStore = fileManager.fileExists(
             atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path
         ) || fileManager.fileExists(
             atPath: url.appendingPathComponent("Wrapper/iTunesMetadata.plist").path
-        ) {
+        )
+        // Apple's App Store apps, such as Pages or Xcode, can be removed;
+        // the apps that come with macOS can't.
+        if fromAppStore {
             source = .appStore
+        } else if bundleIdentifier?.lowercased().hasPrefix("com.apple.") == true {
+            source = .apple
         } else {
             source = .other
         }
@@ -332,7 +355,11 @@ struct AppFootprintScanner {
     /// listed for each of them as shared.
     func relatedItems(for apps: [InstalledApplication]) -> [String: [RelatedItem]] {
         // Apple's apps are part of macOS; their data is not listed.
-        let candidates = apps.filter { $0.source != .apple }
+        // Apple's data is part of macOS, including that of its App Store
+        // apps, so none of it is listed.
+        let candidates = apps.filter {
+            $0.source != .apple && $0.bundleIdentifier?.lowercased().hasPrefix("com.apple.") != true
+        }
         var byIdentifier: [String: [InstalledApplication]] = [:]
         var byName: [String: [InstalledApplication]] = [:]
         var byGroup: [String: [InstalledApplication]] = [:]

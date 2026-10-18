@@ -340,6 +340,10 @@ struct HelperPathValidator {
               URL(fileURLWithPath: target.path)
                 .pathExtension
                 .lowercased() == "app",
+              // Not an app inside another app, whose seal changing it breaks.
+              !URL(fileURLWithPath: target.path).deletingLastPathComponent().pathComponents.contains(where: {
+                  $0.lowercased().hasSuffix(".app")
+              }),
               FileSystemUtilities.identity(
                 atPath: target.path,
                 requireDirectory: true
@@ -463,6 +467,12 @@ enum PrivilegedTrashRules {
         ("/Library/Logs", .libraryItem)
     ]
 
+    private static func hasAppStoreReceipt(_ target: ValidatedHelperPath) -> Bool {
+        var info = stat()
+        return lstat(target.path + "/Contents/_MASReceipt/receipt", &info) == 0
+            && info.st_mode & S_IFMT == S_IFREG
+    }
+
     static func isProtectedName(_ name: String) -> Bool {
         let lowered = name.lowercased()
         return lowered.hasPrefix(".")
@@ -518,7 +528,9 @@ enum PrivilegedTrashRules {
                       type == S_IFDIR,
                       target.path.lowercased() != excludedApplication?.lowercased(),
                       let identifier = bundleIdentifier(of: target),
-                      !isProtectedName(identifier)
+                      // Apple's App Store apps may go; macOS's own apps never.
+                      !identifier.lowercased().hasPrefix("com.oct4pie.archify"),
+                      !isProtectedName(identifier) || hasAppStoreReceipt(target)
                 else { return nil }
             case .launchdJob:
                 guard components.count == 1,

@@ -265,3 +265,105 @@ final class InstallerScannerTests: XCTestCase {
         XCTAssertEqual(found.first { $0.name == "Ghostty.dmg" }?.installedApp, "Ghostty")
     }
 }
+
+final class DeveloperFileScannerTests: XCTestCase {
+    private var home: URL!
+
+    override func setUpWithError() throws {
+        home = URL(fileURLWithPath: TrashPolicy.realPath(NSTemporaryDirectory())!)
+            .appendingPathComponent("DeveloperFileScannerTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: home)
+    }
+
+    private func make(_ path: String, modified: Date? = nil) throws {
+        let url = home.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try Data(count: 20_000).write(to: url.appendingPathComponent("data"))
+        if let modified {
+            for target in [url.appendingPathComponent("data"), url] {
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: target.path)
+            }
+        }
+    }
+
+    func testListsFoldersAndSelectsOnlyThoseSafeToRemove() throws {
+        let now = Date()
+        try make("Library/Developer/Xcode/DerivedData/App-abc")
+        try make("Library/Developer/Xcode/Archives/2024-01-01")
+        try make("Library/Developer/Xcode/iOS DeviceSupport/9.0 (13A344)", modified: now.addingTimeInterval(-300 * 24 * 3600))
+        try make("Library/Developer/Xcode/iOS DeviceSupport/16.0 (20A362)", modified: now.addingTimeInterval(-200 * 24 * 3600))
+        try make("Library/Developer/Xcode/iOS DeviceSupport/17.0 (21A329)", modified: now.addingTimeInterval(-3600))
+        try make("Library/Developer/Xcode/iOS DeviceSupport/18.0 (22A3354)", modified: now.addingTimeInterval(-300 * 24 * 3600))
+        try make(".npm/_cacache/index-v5")
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent("Library/Caches/pip"), withIntermediateDirectories: true
+        )
+
+        let files = DeveloperFileScanner(home: home).files(now: now)
+        let byTitle = Dictionary(uniqueKeysWithValues: files.map { ($0.title, $0) })
+
+        XCTAssertEqual(Set(byTitle.keys), [
+            "Xcode build files", "Xcode archives", "npm cache",
+            "iOS debug symbols · 9.0 (13A344)", "iOS debug symbols · 16.0 (20A362)",
+            "iOS debug symbols · 17.0 (21A329)", "iOS debug symbols · 18.0 (22A3354)"
+        ], "Empty folders aren't listed")
+        XCTAssertTrue(byTitle["Xcode build files"]!.isRecommended)
+        XCTAssertTrue(byTitle["npm cache"]!.isRecommended)
+        XCTAssertFalse(byTitle["Xcode archives"]!.isRecommended)
+        XCTAssertTrue(byTitle["iOS debug symbols · 9.0 (13A344)"]!.isRecommended)
+        XCTAssertTrue(byTitle["iOS debug symbols · 16.0 (20A362)"]!.isRecommended)
+        XCTAssertEqual(byTitle["iOS debug symbols · 17.0 (21A329)"]!.caution, "Added in the last 3 months")
+        XCTAssertEqual(byTitle["iOS debug symbols · 18.0 (22A3354)"]!.caution, "Newest version",
+                       "Compared as numbers, so 18 is newer than 9")
+    }
+
+    func testBuildFilesAreNotSelectedWhileXcodeIsOpen() throws {
+        try make("Library/Developer/Xcode/DerivedData/App-abc")
+
+        let files = DeveloperFileScanner(home: home).files(isRunning: { $0 == "com.apple.dt.Xcode" })
+
+        XCTAssertEqual(files.first?.caution, "Xcode or a build is running")
+        XCTAssertTrue(
+            DeveloperFileScanner.runningProcessNames().contains(ProcessInfo.processInfo.processName),
+            "Lists this user's processes, including this one"
+        )
+    }
+
+    func testEveryListedFolderMayBeMovedToTheTrash() throws {
+        try make("Library/Developer/Xcode/DerivedData/App-abc")
+        try make("Library/Developer/Xcode/iOS DeviceSupport/17.0")
+        try make(".npm/_cacache/index-v5")
+        let scanner = DeveloperFileScanner(home: home)
+        let policy = TrashPolicy(allowedDirectories: scanner.allowedDirectories)
+
+        let files = scanner.files()
+
+        XCTAssertEqual(files.count, 3)
+        for file in files {
+            XCTAssertNil(policy.refusal(for: file.path), file.path)
+        }
+        XCTAssertEqual(
+            policy.refusal(for: home.appendingPathComponent("Library/Developer/Xcode/DerivedData/App-abc").path),
+            .outsideScannedFolders,
+            "Only the listed folders themselves qualify"
+        )
+    }
+
+    func testDoesNotFollowALinkedFolder() throws {
+        let outside = home.appendingPathComponent("Outside")
+        try make("Outside")
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent("Library/Caches"), withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            at: home.appendingPathComponent("Library/Caches/Homebrew"),
+            withDestinationURL: outside
+        )
+
+        XCTAssertTrue(DeveloperFileScanner(home: home).files().isEmpty)
+    }
+}

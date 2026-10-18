@@ -349,6 +349,34 @@ final class HelperToolManager {
         }
     }
 
+    /// Set while the helper changes an app, and until Archify next opens.
+    private static let helperMayHaveStoppedKey = "HelperChangeMayBeUnfinished"
+
+    /// Starts the helper when Archify opens, if there's anything for it to
+    /// do as it starts: removing an Archify 1.4 helper that is still
+    /// installed, or putting back a change cut short last time. Neither
+    /// needs a password. Does nothing until the helper is set up.
+    func startHelperIfNeededAtLaunch() {
+        authorizationQueue.async {
+            let hasLegacyHelper: Bool
+            if #available(macOS 13.0, *) {
+                hasLegacyHelper = !self.legacyHelperRetired
+                    && (self.isLegacyHelperInstalled() || self.isLegacyHelperJobLoaded())
+            } else {
+                hasLegacyHelper = false
+            }
+            let mayHaveStopped = UserDefaults.standard.bool(forKey: Self.helperMayHaveStoppedKey)
+            guard hasLegacyHelper || mayHaveStopped else { return }
+            let state = self.serviceState()
+            guard state == .ready || state == .legacyReady, self.helperResponds() else { return }
+            UserDefaults.standard.removeObject(forKey: Self.helperMayHaveStoppedKey)
+            if #available(macOS 13.0, *),
+               !self.isLegacyHelperInstalled(), !self.isLegacyHelperJobLoaded() {
+                self.legacyHelperRetired = true
+            }
+        }
+    }
+
     /// Removes an Archify 1.4 SMJobBless helper using the new helper. Runs
     /// alongside the user's operation and never blocks it: a failure is
     /// logged and retried on the next launch. Runs on `authorizationQueue`.
@@ -582,19 +610,23 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 
-        case .compressApplication(let path):
+        case .compressApplication(let path, let parallelFiles):
+            UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.compressApplication(
                 atPath: path,
+                parallelFiles: parallelFiles,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
                 connection.invalidate()
             }
 
-        case .thinApplication(let path, let targetArchitecture):
+        case .thinApplication(let path, let targetArchitecture, let parallelFiles):
+            UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.thinApplication(
                 atPath: path,
                 targetArchitecture: targetArchitecture,
+                parallelFiles: parallelFiles,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
@@ -609,8 +641,8 @@ enum HelperCommand {
     case healthCheck
 #endif
     case removeLanguageResource(path: String)
-    case thinApplication(path: String, targetArchitecture: String)
-    case compressApplication(path: String)
+    case thinApplication(path: String, targetArchitecture: String, parallelFiles: Int)
+    case compressApplication(path: String, parallelFiles: Int)
     /// On success the message is the item's path in the Trash.
     case moveItemToTrash(path: String)
     /// Internal: issued by HelperToolManager during migration.

@@ -8,18 +8,32 @@ enum ArchifyUI {
 }
 
 struct ArchifyPage<Content: View>: View {
+    /// The page fits the window instead of scrolling, so a list with
+    /// `ArchifyRowList(fills: true)` takes the room that is left.
+    var fillsHeight = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: ArchifyUI.sectionSpacing) {
-                content()
+        Group {
+            if fillsHeight {
+                stack
+                    .frame(minHeight: 0, idealHeight: 0, maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView {
+                    stack
+                }
             }
-            .frame(maxWidth: ArchifyUI.contentWidth, alignment: .leading)
-            .padding(ArchifyUI.pagePadding)
-            .frame(maxWidth: .infinity, alignment: .top)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var stack: some View {
+        VStack(alignment: .leading, spacing: ArchifyUI.sectionSpacing) {
+            content()
+        }
+        .frame(maxWidth: ArchifyUI.contentWidth, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
+        .padding(ArchifyUI.pagePadding)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
@@ -530,5 +544,178 @@ struct ArchifyPathSelector: View {
             Button(path.isEmpty ? "Choose…" : "Change…", action: choose)
                 .buttonStyle(.bordered)
         }
+    }
+}
+
+/// An ⓘ button that explains something in a popover, so options can keep
+/// short labels.
+struct ArchifyInfoButton: View {
+    let title: String
+    let message: String
+    @State private var isShown = false
+
+    var body: some View {
+        Button {
+            isShown.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(message)
+        .accessibilityLabel("About \(title)")
+        .popover(isPresented: $isShown, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.headline)
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 320, alignment: .leading)
+        }
+    }
+}
+
+/// A toggle with a short label and an ⓘ that explains it.
+struct ArchifyOptionToggle: View {
+    let title: String
+    let info: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Toggle(title, isOn: $isOn)
+            ArchifyInfoButton(title: title, message: info)
+        }
+    }
+}
+
+/// How many cores optimizing may use, from one to all but one.
+struct ArchifySpeedControl: View {
+    @AppStorage(OptimizeSpeed.key) private var parallelFiles = ApplicationThinner.defaultParallelFiles
+    private let cores = ProcessInfo.processInfo.activeProcessorCount
+
+    var body: some View {
+        let range = OptimizeSpeed.range
+        let value = min(max(parallelFiles, range.lowerBound), range.upperBound)
+        HStack(spacing: 8) {
+            Text("Speed")
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { parallelFiles = Int($0.rounded()) }
+                ),
+                in: Double(range.lowerBound)...Double(max(range.upperBound, range.lowerBound + 1)),
+                step: 1
+            )
+            .frame(width: 140)
+            .disabled(range.upperBound == range.lowerBound)
+            .accessibilityValue("\(value) of \(cores) cores")
+            Text("\(value) of \(cores) cores")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 72, alignment: .leading)
+            ArchifyInfoButton(
+                title: "Speed",
+                message: "How many of your Mac's cores Archify uses while it optimizes. "
+                    + "More is faster but leaves less for other work. One core is always left free. "
+                    + "A change applies from the next app, so you can adjust it during a run."
+            )
+        }
+    }
+}
+
+/// A list of rows in a rounded box. Short lists show every row. Long
+/// ones scroll in their own box, either up to `maxHeight` or, with
+/// `fills`, in all the height an `ArchifyPage(fillsHeight: true)` leaves.
+struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.Element: Identifiable {
+    let data: Data
+    var maxHeight: CGFloat?
+    var fills = false
+    /// Roughly how tall each row is, to size a short list's box.
+    var rowHeight: CGFloat = 46
+    @ViewBuilder let row: (Data.Element) -> Row
+
+    var body: some View {
+        Group {
+            if fills {
+                // Small minimum and ideal heights, so the page always fits
+                // the window; the list takes whatever room is left.
+                scrollingList
+                    .frame(minHeight: 120, idealHeight: 120, maxHeight: .infinity)
+            } else if let maxHeight {
+                scrollingList
+                    .frame(height: min(CGFloat(data.count) * rowHeight + 12, maxHeight))
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(data) { element in
+                        row(element)
+                            .padding(.horizontal, 12)
+                        if element.id != data.last?.id {
+                            Divider().padding(.leading, 12)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                )
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+        )
+    }
+
+    /// A native list, which keeps its scroll position steady while rows
+    /// change.
+    private var scrollingList: some View {
+        List {
+            ForEach(data) { element in
+                row(element)
+            }
+        }
+        .listStyle(.inset)
+    }
+}
+
+extension View {
+    /// Keeps a page's main action at the bottom of the window while the
+    /// page scrolls.
+    func archifyActionBar<Bar: View>(isShown: Bool = true, @ViewBuilder _ bar: () -> Bar) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            if isShown {
+                VStack(spacing: 0) {
+                    Divider()
+                    bar()
+                        .frame(maxWidth: ArchifyUI.contentWidth)
+                        .padding(.horizontal, ArchifyUI.pagePadding)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                }
+                .background(.bar)
+            }
+        }
+    }
+}
+
+/// The circle that shows whether a list row is selected. `isMixed` shows
+/// a dash, for a row where only some of its parts are selected.
+struct ArchifySelectionMark: View {
+    let isSelected: Bool
+    var isMixed = false
+
+    var body: some View {
+        Image(systemName: isMixed ? "minus.circle.fill" : isSelected ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(isSelected || isMixed ? Color.accentColor : Color.secondary)
+            .font(.title3)
+            .accessibilityHidden(true)
     }
 }

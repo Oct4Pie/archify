@@ -11,8 +11,8 @@ import Foundation
 class FileOperations {
     let appState: AppState
     let fileManager = FileManager.default
-    private let applicationCopier = ApplicationCopier()
-    private let applicationThinner = ApplicationThinner()
+    private let applicationCopier = ApplicationCopier(registry: .shared)
+    private let applicationThinner = ApplicationThinner(registry: .shared)
     
     init(appState: AppState) {
         self.appState = appState
@@ -48,7 +48,8 @@ class FileOperations {
         applicationThinner.thinApplicationReportingChanges(
             atPath: dir,
             targetArchitecture: targetArch,
-            signaturePolicy: signaturePolicy
+            signaturePolicy: signaturePolicy,
+            parallelFiles: OptimizeSpeed.parallelFiles
         ) { changedPaths, thinningError in
             guard let changedPaths else {
                 self.appState.appendLog(
@@ -109,7 +110,10 @@ class FileOperations {
             return
         }
         appState.appendLog("Compressing app files…")
-        applicationThinner.compressApplication(atPath: directory) { compressed, error in
+        applicationThinner.compressApplication(
+            atPath: directory,
+            parallelFiles: OptimizeSpeed.parallelFiles
+        ) { compressed, error in
             if !compressed {
                 self.appState.appendLog("Files were not compressed: \(error ?? "Unknown error")")
             }

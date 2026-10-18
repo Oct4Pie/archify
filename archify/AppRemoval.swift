@@ -117,7 +117,7 @@ struct TrashOutcome {
 struct Trasher {
     let policy: TrashPolicy
     var fileManager: FileManager = .default
-    /// Stops a launchd job before its property list goes to the Trash.
+    /// Stops a launchd job once its property list is in the Trash.
     var stopLaunchAgent: (String) -> Void = Trasher.bootOutLaunchAgent
 
     func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
@@ -125,12 +125,15 @@ struct Trasher {
             if let refusal = policy.refusal(for: path) {
                 return TrashOutcome(path: path, trashedPath: nil, error: refusal.message)
             }
-            if Self.isUserLaunchAgent(path) {
-                stopLaunchAgent(path)
-            }
             do {
                 var trashed: NSURL?
                 try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
+                // Stopped only once it has moved, so a failed move never
+                // leaves a job stopped that loads again at the next login.
+                // launchctl reads the job's label from the moved file.
+                if Self.isUserLaunchAgent(path) {
+                    stopLaunchAgent(trashed?.path ?? path)
+                }
                 return TrashOutcome(path: path, trashedPath: trashed?.path ?? path, error: nil)
             } catch {
                 return TrashOutcome(path: path, trashedPath: nil, error: error.localizedDescription)

@@ -13,15 +13,24 @@ import SwiftUI
 final class UpdatedAppsCheck: ObservableObject {
     static let shared = UpdatedAppsCheck()
     static let enabledKey = "CheckOptimizedAppsOnLaunch"
+    static let optimizesKey = "OptimizeUpdatedAppsOnLaunch"
 
     /// Updated apps found when Archify opened.
-    @Published private(set) var count = 0
+    @Published private(set) var paths: [String] = []
+    var count: Int { paths.count }
     @Published private(set) var isDismissed = false
 
     private var hasRun = false
+    private var hasTakenPaths = false
 
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
+
+    /// Optimize updated apps again as soon as they are found. Off unless
+    /// the person turns it on.
+    static var optimizesAutomatically: Bool {
+        isEnabled && UserDefaults.standard.bool(forKey: optimizesKey)
     }
 
     /// Checks once per launch. Called on the main thread.
@@ -29,21 +38,33 @@ final class UpdatedAppsCheck: ObservableObject {
         guard !hasRun, Self.isEnabled else { return }
         hasRun = true
         let excluded = Exclusions.shared.appIdentifiers
+        let options = BatchProcessing.savedOptions
         DispatchQueue.global(qos: .utility).async {
             let universalApps = UniversalApps()
             let systemArch = ProcessInfo.processInfo.machineArchitecture
-            let updated = OptimizationHistory().optimizedApps().filter { path in
+            let updated = OptimizationHistory().updatedApps().filter { path in
                 !Exclusions.isExcluded(applicationAt: path, in: excluded)
-                    && universalApps.scan(path, systemArch: systemArch).isWorthOptimizingAgain
+                    && universalApps.scan(path, systemArch: systemArch).isWorthOptimizingAgain(
+                        thinning: options.thinning,
+                        compressing: options.compressing
+                    )
             }
             DispatchQueue.main.async {
-                self.count = updated.count
+                self.paths = updated
             }
         }
     }
 
     func dismiss() {
         isDismissed = true
+    }
+
+    /// The updated apps, once per launch, for optimizing them again
+    /// automatically. A window that opens later gets nothing.
+    func takeForAutomaticOptimizing() -> [String]? {
+        guard !hasTakenPaths, !paths.isEmpty, Self.optimizesAutomatically else { return nil }
+        hasTakenPaths = true
+        return paths
     }
 }
 

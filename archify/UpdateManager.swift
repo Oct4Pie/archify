@@ -105,6 +105,7 @@ struct SettingsRootView: View {
 struct UpdateSettingsView: View {
     @ObservedObject var updateManager: UpdateManager
     @AppStorage(UpdatedAppsCheck.enabledKey) private var checksOptimizedApps = true
+    @AppStorage(UpdatedAppsCheck.optimizesKey) private var optimizesUpdatedApps = false
 
     var body: some View {
         ScrollView {
@@ -156,6 +157,17 @@ struct UpdateSettingsView: View {
                             isOn: $checksOptimizedApps
                         )
                         Text("Archify checks the apps you optimized each time it opens. It doesn't go online or run in the background.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Toggle(
+                            "Optimize them again automatically",
+                            isOn: $optimizesUpdatedApps
+                        )
+                        .disabled(!checksOptimizedApps)
+                        .padding(.top, 6)
+                        Text("When Archify opens, it optimizes updated apps again with the options set in Optimize Apps. Apps that are open are left for you. Apps in /Applications may need your administrator password.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

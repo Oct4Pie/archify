@@ -64,6 +64,8 @@
 		F2000000000000000000001E /* SpaceSaved.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001A /* SpaceSaved.swift */; };
 		F2000000000000000000001F /* SpaceSavedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001B /* SpaceSavedView.swift */; };
 		F20000000000000000000020 /* SpaceSavedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001C /* SpaceSavedTests.swift */; };
+		F20000000000000000000025 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
+		F20000000000000000000026 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
 		F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000022 /* UpdatedAppsCheck.swift */; };
 		F20000000000000000000023 /* FinderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000024 /* FinderService.swift */; };
 /* End PBXBuildFile section */
@@ -178,6 +180,7 @@
 		F2000000000000000000001A /* SpaceSaved.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSaved.swift; sourceTree = "<group>"; };
 		F2000000000000000000001B /* SpaceSavedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedView.swift; sourceTree = "<group>"; };
 		F2000000000000000000001C /* SpaceSavedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedTests.swift; sourceTree = "<group>"; };
+		F20000000000000000000027 /* DeveloperFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperFiles.swift; sourceTree = "<group>"; };
 		F20000000000000000000022 /* UpdatedAppsCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatedAppsCheck.swift; sourceTree = "<group>"; };
 		F20000000000000000000024 /* FinderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -276,6 +279,7 @@
 				F20000000000000000000010 /* AppFootprint.swift */,
 				F20000000000000000000011 /* ApplicationsView.swift */,
 				F20000000000000000000013 /* AppRemoval.swift */,
+				F20000000000000000000027 /* DeveloperFiles.swift */,
 				F20000000000000000000014 /* TrashReview.swift */,
 				F20000000000000000000015 /* LeftoversView.swift */,
 				F20000000000000000000017 /* Exclusions.swift */,
@@ -452,6 +456,7 @@
 				F20000000000000000000002 /* AppFootprint.swift in Sources */,
 				F20000000000000000000004 /* AppFootprintTests.swift in Sources */,
 				F20000000000000000000006 /* AppRemoval.swift in Sources */,
+				F20000000000000000000026 /* DeveloperFiles.swift in Sources */,
 				F20000000000000000000009 /* AppRemovalTests.swift in Sources */,
 				F2000000000000000000000C /* Exclusions.swift in Sources */,
 				F2000000000000000000000E /* ExclusionsTests.swift in Sources */,
@@ -500,6 +505,7 @@
 				F20000000000000000000001 /* AppFootprint.swift in Sources */,
 				F20000000000000000000003 /* ApplicationsView.swift in Sources */,
 				F20000000000000000000005 /* AppRemoval.swift in Sources */,
+				F20000000000000000000025 /* DeveloperFiles.swift in Sources */,
 				F20000000000000000000007 /* TrashReview.swift in Sources */,
 				F20000000000000000000008 /* LeftoversView.swift in Sources */,
 				F2000000000000000000000B /* Exclusions.swift in Sources */,

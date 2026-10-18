@@ -50,19 +50,23 @@ enum HelperService {
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
+    /// `parallelFiles` is how many files are prepared at once.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func thinApplication(
         atPath path: String,
         targetArchitecture: String,
+        parallelFiles: Int,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
     /// Stores the app's files with macOS transparent compression.
+    /// `parallelFiles` is how many files are prepared at once.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func compressApplication(
         atPath path: String,
+        parallelFiles: Int,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )

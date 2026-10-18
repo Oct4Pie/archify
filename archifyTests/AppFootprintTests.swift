@@ -165,6 +165,27 @@ final class AppFootprintScannerTests: XCTestCase {
         XCTAssertTrue(footprint.hasUnreadableItems)
     }
 
+    func testNewestCopyHasTheHighestVersionThenWasOpenedLast() {
+        func copy(_ path: String, _ version: String?, opened: TimeInterval?) -> InstalledApplication {
+            InstalledApplication(
+                path: path, name: "Example", bundleIdentifier: "com.example.App",
+                version: version, executableName: nil, alternateNames: [], teamIdentifier: nil,
+                vendor: nil, source: .other, lastUsed: opened.map(Date.init(timeIntervalSince1970:))
+            )
+        }
+
+        XCTAssertEqual(InstalledApplication.newest(of: [
+            copy("/a/9.3.app", "9.3", opened: 300),
+            copy("/a/9.10.app", "9.10", opened: 100),
+            copy("/a/9.4.app", "9.4", opened: 200)
+        ])?.path, "/a/9.10.app")
+        XCTAssertEqual(InstalledApplication.newest(of: [
+            copy("/a/Old.app", "2.0", opened: 100),
+            copy("/a/Recent.app", "2.0", opened: 200),
+            copy("/a/Unknown.app", nil, opened: 300)
+        ])?.path, "/a/Recent.app")
+    }
+
     func testAppleAppsGetNoRelatedItems() throws {
         let safari = try makeApp("Safari", identifier: "com.apple.Safari")
         XCTAssertEqual(safari.source, .apple)
@@ -172,6 +193,17 @@ final class AppFootprintScannerTests: XCTestCase {
         try make("Caches/Safari", in: home, directory: true)
 
         XCTAssertNil(related([safari])[safari.path])
+    }
+
+    func testApplesAppStoreAppsCanBeRemovedButTheirDataIsNotListed() throws {
+        let pagesURL = applications.appendingPathComponent("Pages.app/Contents/_MASReceipt", isDirectory: true)
+        try FileManager.default.createDirectory(at: pagesURL, withIntermediateDirectories: true)
+        try Data("receipt".utf8).write(to: pagesURL.appendingPathComponent("receipt"))
+        let pages = try makeApp("Pages", identifier: "com.apple.iWork.Pages")
+        try make("Containers/com.apple.iWork.Pages", in: home, directory: true)
+
+        XCTAssertEqual(pages.source, .appStore)
+        XCTAssertNil(related([pages])[pages.path])
     }
 
     func testLaunchItemsMatchWhatTheyRunAndIncludeTheirHelperTool() throws {

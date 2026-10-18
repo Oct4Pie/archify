@@ -57,5 +57,14 @@ final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = FinderService.shared
         NSUpdateDynamicServices()
+        HelperToolManager.shared.startHelperIfNeededAtLaunch()
+        // Puts back changes and removes copies a crash cut short. The list
+        // is read now, before anything new can start.
+        let unfinished = TransactionRegistry.shared.paths
+        if !unfinished.isEmpty {
+            DispatchQueue.global(qos: .utility).async {
+                ApplicationThinner.recoverRegisteredWork(unfinished, in: .shared)
+            }
+        }
     }
 }

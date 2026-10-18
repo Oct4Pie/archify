@@ -18,11 +18,12 @@ struct ScannedApp: Equatable {
     let compressSize: UInt64
 
     /// For an app optimized before: an update put back code for other Macs
-    /// or replaced many compressed files. Files that never compressed well
-    /// don't count.
-    var isWorthOptimizingAgain: Bool {
-        thinSize > 0
-            || compressSize >= max(UniversalApps.smallestCompressionSavings, totalSize / 10)
+    /// or replaced many compressed files, and the options that are on would
+    /// remove them. Files that never compressed well don't count.
+    func isWorthOptimizingAgain(thinning: Bool, compressing: Bool) -> Bool {
+        (thinning && thinSize > 0)
+            || (compressing
+                && compressSize >= max(UniversalApps.smallestCompressionSavings, totalSize / 10))
     }
 }
 

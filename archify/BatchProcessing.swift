@@ -53,17 +53,18 @@ class BatchProcessing: ObservableObject {
     
     private let universalApps = UniversalApps()
     private let applicationDiscovery = ApplicationDiscovery()
-    private let localApplicationThinner = ApplicationThinner()
+    private let localApplicationThinner = ApplicationThinner(registry: .shared)
     private let history = OptimizationHistory()
     private var scanStartTime: Date?
-    private var lastScanDate: Date?
     private var processStartTime: Date?
-    /// The list holds apps sent from Finder, so it isn't replaced by an
-    /// automatic scan.
-    private var listsFinderApps = false
     
     private static func option(_ key: String) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
+
+    /// The options set in Optimize Apps. Safe to read off the main thread.
+    static var savedOptions: (thinning: Bool, compressing: Bool) {
+        (option(thinKey), option(compressKey))
     }
 
     private func optionChanged(_ value: Bool, key: String) {
@@ -74,6 +75,17 @@ class BatchProcessing: ObservableObject {
     /// What optimizing the app would save with the current options.
     func savings(of app: ScannedApp) -> UInt64 {
         (removesOtherArchitectures ? app.thinSize : 0) + (compressesFiles ? app.compressSize : 0)
+    }
+
+    /// A scan finished, or apps came from Finder, so an empty list means
+    /// nothing can be made smaller.
+    @Published private(set) var hasScanned = false
+
+    /// Hides the outcome of the latest run.
+    func dismissRunOutcome() {
+        processedAppSizes = []
+        failedApps = []
+        notStartedApps = []
     }
 
     func scanned(_ path: String) -> ScannedApp? {
@@ -95,31 +107,18 @@ class BatchProcessing: ObservableObject {
         selectedApps.formIntersection(listed)
     }
 
+    /// Called off the main thread, so it reads the stored options.
     private func worthOptimizingAgain(_ apps: [ScannedApp]) -> [String] {
-        apps.filter(\.isWorthOptimizingAgain).map(\.path)
-    }
-
-    /// Scans when Optimize Apps opens, but only for someone who has
-    /// optimized apps before, so updated ones are pointed out right away.
-    /// Coming back later rescans too, so apps that updated in the
-    /// meantime are found; a recent scan is reused.
-    func scanIfPreviouslyOptimized() {
-        guard !isScanning, !isProcessing, !isQuittingApps, !scanWasStopped,
-              !listsFinderApps, !history.isEmpty
-        else {
-            return
-        }
-        if let lastScanDate, Date().timeIntervalSince(lastScanDate) < 10 * 60 {
-            return
-        }
-        startCalculatingSizes()
+        let options = Self.savedOptions
+        return apps
+            .filter { $0.isWorthOptimizingAgain(thinning: options.thinning, compressing: options.compressing) }
+            .map(\.path)
     }
 
     func startCalculatingSizes() {
         guard !isScanning, !isProcessing, !isQuittingApps else { return }
         isScanning = true
         scanWasStopped = false
-        listsFinderApps = false
         finderSkips = []
         control.begin()
         scannedApps = []
@@ -152,7 +151,7 @@ class BatchProcessing: ObservableObject {
                     self.scannedApps = scanned
                     self.refreshList()
                     self.updatedApps = updatedApps
-                    self.lastScanDate = Date()
+                    self.hasScanned = true
                     self.scanWasStopped = self.control.isCanceled
                     self.control.finish()
                     self.isScanning = false
@@ -166,7 +165,8 @@ class BatchProcessing: ObservableObject {
     
     /// Lists the apps sent from Finder and selects those that can be
     /// optimized. Nothing changes until the person clicks Optimize.
-    func addFromFinder(_ paths: [String]) {
+    /// `completion` runs on the main thread once they are listed.
+    func addFromFinder(_ paths: [String], completion: (() -> Void)? = nil) {
         guard !isScanning, !isProcessing, !isQuittingApps else {
             finderSkips = paths.map {
                 ($0, "Optimize Apps was busy. Try again when it finishes.")
@@ -175,7 +175,6 @@ class BatchProcessing: ObservableObject {
         }
         isScanning = true
         scanWasStopped = false
-        listsFinderApps = true
         finderSkips = []
         control.begin()
         scanningProgress = 0
@@ -218,12 +217,30 @@ class BatchProcessing: ObservableObject {
                 self.selectedApps = Set(listed.map(\.path))
                 self.updatedApps = updatedApps
                 self.finderSkips = skips
+                self.hasScanned = true
                 self.scanWasStopped = self.control.isCanceled
                 self.control.finish()
                 self.isScanning = false
                 self.scanningProgress = 1
                 self.currentApp = ""
+                completion?()
             }
+        }
+    }
+
+    /// Lists apps that updated since Archify optimized them and optimizes
+    /// them again with the current options. Open apps are left out and stay
+    /// listed, so nothing quits without the person choosing it.
+    var isBusy: Bool { isScanning || isProcessing || isQuittingApps }
+
+    func optimizeUpdatedApps(_ paths: [String]) {
+        guard !isBusy else { return }
+        addFromFinder(paths) { [weak self] in
+            guard let self, !self.control.isCanceled else { return }
+            self.selectedApps.subtract(
+                RunningApplications.runningAppPaths(in: Array(self.selectedApps))
+            )
+            self.startProcessingSelectedApps()
         }
     }
 
@@ -244,6 +261,11 @@ class BatchProcessing: ObservableObject {
         guard roots.contains(where: { discovery.isWithinRoot(path, rootPath: $0) }) else {
             return "Isn't in an Applications folder. Use Optimize App to make a smaller copy."
         }
+        // Changing an app inside another app breaks the outer app's seal.
+        if URL(fileURLWithPath: resolved).deletingLastPathComponent().pathComponents
+            .contains(where: { $0.lowercased().hasSuffix(".app") }) {
+            return "Is part of another app. Optimize that app instead."
+        }
         if Exclusions.isExcluded(applicationAt: path, in: excluded) {
             return "Is excluded in Settings."
         }
@@ -251,8 +273,12 @@ class BatchProcessing: ObservableObject {
     }
 
     func startProcessingSelectedApps(completion: (() -> Void)? = nil) {
-        guard !selectedApps.isEmpty, !isProcessing else { return }
-        let appsToProcess = appSizes.map(\.0).filter { selectedApps.contains($0) }
+        guard !selectedApps.isEmpty, !isProcessing, !isScanning else { return }
+        // An app excluded in Settings since the scan is left alone.
+        let excluded = Exclusions.shared.appIdentifiers
+        let appsToProcess = appSizes.map(\.0).filter {
+            selectedApps.contains($0) && !Exclusions.isExcluded(applicationAt: $0, in: excluded)
+        }
         guard !appsToProcess.isEmpty else { return }
         let targetArchitecture = systemArchitecture()
 
@@ -440,7 +466,7 @@ class BatchProcessing: ObservableObject {
                 guard success else {
                     // The app is unchanged, and compressing keeps every
                     // file's contents, so it can still be compressed.
-                    if error == ApplicationThinner.thinningWouldBreakSignatureMessage {
+                    if error == ApplicationThinner.thinningWouldBreakSignatureMessage, compressing {
                         self.logMessages(append: "Kept code for other Macs in \(app): \(error ?? "")")
                         compressStep()
                     } else {
@@ -474,6 +500,7 @@ class BatchProcessing: ObservableObject {
     /// Asks the open apps to quit, then optimizes the selection. Apps that
     /// stay open (for example with unsaved work) are skipped, not changed.
     func quitAppsThenProcess(_ runningApps: [NSRunningApplication]) {
+        guard !isScanning, !isProcessing else { return }
         isQuittingApps = true
         RunningApplications.quit(runningApps) { [weak self] in
             self?.isQuittingApps = false
@@ -552,7 +579,8 @@ class BatchProcessing: ObservableObject {
             HelperToolManager.shared.interactWithHelperTool(
                 command: .thinApplication(
                     path: app,
-                    targetArchitecture: targetArchitecture
+                    targetArchitecture: targetArchitecture,
+                    parallelFiles: OptimizeSpeed.parallelFiles
                 ),
                 completion: completion
             )
@@ -570,6 +598,7 @@ class BatchProcessing: ObservableObject {
         localApplicationThinner.thinApplication(
             atPath: app,
             targetArchitecture: targetArchitecture,
+            parallelFiles: OptimizeSpeed.parallelFiles,
             completion: completion
         )
     }
@@ -580,7 +609,7 @@ class BatchProcessing: ObservableObject {
     ) {
         if isSystemApplication(app) {
             HelperToolManager.shared.interactWithHelperTool(
-                command: .compressApplication(path: app),
+                command: .compressApplication(path: app, parallelFiles: OptimizeSpeed.parallelFiles),
                 completion: completion
             )
             return
@@ -594,7 +623,11 @@ class BatchProcessing: ObservableObject {
             return
         }
 
-        localApplicationThinner.compressApplication(atPath: app, completion: completion)
+        localApplicationThinner.compressApplication(
+            atPath: app,
+            parallelFiles: OptimizeSpeed.parallelFiles,
+            completion: completion
+        )
     }
 
     private func isSystemApplication(_ path: String) -> Bool {
@@ -610,7 +643,7 @@ class BatchProcessing: ObservableObject {
     }
 
     func selectUpdatedApps() {
-        selectedApps = Set(updatedApps.map(\.path))
+        selectedApps = Set(updatedApps.map(\.path)).intersection(appSizes.map(\.0))
     }
 
     /// Leaves the app at `path`, and every copy of it, out of this and
@@ -644,6 +677,21 @@ extension UInt64 {
 /// Finds apps that are open. Changing an app while it runs can make it
 /// misbehave until it is reopened, so Archify offers to quit it first and
 /// never changes an app that is still running.
+/// How many of the Mac's cores optimizing may use, chosen by the person.
+/// Read when each app starts, so a change applies from the next app.
+enum OptimizeSpeed {
+    static let key = "OptimizeParallelFiles"
+
+    static var range: ClosedRange<Int> { 1...ApplicationThinner.maximumParallelFiles }
+
+    static var parallelFiles: Int {
+        guard let stored = UserDefaults.standard.object(forKey: key) as? Int else {
+            return ApplicationThinner.defaultParallelFiles
+        }
+        return min(max(stored, range.lowerBound), range.upperBound)
+    }
+}
+
 enum RunningApplications {
     /// Running apps whose bundle is, or is inside, one of `appPaths`.
     static func running(in appPaths: [String]) -> [NSRunningApplication] {

@@ -18,6 +18,8 @@ struct TrashReviewItem: Identifiable {
     let isPreselected: Bool
     /// Moved by Archify Helper after an administrator password.
     var needsPassword = false
+    /// Apps that use the item, which must quit before it moves.
+    var appPaths: [String] = []
 
     /// A review row for `path`, offering items that need an administrator
     /// when Archify Helper may move them.
@@ -57,6 +59,12 @@ struct TrashReview: Identifiable {
     /// Apps that must not be running while their files move.
     let appPaths: [String]
     let policy: TrashPolicy
+
+    /// The apps to quit for these items: those that use one of them.
+    func appPaths(for paths: Set<String>) -> [String] {
+        let using = Set(items.filter { paths.contains($0.path) }.flatMap(\.appPaths))
+        return appPaths.filter(using.contains)
+    }
 }
 
 /// What happened, shown on the page after a removal.
@@ -195,7 +203,7 @@ struct TrashReviewSheet: View {
     }
 
     private var openApps: [NSRunningApplication] {
-        RunningApplications.running(in: review.appPaths)
+        RunningApplications.running(in: review.appPaths(for: selection))
     }
 
     private var selectedSize: UInt64 {

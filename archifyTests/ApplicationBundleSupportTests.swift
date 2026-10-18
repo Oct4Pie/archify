@@ -1283,3 +1283,161 @@ final class LanguageProtectionTests: XCTestCase {
         )
     }
 }
+
+final class TransactionRecoveryTests: XCTestCase {
+    private var root: URL!
+    private var app: URL!
+    private var defaults: UserDefaults!
+    private var registry: TransactionRegistry!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: TrashPolicy.realPath(NSTemporaryDirectory())!)
+            .appendingPathComponent("TransactionRecoveryTests-\(UUID().uuidString)", isDirectory: true)
+        app = root.appendingPathComponent("Example.app", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true
+        )
+        defaults = UserDefaults(suiteName: "TransactionRecoveryTests-\(UUID().uuidString)")
+        registry = TransactionRegistry(defaults: defaults)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func identity(_ url: URL) throws -> (device: UInt64, inode: UInt64) {
+        let id = try XCTUnwrap(FileSystemUtilities.identity(atPath: url.path))
+        return (id.device, id.inode)
+    }
+
+    /// A transaction directory as a commit leaves it after swapping the
+    /// first `swapped` of `names`, with its record.
+    private func interruptedTransaction(
+        _ names: [String],
+        swapped: Int,
+        marker: Bool = true,
+        record: Bool = true
+    ) throws -> URL {
+        let transaction = root.appendingPathComponent(ApplicationThinner.transactionPrefix + UUID().uuidString)
+        try FileManager.default.createDirectory(at: transaction, withIntermediateDirectories: false)
+        if marker {
+            FileManager.default.createFile(atPath: transaction.appendingPathComponent("archify-transaction").path, contents: Data())
+        }
+        var entries: [[String: Any]] = []
+        for (index, name) in names.enumerated() {
+            let original = app.appendingPathComponent("Contents/MacOS/\(name)")
+            try Data("original \(name)".utf8).write(to: original)
+            let prepared = transaction.appendingPathComponent("prepared-\(name)")
+            try Data("thinned \(name)".utf8).write(to: prepared)
+            let originalID = try identity(original)
+            let preparedID = try identity(prepared)
+            entries.append([
+                "relativePath": "Contents/MacOS/\(name)", "backupName": "prepared-\(name)",
+                "originalDevice": originalID.device, "originalInode": originalID.inode,
+                "replacementDevice": preparedID.device, "replacementInode": preparedID.inode
+            ])
+            if index < swapped {
+                XCTAssertEqual(renamex_np(prepared.path, original.path, UInt32(RENAME_SWAP)), 0)
+            }
+        }
+        if record {
+            let appID = try identity(app)
+            let manifest: [String: Any] = [
+                "applicationPath": app.path, "applicationDevice": appID.device,
+                "applicationInode": appID.inode, "entries": entries
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: manifest, format: .binary, options: 0)
+            try data.write(to: transaction.appendingPathComponent("transaction.plist"))
+        }
+        registry.add(transaction)
+        return transaction
+    }
+
+    private func contents(_ name: String) throws -> String {
+        try String(contentsOf: app.appendingPathComponent("Contents/MacOS/\(name)"), encoding: .utf8)
+    }
+
+    func testPutsBackEverySwappedFileOfAnInterruptedCommit() throws {
+        let transaction = try interruptedTransaction(["one", "two", "three"], swapped: 2)
+        XCTAssertEqual(try contents("one"), "thinned one")
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertEqual(try contents("two"), "original two")
+        XCTAssertEqual(try contents("three"), "original three")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+        XCTAssertTrue(registry.paths.isEmpty)
+    }
+
+    func testRemovesATransactionWithNoRecordWithoutTouchingTheApp() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 0, record: false)
+
+        XCTAssertTrue(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+    }
+
+    func testLeavesDirectoriesFromOlderVersionsAlone() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1, marker: false)
+
+        XCTAssertFalse(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: transaction.path))
+        XCTAssertEqual(try contents("one"), "thinned one")
+    }
+
+    func testDoesNotTouchAnAppReplacedSinceTheCrash() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        // An update replaced the whole app.
+        try FileManager.default.removeItem(at: app)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Data("updated one".utf8).write(to: app.appendingPathComponent("Contents/MacOS/one"))
+
+        XCTAssertTrue(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "updated one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+    }
+
+    func testKeepsTheTransactionWhenAFileChangedSince() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        try FileManager.default.removeItem(at: file)
+        try Data("something else".utf8).write(to: file)
+
+        XCTAssertFalse(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "something else")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: transaction.appendingPathComponent("prepared-one").path))
+        XCTAssertEqual(registry.paths, [transaction.path])
+    }
+
+    func testRemovesUnfinishedCopies() throws {
+        let staging = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "abc")
+        try FileManager.default.createDirectory(at: staging.appendingPathComponent("Half.app"), withIntermediateDirectories: true)
+        registry.add(staging)
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        XCTAssertTrue(registry.paths.isEmpty)
+    }
+
+    func testCompletedTransactionsLeaveNothingToRecover() throws {
+        let binary = app.appendingPathComponent("Contents/MacOS/data")
+        try Data(repeating: 0x41, count: 200_000).write(to: binary)
+        let done = expectation(description: "compress")
+        ApplicationThinner(registry: registry).compressApplication(atPath: app.path) { success, error in
+            XCTAssertTrue(success, error ?? "")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 20)
+
+        XCTAssertTrue(registry.paths.isEmpty)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0.hasPrefix(ApplicationThinner.transactionPrefix) }
+        XCTAssertEqual(leftovers, [])
+    }
+}

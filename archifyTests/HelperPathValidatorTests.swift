@@ -53,6 +53,17 @@ final class HelperPathValidatorTests: XCTestCase {
         )
     }
 
+    func testRejectsAnAppInsideAnotherApp() throws {
+        let outer = allowedURL.appendingPathComponent("Outer.app", isDirectory: true)
+        let inner = outer.appendingPathComponent("Contents/Applications/Inner.app", isDirectory: true)
+        let folder = allowedURL.appendingPathComponent("Utilities/Tool.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        XCTAssertNil(validator.applicationPath(inner.path))
+        XCTAssertNotNil(validator.applicationPath(folder.path), "Apps in an ordinary folder are fine")
+    }
+
     func testRejectsNonApplicationDirectoryForApplicationOperation() throws {
         let directory = allowedURL.appendingPathComponent("Example", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -397,6 +408,21 @@ final class PrivilegedTrashTests: XCTestCase {
             PrivilegedTrashRules.enclosingApplication(of: "/Applications/Archify.app/Contents/MacOS/helper"),
             "/Applications/Archify.app"
         )
+    }
+
+    func testAcceptsApplesAppStoreAppsButNeverArchify() throws {
+        let pages = applications.appendingPathComponent("Pages.app")
+        let archify = applications.appendingPathComponent("Archify.app")
+        try makeApp(pages, identifier: "com.apple.iWork.Pages")
+        try makeApp(archify, identifier: "com.oct4pie.archify")
+        for app in [pages, archify] {
+            let receipt = app.appendingPathComponent("Contents/_MASReceipt")
+            try FileManager.default.createDirectory(at: receipt, withIntermediateDirectories: true)
+            try Data("receipt".utf8).write(to: receipt.appendingPathComponent("receipt"))
+        }
+
+        XCTAssertEqual(target(pages), .application)
+        XCTAssertNil(target(archify))
     }
 
     func testMovesIntoTheUsersTrashWithoutReplacingAnything() throws {

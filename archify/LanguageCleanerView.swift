@@ -19,11 +19,7 @@ struct LanguageCleanerView: View {
 
     var body: some View {
         ArchifyPage {
-            ArchifyPageHeader(
-                title: "Remove Languages",
-                subtitle: "Free up space by removing translations you don't need. Your own languages are always kept.",
-                systemImage: "character.book.closed.fill"
-            )
+            header
 
             if viewModel.isScanning {
                 ArchifyProgressCard(
@@ -45,17 +41,10 @@ struct LanguageCleanerView: View {
                     control: viewModel.control
                 )
             } else {
-                scanCard
                 resultNotices
 
                 if viewModel.apps.isEmpty {
-                    ArchifyCard {
-                        ArchifyEmptyState(
-                            title: "Scan to find languages",
-                            message: "Archify lists the languages your apps include and how much space each one uses. Scanning doesn't change anything.",
-                            systemImage: "magnifyingglass"
-                        )
-                    }
+                    introCard
                 } else if summaries.isEmpty {
                     ArchifyNotice(
                         title: "Nothing to remove",
@@ -67,21 +56,23 @@ struct LanguageCleanerView: View {
                     if !viewModel.selectedLanguages.isEmpty {
                         appsCard
                     }
-                    actionCard
                 }
             }
 
-            if !viewModel.removedFilesLog.isEmpty {
-                ArchifyCard(title: "Activity", systemImage: "text.alignleft") {
-                    ArchifyDisclosure("Show details", isExpanded: $showActivity) {
-                        ArchifyLogView(
-                            text: viewModel.removedFilesLog,
-                            emptyMessage: "No language files have been removed."
-                        )
-                        .padding(.top, 8)
-                    }
+            if !viewModel.removedFilesLog.isEmpty, !isBusy {
+                ArchifyDisclosure("Technical details", isExpanded: $showActivity) {
+                    ArchifyLogView(
+                        text: viewModel.removedFilesLog,
+                        emptyMessage: "No language files have been removed."
+                    )
+                    .padding(.top, 8)
                 }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
+        }
+        .archifyActionBar(isShown: !isBusy && !summaries.isEmpty) {
+            actionBar
         }
         .confirmationDialog(
             openApps.isEmpty ? confirmationTitle : "Quit open apps before removing languages?",
@@ -114,37 +105,56 @@ struct LanguageCleanerView: View {
         }
     }
 
-    // MARK: - Step 1: scan
+    private var isBusy: Bool {
+        viewModel.isScanning || viewModel.isQuittingApps || viewModel.isRemoving
+    }
 
-    private var scanCard: some View {
-        ArchifyCard(
-            title: "1. Scan apps",
-            subtitle: "Find the languages your apps include. No changes are made.",
-            systemImage: "magnifyingglass"
-        ) {
-            HStack(spacing: 18) {
+    private var header: some View {
+        HStack(alignment: .top, spacing: 14) {
+            ArchifyPageHeader(
+                title: "Remove Languages",
+                subtitle: "Free up space by removing translations you don't need. Your own languages are always kept.",
+                systemImage: "character.book.closed.fill"
+            )
+
+            if !viewModel.apps.isEmpty {
                 Button {
                     viewModel.scanForAppsAndLanguages()
                 } label: {
-                    Label(
-                        viewModel.apps.isEmpty ? "Scan Apps" : "Scan Again",
-                        systemImage: "arrow.clockwise"
-                    )
+                    Label("Scan Again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+            }
+        }
+    }
+
+    private var introCard: some View {
+        ArchifyCard {
+            VStack(spacing: 14) {
+                Image(systemName: "character.book.closed")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                Text("Find languages you don't use")
+                    .font(.headline)
+                Text("Archify lists the languages your apps include and how much space each one uses. Nothing changes until you choose languages and click Remove.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 460)
+                Button {
+                    viewModel.scanForAppsAndLanguages()
+                } label: {
+                    Label("Scan Apps", systemImage: "magnifyingglass")
+                        .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-
-                if !viewModel.apps.isEmpty {
-                    ArchifyMetric(title: "Apps", value: "\(viewModel.apps.count)")
-                    ArchifyMetric(title: "Removable languages", value: "\(summaries.count)")
-                    ArchifyMetric(
-                        title: "Space available",
-                        value: formatSize(viewModel.totalRemovableSize),
-                        emphasis: .green
-                    )
-                }
-
-                Spacer()
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
         }
     }
 
@@ -188,28 +198,29 @@ struct LanguageCleanerView: View {
         }
     }
 
-    // MARK: - Step 2: languages
+    // MARK: - Languages
 
     private var languagesCard: some View {
         ArchifyCard(
-            title: "2. Choose languages to remove",
-            subtitle: "Sorted by the space each language uses across your apps.",
+            title: summaries.count == 1
+                ? "1 language you can remove"
+                : "\(summaries.count) languages you can remove",
+            subtitle: "Up to \(formatSize(viewModel.totalRemovableSize)) across \(viewModel.apps.count) apps. Select the languages to remove.",
             systemImage: "globe"
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     ArchifySearchField(placeholder: "Search languages", text: $languageSearch)
 
-                    Button("Select All") {
-                        viewModel.selectAllLanguages()
+                    Button(allLanguagesSelected ? "Select None" : "Select All") {
+                        if allLanguagesSelected {
+                            viewModel.clearLanguages()
+                        } else {
+                            viewModel.selectAllLanguages()
+                        }
                     }
                     .buttonStyle(.bordered)
-
-                    Button("Clear") {
-                        viewModel.clearLanguages()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(viewModel.selectedLanguages.isEmpty)
+                    .frame(minWidth: 96)
                 }
 
                 if filteredSummaries.isEmpty {
@@ -220,7 +231,7 @@ struct LanguageCleanerView: View {
                     )
                     .frame(minHeight: 160)
                 } else {
-                    List(filteredSummaries) { summary in
+                    ArchifyRowList(data: filteredSummaries, maxHeight: 360) { summary in
                         LanguageRow(
                             summary: summary,
                             isSelected: viewModel.selectedLanguages.contains(summary.key),
@@ -229,19 +240,26 @@ struct LanguageCleanerView: View {
                             viewModel.toggleLanguage(summary.key)
                         }
                     }
-                    .listStyle(.inset)
-                    .frame(minHeight: 240, maxHeight: 360)
                 }
 
                 if !viewModel.keptLanguageNames.isEmpty {
-                    Label {
-                        Text(
-                            "Always kept: \(ListFormatter.localizedString(byJoining: viewModel.keptLanguageNames)) "
-                                + "(your languages), plus each app's main language."
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Label {
+                            Text(
+                                "Always kept: \(ListFormatter.localizedString(byJoining: viewModel.keptLanguageNames)) "
+                                    + "(your languages), plus each app's main language."
+                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "lock.fill")
+                        }
+                        ArchifyInfoButton(
+                            title: "Removing languages",
+                            message: "Apps carry translations into many languages. Archify removes the ones you select "
+                                + "and keeps the languages set in System Settings and each app's main language, so apps "
+                                + "look and work as before. When an app updates, its languages may come back. "
+                                + "To get a language back sooner, reinstall the app."
                         )
-                        .fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "lock.fill")
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -250,11 +268,11 @@ struct LanguageCleanerView: View {
         }
     }
 
-    // MARK: - Step 3: apps
+    // MARK: - Apps
 
     private var appsCard: some View {
         ArchifyCard(
-            title: "3. Review apps",
+            title: "Apps that will change",
             subtitle: "Optional. Uncheck any app you want to leave unchanged.",
             systemImage: "square.grid.2x2"
         ) {
@@ -276,7 +294,7 @@ struct LanguageCleanerView: View {
                             }
                             .buttonStyle(.bordered)
                         }
-                        List(filteredAffectedApps) { app in
+                        ArchifyRowList(data: filteredAffectedApps, maxHeight: 320) { app in
                             AppRemovalRow(
                                 app: app,
                                 isIncluded: !viewModel.excludedApps.contains(app.id),
@@ -291,8 +309,6 @@ struct LanguageCleanerView: View {
                                 .disabled(viewModel.isRemoving)
                             }
                         }
-                        .listStyle(.inset)
-                        .frame(minHeight: 200, maxHeight: 320)
 
                         ExcludedAppsHint()
                     }
@@ -308,30 +324,33 @@ struct LanguageCleanerView: View {
 
     // MARK: - Action
 
-    private var actionCard: some View {
-        ArchifyCard {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(actionTitle)
-                        .font(.headline)
-                    Text(actionSummary)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+    private var allLanguagesSelected: Bool {
+        !summaries.isEmpty && viewModel.selectedLanguages.count == summaries.count
+    }
 
-                Spacer()
-
-                Button(role: .destructive) {
-                    openApps = viewModel.runningAffectedApps()
-                    showRemovalConfirmation = true
-                } label: {
-                    Label("Remove…", systemImage: "trash")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.large)
-                .disabled(viewModel.selectedFolderCount == 0)
+    private var actionBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(actionTitle)
+                    .font(.headline)
+                Text(actionSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+
+            Spacer()
+
+            Button(role: .destructive) {
+                openApps = viewModel.runningAffectedApps()
+                showRemovalConfirmation = true
+            } label: {
+                Label("Remove…", systemImage: "trash")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.large)
+            .disabled(viewModel.selectedFolderCount == 0)
         }
     }
 
@@ -380,7 +399,7 @@ struct LanguageCleanerView: View {
 
     private var actionSummary: String {
         guard !viewModel.selectedLanguages.isEmpty else {
-            return "Pick one or more languages above."
+            return "Click languages in the list to select them."
         }
         let appCount = viewModel.selectedAppCount
         guard appCount > 0 else {

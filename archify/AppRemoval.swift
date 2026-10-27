@@ -286,6 +286,19 @@ struct LeftoverScanner {
         return known.contains { $0.hasPrefix(prefix) }
     }
 
+    /// True when `isInstalled` knows an app with `identifier` or with an
+    /// identifier it starts with, as `isKnown` matches the apps Archify
+    /// found: data named `com.example.app.helper` belongs to
+    /// `com.example.app`.
+    static func isRegistered(_ identifier: String, isInstalled: (String) -> Bool) -> Bool {
+        var parts = identifier.split(separator: ".")
+        while parts.count >= 2 {
+            if isInstalled(parts.joined(separator: ".")) { return true }
+            parts.removeLast()
+        }
+        return false
+    }
+
     /// Leftover data, grouped by identifier. `knownIdentifiers` must hold the
     /// lowercased identifier of every app and app component on the Mac.
     ///
@@ -330,7 +343,7 @@ struct LeftoverScanner {
             groups[key, default: []].append((path, .backgroundItems))
         }
 
-        for (key, name) in names where isInstalled(name) {
+        for (key, name) in names where Self.isRegistered(name, isInstalled: isInstalled) {
             groups[key] = nil
         }
         let developers = Set(knownIdentifiers.map(Self.developer))
@@ -387,28 +400,33 @@ struct LeftoverScanner {
     }
 }
 
-/// Every app on the Mac that Spotlight knows about, with the identifiers of
-/// the extensions, helpers, and login items inside it.
+/// Every app on the Mac that Archify or Spotlight knows about, with the
+/// identifiers of the extensions, helpers, and login items inside it.
 enum KnownApplications {
     struct Result {
         let identifiers: Set<String>
         let applicationCount: Int
+        /// False when Spotlight listed no apps, so apps outside the folders
+        /// Archify searched may be missing.
+        let includesSpotlight: Bool
     }
 
-    /// Nil when Spotlight is unavailable or misses apps Archify found
-    /// itself: then data could be mistaken for leftovers of an app that is
-    /// still installed somewhere Spotlight does not look.
-    static func find(including discoveredPaths: [String]) -> Result? {
-        guard let spotlightPaths = spotlightApplicationPaths() else { return nil }
-        let indexed = Set(spotlightPaths)
-        let missed = discoveredPaths.filter { !indexed.contains($0) }.count
-        guard !discoveredPaths.isEmpty, missed * 10 <= discoveredPaths.count else { return nil }
-        let paths = indexed.union(discoveredPaths)
+    /// The apps Archify found itself and those Spotlight lists. Spotlight
+    /// may be off, or miss some apps, such as those in ~/Applications,
+    /// which it often doesn't index, so the scanner also asks Launch
+    /// Services about each leftover.
+    static func find(including discoveredPaths: [String]) -> Result {
+        let spotlightPaths = spotlightApplicationPaths() ?? []
+        let paths = Set(spotlightPaths).union(discoveredPaths)
         var identifiers = Set<String>()
         for path in paths {
             identifiers.formUnion(bundleIdentifiers(inApplication: path))
         }
-        return Result(identifiers: identifiers, applicationCount: paths.count)
+        return Result(
+            identifiers: identifiers,
+            applicationCount: paths.count,
+            includesSpotlight: !spotlightPaths.isEmpty
+        )
     }
 
     static func spotlightApplicationPaths() -> [String]? {

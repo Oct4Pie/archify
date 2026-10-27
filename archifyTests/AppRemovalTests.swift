@@ -202,6 +202,17 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertTrue(groups.isEmpty)
     }
 
+    func testDataOfARegisteredAppsHelperIsNotALeftover() throws {
+        let old = Date(timeIntervalSinceNow: -9_999_999)
+        try make("Containers/com.registered.App.Helper", directory: true, modified: old)
+        try make("Containers/com.registered.Other", directory: true, modified: old)
+
+        let groups = LeftoverScanner(homeLibrary: library)
+            .leftovers(knownIdentifiers: [], isInstalled: { $0 == "com.registered.App" })
+
+        XCTAssertEqual(groups.map(\.identifier), ["com.registered.Other"])
+    }
+
     func testFindsIdentifiersOfWrappedIPhoneApps() throws {
         let app = library.deletingLastPathComponent().appendingPathComponent("Phone.app")
         let inner = app.appendingPathComponent("Wrapper/Runner.app")
@@ -216,6 +227,19 @@ final class LeftoverScannerTests: XCTestCase {
         try info.write(to: inner.appendingPathComponent("Info.plist"))
 
         XCTAssertEqual(KnownApplications.bundleIdentifiers(inApplication: app.path), ["com.example.phone"])
+    }
+
+    func testAppsArchifyFindsAreKnownWithoutSpotlight() throws {
+        let app = library.deletingLastPathComponent().appendingPathComponent("Found.app/Contents")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "com.example.Found"], format: .xml, options: 0
+        )
+        try info.write(to: app.appendingPathComponent("Info.plist"))
+
+        let known = KnownApplications.find(including: [app.deletingLastPathComponent().path])
+
+        XCTAssertTrue(known.identifiers.contains("com.example.found"))
     }
 
     func testLaunchAgentsAreLeftoversOnlyWhenTheirAppIsGone() throws {

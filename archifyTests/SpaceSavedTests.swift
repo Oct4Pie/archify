@@ -11,7 +11,7 @@ final class SpaceSavedTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults.removeTestSuite(named: suiteName)
     }
 
     func testTotalsPersistAndTheTrashIsNotCountedAsSaved() {
@@ -51,5 +51,16 @@ final class SpaceSavedTests: XCTestCase {
         spaceSaved.record(.max - 1, as: .optimizedApps)
         spaceSaved.record(5, as: .optimizedApps)
         XCTAssertEqual(spaceSaved.total(.optimizedApps), .max)
+    }
+}
+
+extension UserDefaults {
+    /// Clears a suite a test made and deletes its file, which macOS keeps,
+    /// empty, after the suite is cleared.
+    func removeTestSuite(named name: String) {
+        removePersistentDomain(forName: name)
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences/\(name).plist")
+        try? FileManager.default.removeItem(at: file)
     }
 }

@@ -15,7 +15,7 @@ final class ExclusionsTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults.removeTestSuite(named: suiteName)
         try? FileManager.default.removeItem(at: root)
     }
 

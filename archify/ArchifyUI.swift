@@ -16,8 +16,23 @@ struct ArchifyPage<Content: View>: View {
     var body: some View {
         Group {
             if fillsHeight {
-                stack
-                    .frame(minHeight: 0, idealHeight: 0, maxHeight: .infinity, alignment: .top)
+                if #available(macOS 13.0, *) {
+                    // Fits the window while a list of a few rows does,
+                    // and scrolls once it doesn't, such as when a run
+                    // adds its results above the list.
+                    ViewThatFits(in: .vertical) {
+                        stack
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .environment(\.archifyPageFills, true)
+                        ScrollView {
+                            stack
+                        }
+                    }
+                } else {
+                    ScrollView {
+                        stack
+                    }
+                }
             } else {
                 ScrollView {
                     stack
@@ -34,6 +49,19 @@ struct ArchifyPage<Content: View>: View {
         .frame(maxWidth: ArchifyUI.contentWidth, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
         .padding(ArchifyUI.pagePadding)
         .frame(maxWidth: .infinity, alignment: .top)
+    }
+}
+
+private struct ArchifyPageFillsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the page fits the window, so a filling list has a height
+    /// to fill instead of a scrolling page.
+    var archifyPageFills: Bool {
+        get { self[ArchifyPageFillsKey.self] }
+        set { self[ArchifyPageFillsKey.self] = newValue }
     }
 }
 
@@ -603,6 +631,7 @@ struct ArchifySpeedControl: View {
         let value = min(max(parallelFiles, range.lowerBound), range.upperBound)
         HStack(spacing: 8) {
             Text("Speed")
+                .fixedSize()
             Slider(
                 value: Binding(
                     get: { Double(value) },
@@ -639,14 +668,19 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
     /// Roughly how tall each row is, to size a short list's box.
     var rowHeight: CGFloat = 46
     @ViewBuilder let row: (Data.Element) -> Row
+    @Environment(\.archifyPageFills) private var pageFills
 
     var body: some View {
         Group {
-            if fills {
-                // Small minimum and ideal heights, so the page always fits
-                // the window; the list takes whatever room is left.
+            if fills && pageFills {
+                // A small ideal height, so the page fits the window while
+                // a few rows do; the list takes whatever room is left.
                 scrollingList
                     .frame(minHeight: 120, idealHeight: 120, maxHeight: .infinity)
+            } else if fills {
+                // The page scrolls, so the list gets a box of its own.
+                scrollingList
+                    .frame(height: min(CGFloat(data.count) * rowHeight + 12, maxHeight ?? 420))
             } else if let maxHeight {
                 scrollingList
                     .frame(height: min(CGFloat(data.count) * rowHeight + 12, maxHeight))

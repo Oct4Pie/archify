@@ -44,7 +44,15 @@ struct LeftoversView: View {
                 introCard
             } else {
                 switch viewModel.kind {
-                case .leftovers: leftoversCard
+                case .leftovers:
+                    if viewModel.spotlightIsOff {
+                        ArchifyNotice(
+                            title: "Spotlight is off",
+                            message: "Archify checked the apps in Applications and the apps macOS knows about, but may have missed apps stored elsewhere. Nothing is selected for you. Look closely before you move anything.",
+                            kind: .warning
+                        )
+                    }
+                    leftoversCard
                 case .installers: installersCard
                 case .developer: developerCard
                 }
@@ -456,6 +464,8 @@ final class LeftoversViewModel: ObservableObject {
     @Published private(set) var isRemoving = false
     @Published private(set) var problem: Problem?
     @Published private(set) var lastSummary: TrashSummary?
+    /// The last search for leftovers ran without Spotlight.
+    @Published private(set) var spotlightIsOff = false
     private var scanned: Set<Kind> = []
     private var installerDirectories: [String] = []
 
@@ -476,16 +486,7 @@ final class LeftoversViewModel: ObservableObject {
             case .leftovers:
                 let discovered = ApplicationDiscovery()
                     .discoverApplicationPaths(in: ApplicationDiscovery.defaultRoots())
-                guard let known = KnownApplications.find(including: discovered) else {
-                    DispatchQueue.main.async {
-                        self.problem = Problem(
-                            title: "Spotlight can't list every app",
-                            message: "Archify uses Spotlight to make sure no installed app still uses what it lists. Turn on Spotlight for your startup disk, wait for it to finish indexing, and search again."
-                        )
-                        self.isScanning = false
-                    }
-                    return
-                }
+                let known = KnownApplications.find(including: discovered)
                 var identifiers = known.identifiers
                 for app in NSWorkspace.shared.runningApplications {
                     if let id = app.bundleIdentifier { identifiers.insert(id.lowercased()) }
@@ -496,6 +497,7 @@ final class LeftoversViewModel: ObservableObject {
                 ).filter { !ignored.contains($0.identifier.lowercased()) }
                 DispatchQueue.main.async {
                     self.leftovers = groups
+                    self.spotlightIsOff = !known.includesSpotlight
                     self.finishScan(.leftovers)
                 }
             case .installers:
@@ -533,7 +535,9 @@ final class LeftoversViewModel: ObservableObject {
     private func recommended(for kind: Kind) -> Set<String> {
         switch kind {
         case .leftovers:
-            return Set(leftovers.filter(\.isRecommended).map(\.id))
+            // Without Spotlight, an app outside the searched folders may
+            // still use what is listed, so nothing is picked for the person.
+            return spotlightIsOff ? [] : Set(leftovers.filter(\.isRecommended).map(\.id))
         case .installers:
             return Set(installers.filter { $0.installedApp != nil }.map(\.id))
         case .developer:
@@ -580,7 +584,9 @@ final class LeftoversViewModel: ObservableObject {
 
     /// An app with the group's identifier is installed or open now.
     private static func isInUse(_ group: LeftoverGroup) -> Bool {
-        if NSWorkspace.shared.urlForApplication(withBundleIdentifier: group.identifier) != nil {
+        if LeftoverScanner.isRegistered(group.identifier, isInstalled: {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+        }) {
             return true
         }
         let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier?.lowercased() })

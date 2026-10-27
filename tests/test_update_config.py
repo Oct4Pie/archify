@@ -127,7 +127,7 @@ class UpdateConfigurationTests(unittest.TestCase):
             text=True,
         )
         version = json.loads(result.stdout)
-        self.assertEqual(version, {"version": "1.5.1", "build": "13"})
+        self.assertEqual(version, {"version": "1.6.0", "build": "14"})
 
         project = (
             ROOT / "archify.xcodeproj" / "project.pbxproj"
@@ -157,8 +157,8 @@ class UpdateConfigurationTests(unittest.TestCase):
             1,
         )[0]
         self.assertIn("ONLY_ACTIVE_ARCH = NO;", release_block)
-        self.assertIn("MARKETING_VERSION = 1.5.1;", release_block)
-        self.assertIn("CURRENT_PROJECT_VERSION = 13;", release_block)
+        self.assertIn("MARKETING_VERSION = 1.6.0;", release_block)
+        self.assertIn("CURRENT_PROJECT_VERSION = 14;", release_block)
 
         with (
             ROOT

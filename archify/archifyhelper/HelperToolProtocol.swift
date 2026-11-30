@@ -40,6 +40,9 @@ enum HelperService {
 #if DEBUG
     func healthCheck(withReply reply: @escaping (Bool, String?) -> Void)
 #endif
+    /// Answers with the helper's version, so the app can tell a helper that
+    /// launchd can't start from one that is busy.
+    func ping(withReply reply: @escaping (String) -> Void)
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func removeLanguageResource(
@@ -47,11 +50,32 @@ enum HelperService {
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
+    /// `parallelFiles` is how many files are prepared at once.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func thinApplication(
         atPath path: String,
         targetArchitecture: String,
+        parallelFiles: Int,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
+    /// Stores the app's files with macOS transparent compression.
+    /// `parallelFiles` is how many files are prepared at once.
+    /// `authorization` is an `AuthorizationExternalForm` holding
+    /// `HelperAuthorization.rightName`.
+    func compressApplication(
+        atPath path: String,
+        parallelFiles: Int,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    )
+    /// Moves one app, or one item an app installed in /Library, to the
+    /// requesting user's Trash. On success the reply carries its new path.
+    /// `authorization` is an `AuthorizationExternalForm` holding
+    /// `HelperAuthorization.rightName`.
+    func moveItemToTrash(
+        atPath path: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
@@ -69,7 +93,7 @@ enum HelperService {
 enum HelperAuthorization {
     static let rightName = "com.oct4pie.archify.modify-applications"
 
-    static let prompt = "Archify wants to change apps in your Applications folder."
+    static let prompt = "Archify wants to change or remove apps and their files."
 
     /// An administrator must authenticate. The credential stays in the
     /// app's own authorization for five minutes, so one batch run normally
@@ -84,7 +108,7 @@ enum HelperAuthorization {
         "shared": false,
         "timeout": 300,
         "tries": 10000,
-        "comment": "Used by Archify to thin apps and remove language files in /Applications."
+        "comment": "Used by Archify to thin and remove apps, and to remove their files in /Library."
     ]
 
     /// Writes the expected rule. Any process may add a right that does not

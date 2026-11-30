@@ -530,7 +530,7 @@ final class OptimizationHistoryTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults.removeTestSuite(named: suiteName)
         try? FileManager.default.removeItem(at: sandboxURL)
     }
 
@@ -588,6 +588,21 @@ final class OptimizationHistoryTests: XCTestCase {
 
         // With no writer, a blocking read of the FIFO would never return.
         XCTAssertEqual(history.updates(among: [path]), [])
+    }
+
+    func testOptimizedAppsListsOnlyTheSameAppsThatAreStillThere() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let kept = try makeApp("Kept", bundleID: "com.example.kept", version: "1.0")
+        let replaced = try makeApp("Replaced", bundleID: "com.example.replaced", version: "1.0")
+        let removed = try makeApp("Removed", bundleID: "com.example.removed", version: "1.0")
+        _ = try makeApp("Never", bundleID: "com.example.never", version: "1.0")
+        [kept, replaced, removed].forEach(history.record)
+
+        _ = try makeApp("Kept", bundleID: "com.example.kept", version: "2.0")
+        _ = try makeApp("Replaced", bundleID: "com.example.other", version: "1.0")
+        try FileManager.default.removeItem(atPath: removed)
+
+        XCTAssertEqual(history.optimizedApps(), [kept])
     }
 
     func testRecordsOfRemovedAppsAreDropped() throws {

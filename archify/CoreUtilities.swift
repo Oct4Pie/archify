@@ -569,10 +569,52 @@ struct OptimizationHistory {
         defaults.set(records, forKey: Self.key)
     }
 
-    /// Previously optimized apps among `scannedPaths`, the apps that have
-    /// removable code again. An app replaced by a different one at the same
-    /// path is not included. Records of apps that are gone are dropped.
+    /// Paths of optimized apps that are still there, sorted. An app
+    /// replaced by a different one at the same path is not included.
+    func optimizedApps() -> [String] {
+        currentRecords()
+            .filter { $0.value["bundleID"] == Self.bundleID(of: $0.key) }
+            .keys
+            .sorted()
+    }
+
+    /// Optimized apps whose version changed since, sorted: only an update
+    /// brings back what optimizing removed. An app that kept code because
+    /// removing it would break its signature, or whose files didn't
+    /// compress, is not reported again and again.
+    func updatedApps() -> [String] {
+        updates(among: optimizedApps()).map(\.path)
+    }
+
+    /// Previously optimized apps among `scannedPaths` whose version changed
+    /// since, from the apps that have removable code again. An app replaced
+    /// by a different one at the same path is not included. Records of apps
+    /// that are gone are dropped.
     func updates(among scannedPaths: [String]) -> [Update] {
+        let records = currentRecords()
+        return scannedPaths.compactMap { path in
+            guard let record = records[path],
+                  record["bundleID"] == Self.bundleID(of: path)
+            else {
+                return nil
+            }
+            let previous = record["version"].flatMap { $0.isEmpty ? nil : $0 }
+            let current = Self.version(of: path)
+            guard previous != current else { return nil }
+            return Update(
+                path: path,
+                previousVersion: previous,
+                currentVersion: current
+            )
+        }
+    }
+
+    var isEmpty: Bool {
+        storedRecords().isEmpty
+    }
+
+    /// Stored records, after dropping those of apps that are gone.
+    private func currentRecords() -> [String: [String: String]] {
         var records = storedRecords()
         let missing = records.keys.filter {
             !FileManager.default.fileExists(atPath: $0)
@@ -581,24 +623,7 @@ struct OptimizationHistory {
             missing.forEach { records.removeValue(forKey: $0) }
             defaults.set(records, forKey: Self.key)
         }
-
-        return scannedPaths.compactMap { path in
-            guard let record = records[path],
-                  record["bundleID"] == Self.bundleID(of: path)
-            else {
-                return nil
-            }
-            let previous = record["version"].flatMap { $0.isEmpty ? nil : $0 }
-            return Update(
-                path: path,
-                previousVersion: previous,
-                currentVersion: Self.version(of: path)
-            )
-        }
-    }
-
-    var isEmpty: Bool {
-        storedRecords().isEmpty
+        return records
     }
 
     private func storedRecords() -> [String: [String: String]] {

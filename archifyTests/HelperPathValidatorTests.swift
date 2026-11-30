@@ -53,6 +53,17 @@ final class HelperPathValidatorTests: XCTestCase {
         )
     }
 
+    func testRejectsAnAppInsideAnotherApp() throws {
+        let outer = allowedURL.appendingPathComponent("Outer.app", isDirectory: true)
+        let inner = outer.appendingPathComponent("Contents/Applications/Inner.app", isDirectory: true)
+        let folder = allowedURL.appendingPathComponent("Utilities/Tool.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        XCTAssertNil(validator.applicationPath(inner.path))
+        XCTAssertNotNil(validator.applicationPath(folder.path), "Apps in an ordinary folder are fine")
+    }
+
     func testRejectsNonApplicationDirectoryForApplicationOperation() throws {
         let directory = allowedURL.appendingPathComponent("Example", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -300,5 +311,219 @@ final class HelperPathValidatorTests: XCTestCase {
         )
 
         XCTAssertNil(validator.languageResourcePath(link.path))
+    }
+}
+
+final class PrivilegedTrashTests: XCTestCase {
+    private var root: URL!
+    private var applications: URL!
+    private var daemons: URL!
+    private var support: URL!
+    private var home: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrivilegedTrashTests-\(UUID().uuidString)", isDirectory: true)
+        applications = root.appendingPathComponent("Applications", isDirectory: true)
+        daemons = root.appendingPathComponent("LaunchDaemons", isDirectory: true)
+        support = root.appendingPathComponent("Application Support", isDirectory: true)
+        home = root.appendingPathComponent("home", isDirectory: true)
+        for directory in [applications!, daemons!, support!, home.appendingPathComponent(".Trash")] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private var roots: [(path: String, kind: PrivilegedTrashRules.Kind)] {
+        [
+            (applications.path, .application),
+            (daemons.path, .launchdJob(isDaemon: true)),
+            (support.path, .libraryItem)
+        ]
+    }
+
+    private func target(_ url: URL, excluding: String? = nil) -> PrivilegedTrashRules.Kind? {
+        PrivilegedTrashRules.target(for: url.path, excludedApplication: excluding, roots: roots)?.kind
+    }
+
+    private func makeApp(_ url: URL, identifier: String) throws {
+        let contents = url.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": identifier], format: .xml, options: 0
+        )
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+    }
+
+    func testAcceptsAppsAndInstalledItemsOnly() throws {
+        let app = applications.appendingPathComponent("Example.app")
+        let foldered = applications.appendingPathComponent("Suite/Tool.app")
+        let tooDeep = applications.appendingPathComponent("Suite/More/Deep.app")
+        let inside = app.appendingPathComponent("Contents")
+        let notApp = applications.appendingPathComponent("Readme.txt")
+        let daemon = daemons.appendingPathComponent("com.example.daemon.plist")
+        let daemonFolder = daemons.appendingPathComponent("com.example.folder.plist")
+        let supportItem = support.appendingPathComponent("Example")
+        try makeApp(app, identifier: "com.example.App")
+        try makeApp(foldered, identifier: "com.example.Tool")
+        try makeApp(tooDeep, identifier: "com.example.Deep")
+        try Data().write(to: notApp)
+        try Data().write(to: daemon)
+        try FileManager.default.createDirectory(at: daemonFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: supportItem, withIntermediateDirectories: true)
+
+        XCTAssertEqual(target(app), .application)
+        XCTAssertEqual(target(foldered), .application)
+        XCTAssertNil(target(tooDeep))
+        XCTAssertNil(target(inside))
+        XCTAssertNil(target(notApp))
+        XCTAssertEqual(target(daemon), .launchdJob(isDaemon: true))
+        XCTAssertNil(target(daemonFolder))
+        XCTAssertEqual(target(supportItem), .libraryItem)
+        XCTAssertNil(target(supportItem.appendingPathComponent("nested")))
+        XCTAssertNil(target(root.appendingPathComponent("elsewhere")))
+    }
+
+    func testRefusesMacOSArchifyAndLinkedItems() throws {
+        let apple = applications.appendingPathComponent("Safari.app")
+        let archify = applications.appendingPathComponent("Archify.app")
+        let appleDaemon = daemons.appendingPathComponent("com.apple.example.plist")
+        let ownHelper = daemons.appendingPathComponent("com.oct4pie.archify.helper.plist")
+        let link = support.appendingPathComponent("Linked")
+        try makeApp(apple, identifier: "com.apple.Safari")
+        try makeApp(archify, identifier: "com.oct4pie.archify")
+        try Data().write(to: appleDaemon)
+        try Data().write(to: ownHelper)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: home)
+
+        XCTAssertNil(target(apple))
+        XCTAssertNil(target(archify, excluding: archify.path))
+        XCTAssertNil(target(appleDaemon))
+        XCTAssertNil(target(ownHelper))
+        XCTAssertNil(target(link.appendingPathComponent(".Trash")))
+        XCTAssertEqual(
+            PrivilegedTrashRules.enclosingApplication(of: "/Applications/Archify.app/Contents/MacOS/helper"),
+            "/Applications/Archify.app"
+        )
+    }
+
+    func testAcceptsApplesAppStoreAppsButNeverArchify() throws {
+        let pages = applications.appendingPathComponent("Pages.app")
+        let archify = applications.appendingPathComponent("Archify.app")
+        try makeApp(pages, identifier: "com.apple.iWork.Pages")
+        try makeApp(archify, identifier: "com.oct4pie.archify")
+        for app in [pages, archify] {
+            let receipt = app.appendingPathComponent("Contents/_MASReceipt")
+            try FileManager.default.createDirectory(at: receipt, withIntermediateDirectories: true)
+            try Data("receipt".utf8).write(to: receipt.appendingPathComponent("receipt"))
+        }
+
+        XCTAssertEqual(target(pages), .application)
+        XCTAssertNil(target(archify))
+    }
+
+    func testMovesIntoTheUsersTrashWithoutReplacingAnything() throws {
+        let item = support.appendingPathComponent("Example")
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: home.appendingPathComponent(".Trash/Example"),
+            withIntermediateDirectories: true
+        )
+        let validated = try XCTUnwrap(PrivilegedTrashRules.target(for: item.path, excludedApplication: nil, roots: roots))
+
+        let result = SecureTrashMover().move(validated.target, toTrashOfUser: getuid(), homeDirectory: home.path)
+
+        XCTAssertEqual(result, .moved(home.appendingPathComponent(".Trash/Example 2").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent(".Trash/Example").path))
+    }
+
+    func testRefusesATrashThatIsALinkOrBelongsToSomeoneElse() throws {
+        let item = support.appendingPathComponent("Example")
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+        let validated = try XCTUnwrap(PrivilegedTrashRules.target(for: item.path, excludedApplication: nil, roots: roots))
+
+        // Someone else's Trash.
+        XCTAssertNil(SecureTrashMover.openTrash(ofUser: getuid() + 1, homeDirectory: home.path))
+
+        // A Trash that points elsewhere.
+        try FileManager.default.removeItem(at: home.appendingPathComponent(".Trash"))
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".Trash"), withDestinationURL: daemons)
+        let result = SecureTrashMover().move(validated.target, toTrashOfUser: getuid(), homeDirectory: home.path)
+
+        if case .moved = result { XCTFail("Moved through a linked Trash") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.path))
+    }
+
+    func testRefusesAnItemReplacedAfterValidation() throws {
+        let item = support.appendingPathComponent("Example")
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+        let validated = try XCTUnwrap(PrivilegedTrashRules.target(for: item.path, excludedApplication: nil, roots: roots))
+        try FileManager.default.removeItem(at: item)
+        try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+
+        let result = SecureTrashMover().move(validated.target, toTrashOfUser: getuid(), homeDirectory: home.path)
+
+        if case .moved = result { XCTFail("Moved a replaced item") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.path))
+    }
+
+    func testRefusesMacOSItemsWithoutAppleNames() throws {
+        let macOS = support.appendingPathComponent("CrashReporter")
+        let vendor = support.appendingPathComponent("Example")
+        let locked = support.appendingPathComponent("Locked")
+        for directory in [macOS, vendor, locked] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(chflags(locked.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { chflags(locked.path, 0) }
+
+        XCTAssertNil(target(macOS))
+        XCTAssertNil(target(locked))
+        XCTAssertEqual(target(vendor), .libraryItem)
+    }
+
+    func testChecksTheIdentifierOfAppsWhereverTheyAre() throws {
+        let renamed = applications.appendingPathComponent("Renamed.app")
+        let wrapped = applications.appendingPathComponent("Phone Game.app")
+        let unreadable = applications.appendingPathComponent("Empty.app")
+        try makeApp(renamed, identifier: "com.oct4pie.archify")
+        let inner = wrapped.appendingPathComponent("Wrapper/Game.app")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "com.example.game"], format: .xml, options: 0
+        ).write(to: inner.appendingPathComponent("Info.plist"))
+        try FileManager.default.createSymbolicLink(
+            atPath: wrapped.appendingPathComponent("WrappedBundle").path,
+            withDestinationPath: "Wrapper/Game.app"
+        )
+        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
+
+        XCTAssertNil(target(renamed))
+        XCTAssertEqual(target(wrapped), .application)
+        XCTAssertNil(target(unreadable))
+    }
+
+    func testStopsNothingWhenTheMoveCannotHappen() throws {
+        let item = daemons.appendingPathComponent("com.example.daemon.plist")
+        try Data().write(to: item)
+        let validated = try XCTUnwrap(PrivilegedTrashRules.target(for: item.path, excludedApplication: nil, roots: roots))
+        try FileManager.default.removeItem(at: home.appendingPathComponent(".Trash"))
+
+        var stopped = false
+        let result = SecureTrashMover().move(validated.target, toTrashOfUser: getuid(), homeDirectory: home.path) {
+            stopped = true
+        }
+
+        if case .moved = result { XCTFail("Moved without a Trash") }
+        XCTAssertFalse(stopped)
+    }
+
+    func testTrashNamesAvoidClashes() {
+        XCTAssertEqual(Array(SecureTrashMover.trashNames(for: "Example.app").prefix(3)), ["Example.app", "Example 2.app", "Example 3.app"])
+        XCTAssertEqual(Array(SecureTrashMover.trashNames(for: "Folder").prefix(2)), ["Folder", "Folder 2"])
     }
 }

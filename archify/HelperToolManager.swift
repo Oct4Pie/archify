@@ -23,6 +23,8 @@ final class HelperToolManager {
     /// Set once the legacy helper has been removed (or none was found) so the
     /// check runs at most once per launch.
     private var legacyHelperRetired = false
+    /// Used on `authorizationQueue`.
+    private var attemptedHelperRepair = false
 
     /// Reported when the user cancels the administrator prompt. Callers stop
     /// the remaining work instead of prompting again for every item.
@@ -326,7 +328,9 @@ final class HelperToolManager {
     ) {
 #if DEBUG
         if case .healthCheck = command {
-            sendToHelperTool(command, authorization: Data(), completion: completion)
+            authorizationQueue.async {
+                self.sendToHelperTool(command, authorization: Data(), completion: completion)
+            }
             return
         }
 #endif
@@ -341,6 +345,34 @@ final class HelperToolManager {
                 )
             case .failure(let message):
                 completion(false, message)
+            }
+        }
+    }
+
+    /// Set while the helper changes an app, and until Archify next opens.
+    private static let helperMayHaveStoppedKey = "HelperChangeMayBeUnfinished"
+
+    /// Starts the helper when Archify opens, if there's anything for it to
+    /// do as it starts: removing an Archify 1.4 helper that is still
+    /// installed, or putting back a change cut short last time. Neither
+    /// needs a password. Does nothing until the helper is set up.
+    func startHelperIfNeededAtLaunch() {
+        authorizationQueue.async {
+            let hasLegacyHelper: Bool
+            if #available(macOS 13.0, *) {
+                hasLegacyHelper = !self.legacyHelperRetired
+                    && (self.isLegacyHelperInstalled() || self.isLegacyHelperJobLoaded())
+            } else {
+                hasLegacyHelper = false
+            }
+            let mayHaveStopped = UserDefaults.standard.bool(forKey: Self.helperMayHaveStoppedKey)
+            guard hasLegacyHelper || mayHaveStopped else { return }
+            let state = self.serviceState()
+            guard state == .ready || state == .legacyReady, self.helperResponds() else { return }
+            UserDefaults.standard.removeObject(forKey: Self.helperMayHaveStoppedKey)
+            if #available(macOS 13.0, *),
+               !self.isLegacyHelperInstalled(), !self.isLegacyHelperJobLoaded() {
+                self.legacyHelperRetired = true
             }
         }
     }
@@ -440,11 +472,93 @@ final class HelperToolManager {
         return .success(withUnsafeBytes(of: &external) { Data($0) })
     }
 
+    static let helperNotRespondingMessage =
+        "Archify Helper didn't respond. Check that it's turned on in Settings → Helper, then try again."
+
+    /// Whether the helper answers within `timeout`. Blocks; never call on
+    /// the main thread.
+    private func helperResponds(timeout: TimeInterval = 10) -> Bool {
+        let connection = NSXPCConnection(
+            machServiceName: HelperService.currentLabel,
+            options: .privileged
+        )
+        connection.remoteObjectInterface = NSXPCInterface(with: HelperToolProtocol.self)
+        connection.resume()
+        defer { connection.invalidate() }
+
+        let lock = NSLock()
+        var answered = false
+        let done = DispatchSemaphore(value: 0)
+        let helper = connection.remoteObjectProxyWithErrorHandler { _ in
+            done.signal()
+        } as? HelperToolProtocol
+        helper?.ping { _ in
+            lock.lock()
+            answered = true
+            lock.unlock()
+            done.signal()
+        }
+        guard helper != nil, done.wait(timeout: .now() + timeout) == .success else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return answered
+    }
+
+    /// A registration can outlive the app copy it came from, for example
+    /// after the app is replaced in place; launchd then can't start the
+    /// helper. Registering again from this copy fixes that, with no prompt
+    /// when the helper was already approved. Tried once until it works, so
+    /// a helper that is simply off isn't re-registered on every request.
+    private func repairHelperRegistration() -> Bool {
+        guard #available(macOS 13.0, *), !attemptedHelperRepair else { return false }
+        attemptedHelperRepair = true
+        let service = SMAppService.daemon(plistName: launchDaemonPlistName)
+        print("Archify Helper didn't respond; registering it again.")
+        do {
+            try service.unregister()
+        } catch {
+            print("Unregistering Archify Helper failed: \(error)")
+        }
+
+        // Removal finishes in the background, and registering before it
+        // has fails, so wait for it and retry briefly.
+        let deadline = Date().addingTimeInterval(15)
+        var registered = false
+        while !registered, Date() < deadline {
+            if service.status != .enabled {
+                registered = ensureModernHelperTool()
+                if service.status == .requiresApproval { break }
+            }
+            if !registered { Thread.sleep(forTimeInterval: 0.5) }
+        }
+
+        guard registered else {
+            if service.status == .requiresApproval {
+                DispatchQueue.main.async {
+                    HelperAccess.shared.present(.needsApproval, retry: nil)
+                }
+            }
+            return false
+        }
+        guard helperResponds(timeout: 15) else { return false }
+        attemptedHelperRepair = false
+        return true
+    }
+
     private func sendToHelperTool(
         _ command: HelperCommand,
         authorization: Data,
         completion: @escaping (Bool, String?) -> Void
     ) {
+        // launchd queues messages for a helper it can't start, so without
+        // this a request would wait forever.
+        guard helperResponds() || repairHelperRegistration() else {
+            completion(false, Self.helperNotRespondingMessage)
+            return
+        }
+
         let connection = NSXPCConnection(
             machServiceName: HelperService.currentLabel,
             options: .privileged
@@ -487,10 +601,32 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 
-        case .thinApplication(let path, let targetArchitecture):
+        case .moveItemToTrash(let path):
+            helper.moveItemToTrash(
+                atPath: path,
+                authorization: authorization
+            ) { success, message in
+                completion(success, message)
+                connection.invalidate()
+            }
+
+        case .compressApplication(let path, let parallelFiles):
+            UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
+            helper.compressApplication(
+                atPath: path,
+                parallelFiles: parallelFiles,
+                authorization: authorization
+            ) { success, errorString in
+                completion(success, errorString)
+                connection.invalidate()
+            }
+
+        case .thinApplication(let path, let targetArchitecture, let parallelFiles):
+            UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.thinApplication(
                 atPath: path,
                 targetArchitecture: targetArchitecture,
+                parallelFiles: parallelFiles,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
@@ -505,7 +641,10 @@ enum HelperCommand {
     case healthCheck
 #endif
     case removeLanguageResource(path: String)
-    case thinApplication(path: String, targetArchitecture: String)
+    case thinApplication(path: String, targetArchitecture: String, parallelFiles: Int)
+    case compressApplication(path: String, parallelFiles: Int)
+    /// On success the message is the item's path in the Trash.
+    case moveItemToTrash(path: String)
     /// Internal: issued by HelperToolManager during migration.
     case retireLegacyHelper
 }

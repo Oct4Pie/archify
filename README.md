@@ -31,7 +31,10 @@ Releases are signed with a Developer ID and notarized by Apple. From 1.5 on, Arc
 - **Optimize Apps** — scans /Applications and ~/Applications, shows how much each app can save, and optimizes the apps you select in place. Apps that have updated themselves since you optimized them, putting back code for other Macs, are marked so you can optimize them again in one step.
 - **Space Savings** — estimates how much space selected apps would free, without changing anything.
 - **Languages** — removes language files for languages you don't use. Your preferred languages, each app's development language, and any language an app's signature depends on are always kept.
-- **Installed Apps** — browse your apps by architecture: universal, Apple Silicon, Intel, or other.
+- **Applications** — shows how much space each app takes on your Mac, including its data, caches, and background items, and points out unused, Intel-only, and duplicate apps. Uninstall or reset an app after reviewing exactly what will move to the Trash.
+- **Cleanup** — finds data left behind by apps you removed, old disk images and installers in Downloads and on the Desktop, and files developer tools can make again. Everything moves to the Trash, so you can put it back.
+
+You can exclude apps from optimizing, and select apps in Finder and choose **Services → Optimize with Archify**.
 
 Optimized binaries are stored with macOS's built-in transparent compression, the same format Apple's installers use. Apps read them unchanged, so signatures stay valid, and the binaries typically take a third to half of their thinned size on disk. Sizes and savings are shown as actual space on disk.
 
@@ -53,7 +56,7 @@ Apps in /Applications belong to the system, so Archify uses a small helper to ch
 
 Apps in ~/Applications belong to you and need none of these.
 
-The helper can do only two things: optimize an app in /Applications and remove a language folder inside one. It accepts requests only from Archify signed by the same developer, checks every path without following symbolic links, and never leaves the app it was asked to change.
+The helper can do only three things: optimize an app in /Applications, remove a language folder inside one, and move an app or its system files to the Trash of the user who asked. It never moves a part of macOS or Archify itself. It accepts requests only from Archify signed by the same developer, checks every path without following symbolic links, and never leaves the app it was asked to change.
 
 ## Advanced options
 

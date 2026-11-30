@@ -9,21 +9,24 @@ import SwiftUI
 
 @main
 struct archifyApp: App {
+    @NSApplicationDelegateAdaptor(ArchifyAppDelegate.self) var appDelegate
     @StateObject var appState = AppState()
     @StateObject var languageCleaner = LanguageCleaner()
     @StateObject var batchProcessing = BatchProcessing()
     @StateObject var sizeCalculation = SizeCalculation()
-    @StateObject var universalAppsView = UniversalAppsViewModel()
+    @StateObject var applications = ApplicationsViewModel()
+    @StateObject var leftovers = LeftoversViewModel()
     @StateObject var updateManager = UpdateManager()
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
                 .environmentObject(appState)
                 .environmentObject(languageCleaner)
                 .environmentObject(batchProcessing)
                 .environmentObject(sizeCalculation)
-                .environmentObject(universalAppsView)
+                .environmentObject(applications)
+                .environmentObject(leftovers)
         }
         .windowStyle(HiddenTitleBarWindowStyle())
         .commands {

@@ -2,17 +2,61 @@ import Darwin
 import Compression
 import Foundation
 
+/// Folders Archify is working in, kept in its preferences until the work
+/// finishes. A folder still listed when Archify opens was left by a crash,
+/// a forced quit, or a power loss, and is recovered then.
+final class TransactionRegistry {
+    static let shared = TransactionRegistry()
+
+    private static let key = "PendingTransactions"
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var paths: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults.stringArray(forKey: Self.key) ?? []
+    }
+
+    func add(_ directory: URL) {
+        change { $0.insert(directory.path) }
+    }
+
+    func remove(_ directory: URL) {
+        change { $0.remove(directory.path) }
+    }
+
+    private func change(_ update: (inout Set<String>) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        var paths = Set(defaults.stringArray(forKey: Self.key) ?? [])
+        update(&paths)
+        defaults.set(paths.sorted(), forKey: Self.key)
+        // Recorded before the work starts, so it must survive a crash.
+        defaults.synchronize()
+    }
+}
+
 struct ApplicationCopier {
     private let fileManager: FileManager
     private let dittoURL: URL
+    private let registry: TransactionRegistry?
 
     init(
         fileManager: FileManager = .default,
-        dittoURL: URL = URL(fileURLWithPath: "/usr/bin/ditto")
+        dittoURL: URL = URL(fileURLWithPath: "/usr/bin/ditto"),
+        registry: TransactionRegistry? = nil
     ) {
         self.fileManager = fileManager
         self.dittoURL = dittoURL
+        self.registry = registry
     }
+
+    static let stagingPrefix = ".archify-copy-"
 
     /// Copies the app into `outputDirectory`, as `name` when given (for
     /// example "Example 2.app" to keep an existing copy), otherwise under
@@ -104,16 +148,21 @@ struct ApplicationCopier {
             isDirectory: true
         )
         let stagingURL = checkedRootURL.appendingPathComponent(
-            ".archify-copy-" + UUID().uuidString,
+            Self.stagingPrefix + UUID().uuidString,
             isDirectory: true
         )
+        registry?.add(stagingURL)
         guard mkdir(stagingURL.path, 0o700) == 0 else {
+            registry?.remove(stagingURL)
             throw copyError(
                 8,
                 "Unable to prepare the destination folder for copying."
             )
         }
-        defer { try? fileManager.removeItem(at: stagingURL) }
+        defer {
+            try? fileManager.removeItem(at: stagingURL)
+            registry?.remove(stagingURL)
+        }
         let stagedURL = stagingURL.appendingPathComponent(
             outputName,
             isDirectory: true
@@ -579,30 +628,39 @@ final class SealedResourceIndex {
         rootPath = applicationPath
     }
 
+    /// Whether any bundle enclosing `path` seals it by content hash. Not
+    /// only the innermost: a helper app kept in a framework's Resources
+    /// folder (as older Sparkle versions do) has its own signature, yet the
+    /// framework's seal also hashes its executables as plain files.
     func isSealedResource(_ path: String) -> Bool {
-        let directory = (path as NSString).deletingLastPathComponent
-        guard let sealingDirectory = sealingDirectory(for: directory),
-              path.hasPrefix(sealingDirectory + "/")
-        else {
-            return false
+        enclosingSeals(of: (path as NSString).deletingLastPathComponent).contains { directory in
+            path.hasPrefix(directory + "/")
+                && seal(of: directory).resources.contains(String(path.dropFirst(directory.count + 1)))
         }
-        let relativePath = String(path.dropFirst(sealingDirectory.count + 1))
-        return seal(of: sealingDirectory).resources.contains(relativePath)
     }
 
-    /// Whether removing `directory` would break the enclosing bundle's
-    /// signature because the seal requires a file inside it.
+    /// Whether removing `directory` would break an enclosing bundle's
+    /// signature because its seal requires a file inside it.
     func containsRequiredResources(inDirectory directory: String) -> Bool {
-        let parent = (directory as NSString).deletingLastPathComponent
-        guard let sealingDirectory = sealingDirectory(for: parent),
-              directory.hasPrefix(sealingDirectory + "/")
-        else {
-            return false
+        enclosingSeals(of: (directory as NSString).deletingLastPathComponent).contains { sealingDirectory in
+            guard directory.hasPrefix(sealingDirectory + "/") else { return false }
+            let prefix = String(directory.dropFirst(sealingDirectory.count + 1)) + "/"
+            return seal(of: sealingDirectory).requiredResources.contains {
+                $0.hasPrefix(prefix)
+            }
         }
-        let prefix = String(directory.dropFirst(sealingDirectory.count + 1)) + "/"
-        return seal(of: sealingDirectory).requiredResources.contains {
-            $0.hasPrefix(prefix)
+    }
+
+    /// Every sealing directory at or above `directory`, innermost first.
+    private func enclosingSeals(of directory: String) -> [String] {
+        var result: [String] = []
+        var next = sealingDirectory(for: directory)
+        while let current = next {
+            result.append(current)
+            guard current != rootPath else { break }
+            next = sealingDirectory(for: (current as NSString).deletingLastPathComponent)
         }
+        return result
     }
 
     /// The innermost directory at or above `directory` whose
@@ -674,6 +732,10 @@ final class ApplicationThinner {
     /// other developers' software; Full Disk Access lifts that protection.
     static let changeNotPermittedMessage =
         "macOS protected this app from changes. No files were changed."
+    /// Thinning was rolled back because the app's signature would break;
+    /// every file is as it was.
+    static let thinningWouldBreakSignatureMessage =
+        "Thinning would invalidate the application's existing code signature."
 
     enum SignaturePolicy {
         /// Keep a valid existing signature valid: skip binaries sealed as
@@ -684,13 +746,68 @@ final class ApplicationThinner {
         case willResign
     }
 
+    /// What a transaction does to each file it replaces.
+    private enum Operation {
+        /// Remove every slice but this architecture's from universal binaries.
+        case thin(targetArchitecture: String)
+        /// Store files with macOS transparent compression. Their contents,
+        /// and so the app's signature, stay the same.
+        case compress
+
+        var isCompress: Bool {
+            if case .compress = self { return true }
+            return false
+        }
+    }
+
+    /// Files larger than this are left uncompressed; compressing reads the
+    /// whole file into memory, several at a time.
+    static let largestCompressibleFile: Int64 = 256 * 1024 * 1024
+
     private struct PreparedReplacement {
         let originalPath: String
         let relativePath: String
         let preparedPath: String
         let preparedName: String
         let originalIdentity: FileSystemIdentity
+        /// The original's size and modification time when it was read, so
+        /// a write into the same file before the swap is never undone.
+        let originalStamp: ContentStamp
         let preparedIdentity: FileSystemIdentity
+    }
+
+    /// A file's size and modification time.
+    struct ContentStamp: Equatable {
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+
+        init(_ info: stat) {
+            size = Int64(info.st_size)
+            modifiedSeconds = Int(info.st_mtimespec.tv_sec)
+            modifiedNanoseconds = Int(info.st_mtimespec.tv_nsec)
+        }
+
+        init?(fileDescriptor fd: Int32) {
+            var info = stat()
+            guard fstat(fd, &info) == 0 else { return nil }
+            self.init(info)
+        }
+
+        init?(directoryFD: Int32, name: String) {
+            var info = stat()
+            guard fstatat(directoryFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+            self.init(info)
+        }
+    }
+
+    /// Writes a staged file's data to disk before it replaces an original,
+    /// whose copy is deleted once the transaction succeeds.
+    private func syncEntry(_ name: String, in directoryFD: Int32) -> Bool {
+        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return fsync(fd) == 0
     }
 
     private struct CommittedReplacement {
@@ -708,31 +825,52 @@ final class ApplicationThinner {
     /// process can redirect the files it writes; it then also requires the
     /// app path to be the app's real path.
     private let stagingDirectory: URL?
+    /// Records transactions beside apps, so a crash can be recovered from
+    /// when Archify next opens. The helper finds its own in its staging
+    /// directory instead.
+    private let registry: TransactionRegistry?
     private let thinningQueue = DispatchQueue(
         label: "com.oct4pie.archify.thinning",
         qos: .userInitiated
     )
 
+    /// The most files a transaction prepares at once: every core but one,
+    /// so the Mac always has a core for other work.
+    static var maximumParallelFiles: Int {
+        max(1, ProcessInfo.processInfo.activeProcessorCount - 1)
+    }
+
+    /// Files prepared at once when the caller doesn't choose.
+    static var defaultParallelFiles: Int {
+        min(8, maximumParallelFiles)
+    }
+
     init(
         fileManager: FileManager = .default,
         lipoURL: URL = URL(fileURLWithPath: "/usr/bin/lipo"),
         compressBinaries: Bool = true,
-        stagingDirectory: URL? = nil
+        stagingDirectory: URL? = nil,
+        registry: TransactionRegistry? = nil
     ) {
         self.fileManager = fileManager
         self.lipoURL = lipoURL
         self.compressBinaries = compressBinaries
         self.stagingDirectory = stagingDirectory
+        self.registry = registry
     }
 
+    /// `parallelFiles` is how many files are prepared at once, up to
+    /// `maximumParallelFiles`.
     func thinApplication(
         atPath appPath: String,
         targetArchitecture: String,
+        parallelFiles: Int = ApplicationThinner.defaultParallelFiles,
         completion: @escaping (Bool, String?) -> Void
     ) {
         thinApplicationReportingChanges(
             atPath: appPath,
-            targetArchitecture: targetArchitecture
+            targetArchitecture: targetArchitecture,
+            parallelFiles: parallelFiles
         ) { changedPaths, error in
             completion(changedPaths != nil, error)
         }
@@ -742,22 +880,46 @@ final class ApplicationThinner {
         atPath appPath: String,
         targetArchitecture: String,
         signaturePolicy: SignaturePolicy = .preserve,
+        parallelFiles: Int = ApplicationThinner.defaultParallelFiles,
         completion: @escaping ([String]?, String?) -> Void
     ) {
         thinningQueue.async {
-            self.performThinning(
+            self.performTransaction(
+                .thin(targetArchitecture: targetArchitecture),
                 in: appPath,
-                targetArchitecture: targetArchitecture,
                 signaturePolicy: signaturePolicy,
+                parallelFiles: parallelFiles,
                 completion: completion
             )
         }
     }
 
-    private func performThinning(
+    /// Compresses every file in the app that macOS's transparent
+    /// compression makes smaller, with the same all-or-nothing transaction
+    /// as thinning. A signature that was valid must still verify, or every
+    /// file is put back.
+    func compressApplication(
+        atPath appPath: String,
+        parallelFiles: Int = ApplicationThinner.defaultParallelFiles,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        thinningQueue.async {
+            self.performTransaction(
+                .compress,
+                in: appPath,
+                signaturePolicy: .preserve,
+                parallelFiles: parallelFiles
+            ) { changedPaths, error in
+                completion(changedPaths != nil, error)
+            }
+        }
+    }
+
+    private func performTransaction(
+        _ operation: Operation,
         in appPath: String,
-        targetArchitecture: String,
         signaturePolicy: SignaturePolicy,
+        parallelFiles: Int,
         completion: @escaping ([String]?, String?) -> Void
     ) {
         let appDirectoryFD = openDirectoryNoFollow(atPath: appPath)
@@ -848,7 +1010,9 @@ final class ApplicationThinner {
             relativePaths.append(relativePath)
         }
 
-        if requireSignatureValidation {
+        // Compression keeps every file's contents, so sealed resources
+        // stay valid.
+        if requireSignatureValidation, case .thin = operation {
             let sealedResources = SealedResourceIndex(applicationPath: appPath)
             relativePaths.removeAll {
                 sealedResources.isSealedResource(
@@ -863,10 +1027,7 @@ final class ApplicationThinner {
             attributes: .concurrent
         )
         let group = DispatchGroup()
-        let maxConcurrentOperations = max(
-            2,
-            min(8, ProcessInfo.processInfo.activeProcessorCount)
-        )
+        let maxConcurrentOperations = min(max(1, parallelFiles), Self.maximumParallelFiles)
         let semaphore = DispatchSemaphore(value: maxConcurrentOperations)
         let stateLock = NSLock()
         var firstFailure: String?
@@ -881,22 +1042,42 @@ final class ApplicationThinner {
                     group.leave()
                 }
 
-                let fullPath = (appPath as NSString).appendingPathComponent(relativePath)
-                guard let architecture = self.thinnableArchitecture(
-                    atPath: fullPath,
-                    targetArchitecture: targetArchitecture
-                ) else {
-                    return
-                }
+                // Once one file fails, the transaction is abandoned.
+                stateLock.lock()
+                let hasFailed = firstFailure != nil
+                stateLock.unlock()
+                guard !hasFailed else { return }
 
-                let result = self.prepareBinary(
-                    atPath: fullPath,
-                    relativePath: relativePath,
-                    architecture: architecture,
-                    appDirectoryFD: appDirectoryFD,
-                    transactionDirectory: transactionDirectory,
-                    transactionFD: transactionFD
-                )
+                let fullPath = (appPath as NSString).appendingPathComponent(relativePath)
+                let result: (replacement: PreparedReplacement?, error: String?)
+                switch operation {
+                case .thin(let targetArchitecture):
+                    guard let architecture = self.thinnableArchitecture(
+                        atPath: fullPath,
+                        targetArchitecture: targetArchitecture
+                    ) else {
+                        return
+                    }
+                    result = self.prepareBinary(
+                        atPath: fullPath,
+                        relativePath: relativePath,
+                        architecture: architecture,
+                        appDirectoryFD: appDirectoryFD,
+                        transactionDirectory: transactionDirectory,
+                        transactionFD: transactionFD
+                    )
+                case .compress:
+                    guard Self.isCompressionCandidate(atPath: fullPath) else {
+                        return
+                    }
+                    result = self.prepareCompressedFile(
+                        atPath: fullPath,
+                        relativePath: relativePath,
+                        appDirectoryFD: appDirectoryFD,
+                        transactionDirectory: transactionDirectory,
+                        transactionFD: transactionFD
+                    )
+                }
 
                 stateLock.lock()
                 if let replacement = result.replacement {
@@ -931,9 +1112,28 @@ final class ApplicationThinner {
             requireDirectory: true
         ) else {
             cleanupTransactionDirectory(transactionDirectory)
-            completion(nil, "The application changed while binaries were being prepared.")
+            completion(nil, operation.isCompress
+                ? "The application changed while files were being compressed."
+                : "The application changed while binaries were being prepared.")
             return
         }
+
+        // A record of every swap goes to disk first, so an interrupted
+        // commit can be put back the next time Archify or its helper starts.
+        guard writeManifest(
+            prepared,
+            applicationPath: appPath,
+            applicationIdentity: appIdentity,
+            transactionFD: transactionFD
+        ) else {
+            cleanupTransactionDirectory(transactionDirectory)
+            completion(nil, "Failed to save a record of the changes. No files were changed.")
+            return
+        }
+
+        // Every staged file is on the disk itself, not only in its cache,
+        // before any original is swapped out.
+        _ = fcntl(transactionFD, F_FULLFSYNC)
 
         let commitResult = commitPreparedReplacements(
             prepared,
@@ -962,7 +1162,9 @@ final class ApplicationThinner {
             completion(
                 nil,
                 transactionFailure(
-                    "The application path changed during thinning.",
+                    operation.isCompress
+                        ? "The application path changed during compression."
+                        : "The application path changed during thinning.",
                     rollbackError: rollbackError
                 )
             )
@@ -985,7 +1187,9 @@ final class ApplicationThinner {
             completion(
                 nil,
                 transactionFailure(
-                    "Thinning would invalidate the application's existing code signature.",
+                    operation.isCompress
+                        ? "Compressing would invalidate the application's existing code signature."
+                        : Self.thinningWouldBreakSignatureMessage,
                     rollbackError: rollbackError
                 )
             )
@@ -1015,6 +1219,17 @@ final class ApplicationThinner {
             return
         }
 
+        // The transaction is complete once its record is gone. Only then
+        // are the originals deleted: recovery never finds a record next to
+        // some originals but not others.
+        guard unlinkEntry(directoryFD: transactionFD, name: Self.manifestName, removeDirectory: false) else {
+            // Practically never happens. The originals stay, and the next
+            // start puts them back: the app ends up as it was, unoptimized.
+            NSLog("Failed to complete an Archify transaction record; the change will be undone.")
+            completion(prepared.map(\.originalPath), nil)
+            return
+        }
+        _ = fsync(transactionFD)
         finalizeCommittedReplacements(
             committed,
             transactionFD: transactionFD
@@ -1046,7 +1261,7 @@ final class ApplicationThinner {
         guard let originalIdentity = FileSystemUtilities.identity(
             ofFileDescriptor: originalFD,
             requireRegularFile: true
-        ) else {
+        ), let originalStamp = ContentStamp(fileDescriptor: originalFD) else {
             return (nil, "A binary changed before it could be prepared.")
         }
 
@@ -1139,6 +1354,10 @@ final class ApplicationThinner {
             return discard("The prepared binary is not a stable regular file.")
         }
 
+        guard syncEntry(preparedName, in: transactionFD) else {
+            return discard("Failed to save a thinned binary.")
+        }
+
         return (
             PreparedReplacement(
                 originalPath: path,
@@ -1146,6 +1365,112 @@ final class ApplicationThinner {
                 preparedPath: preparedPath,
                 preparedName: preparedName,
                 originalIdentity: originalIdentity,
+                originalStamp: originalStamp,
+                preparedIdentity: preparedIdentity
+            ),
+            nil
+        )
+    }
+
+    /// A regular file, not yet compressed and not shared with another
+    /// link, that is large enough to gain from compression and small enough
+    /// to compress in memory. The size is checked again on the staged copy.
+    static func isCompressionCandidate(atPath path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
+            && info.st_flags & UInt32(UF_COMPRESSED) == 0
+            && info.st_nlink == 1
+            && info.st_size > 8 * 1024
+            && info.st_size <= largestCompressibleFile
+    }
+
+    /// Stages a compressed copy of one file. Files that don't get smaller
+    /// are left out without an error.
+    private func prepareCompressedFile(
+        atPath path: String,
+        relativePath: String,
+        appDirectoryFD: Int32,
+        transactionDirectory: URL,
+        transactionFD: Int32
+    ) -> (replacement: PreparedReplacement?, error: String?) {
+        // As with thinning, read only through a descriptor opened without
+        // following links inside the app.
+        let originalFD = openEntry(
+            relativePath: relativePath,
+            under: appDirectoryFD
+        )
+        guard originalFD >= 0 else {
+            return (nil, "A file changed before it could be compressed.")
+        }
+        defer { close(originalFD) }
+        guard let originalIdentity = FileSystemUtilities.identity(
+            ofFileDescriptor: originalFD,
+            requireRegularFile: true
+        ), let originalStamp = ContentStamp(fileDescriptor: originalFD) else {
+            return (nil, "A file changed before it could be compressed.")
+        }
+
+        let preparedName = "prepared-\(UUID().uuidString)"
+        guard cloneFile(originalFD, into: transactionFD, name: preparedName) else {
+            return (nil, "Failed to stage a file for compression.")
+        }
+
+        func discard(_ message: String?) -> (replacement: PreparedReplacement?, error: String?) {
+            _ = unlinkEntry(
+                directoryFD: transactionFD,
+                name: preparedName,
+                removeDirectory: false
+            )
+            return (nil, message)
+        }
+
+        guard copyMetadata(
+            from: originalFD,
+            toEntry: preparedName,
+            in: transactionFD
+        ) else {
+            return discard("Failed to preserve file metadata while compressing.")
+        }
+
+        let preparedPath = transactionDirectory
+            .appendingPathComponent(preparedName).path
+        switch TransparentCompression.compressFile(atPath: preparedPath) {
+        case .compressed:
+            break
+        case .unchanged:
+            return discard(nil)
+        case .damaged:
+            return discard("Failed to compress a file.")
+        }
+
+        guard entryIdentity(
+            relativePath: relativePath,
+            under: appDirectoryFD
+        ) == originalIdentity else {
+            return discard("A file changed while it was being compressed.")
+        }
+
+        guard let preparedIdentity = FileSystemUtilities.identity(
+            atDirectoryFD: transactionFD,
+            name: preparedName,
+            requireRegularFile: true
+        ) else {
+            return discard("The compressed file is not a stable regular file.")
+        }
+
+        guard syncEntry(preparedName, in: transactionFD) else {
+            return discard("Failed to save a compressed file.")
+        }
+
+        return (
+            PreparedReplacement(
+                originalPath: path,
+                relativePath: relativePath,
+                preparedPath: preparedPath,
+                preparedName: preparedName,
+                originalIdentity: originalIdentity,
+                originalStamp: originalStamp,
                 preparedIdentity: preparedIdentity
             ),
             nil
@@ -1324,7 +1649,8 @@ final class ApplicationThinner {
                 atDirectoryFD: parent.fd,
                 name: parent.leaf,
                 requireRegularFile: true
-            ) == replacement.originalIdentity else {
+            ) == replacement.originalIdentity,
+            ContentStamp(directoryFD: parent.fd, name: parent.leaf) == replacement.originalStamp else {
                 return fail("A binary changed before replacement.")
             }
 
@@ -1399,7 +1725,7 @@ final class ApplicationThinner {
         }
         let directory = parent
             .appendingPathComponent(
-                ".archify-transaction-\(UUID().uuidString)",
+                Self.transactionPrefix + UUID().uuidString,
                 isDirectory: true
             )
 
@@ -1409,6 +1735,16 @@ final class ApplicationThinner {
                 withIntermediateDirectories: false,
                 attributes: [.posixPermissions: 0o700]
             )
+            registry?.add(directory)
+            // Tells recovery this directory has a record when it matters.
+            // Directories from older versions don't, and are left alone.
+            guard fileManager.createFile(
+                atPath: directory.appendingPathComponent(Self.markerName).path,
+                contents: Data()
+            ) else {
+                cleanupTransactionDirectory(directory)
+                return nil
+            }
             return directory
         } catch {
             NSLog(
@@ -1527,10 +1863,12 @@ final class ApplicationThinner {
 
     private func cleanupTransactionDirectory(_ directory: URL) {
         guard fileManager.fileExists(atPath: directory.path) else {
+            registry?.remove(directory)
             return
         }
         do {
             try fileManager.removeItem(at: directory)
+            registry?.remove(directory)
         } catch {
             NSLog(
                 "Failed to remove Archify transaction directory %@: %@",
@@ -1604,6 +1942,188 @@ final class ApplicationThinner {
         }
 
         return failures.isEmpty ? nil : failures.joined(separator: "; ")
+    }
+
+    // MARK: - Interrupted transactions
+
+    static let transactionPrefix = ".archify-transaction-"
+    private static let markerName = "archify-transaction"
+    private static let manifestName = "transaction.plist"
+
+    /// Every swap a transaction is about to make. It exists only while
+    /// originals and replacements may be mixed in the app.
+    private struct Manifest: Codable {
+        struct Entry: Codable {
+            let relativePath: String
+            /// Where the original sits in the transaction once swapped.
+            let backupName: String
+            let originalDevice: UInt64
+            let originalInode: UInt64
+            let replacementDevice: UInt64
+            let replacementInode: UInt64
+        }
+
+        let applicationPath: String
+        let applicationDevice: UInt64
+        let applicationInode: UInt64
+        let entries: [Entry]
+    }
+
+    private func writeManifest(
+        _ prepared: [PreparedReplacement],
+        applicationPath: String,
+        applicationIdentity: FileSystemIdentity,
+        transactionFD: Int32
+    ) -> Bool {
+        let manifest = Manifest(
+            applicationPath: applicationPath,
+            applicationDevice: applicationIdentity.device,
+            applicationInode: applicationIdentity.inode,
+            entries: prepared.map {
+                Manifest.Entry(
+                    relativePath: $0.relativePath,
+                    backupName: $0.preparedName,
+                    originalDevice: $0.originalIdentity.device,
+                    originalInode: $0.originalIdentity.inode,
+                    replacementDevice: $0.preparedIdentity.device,
+                    replacementInode: $0.preparedIdentity.inode
+                )
+            }
+        )
+        guard let data = try? PropertyListEncoder().encode(manifest) else { return false }
+        let temporaryName = Self.manifestName + ".partial"
+        let fd = openat(
+            transactionFD,
+            temporaryName,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            0o600
+        )
+        guard fd >= 0 else { return false }
+        let written = data.withUnsafeBytes { buffer in
+            write(fd, buffer.baseAddress, buffer.count)
+        }
+        let synced = fsync(fd) == 0
+        close(fd)
+        guard written == data.count, synced,
+              renameat(transactionFD, temporaryName, transactionFD, Self.manifestName) == 0
+        else {
+            _ = unlinkEntry(directoryFD: transactionFD, name: temporaryName, removeDirectory: false)
+            return false
+        }
+        return fsync(transactionFD) == 0
+    }
+
+    /// Puts back what an interrupted transaction changed, then removes its
+    /// directory. Returns false, and keeps the directory, when something
+    /// couldn't be put back or the directory isn't one Archify can read.
+    @discardableResult
+    func recoverTransaction(at directory: URL) -> Bool {
+        guard directory.lastPathComponent.hasPrefix(Self.transactionPrefix) else { return false }
+        let transactionFD = openDirectoryNoFollow(atPath: directory.path)
+        guard transactionFD >= 0 else {
+            // Gone already.
+            if errno == ENOENT { registry?.remove(directory) }
+            return false
+        }
+        defer { close(transactionFD) }
+
+        var info = stat()
+        guard fstatat(transactionFD, Self.markerName, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            NSLog("Leaving an Archify transaction directory from an older version: %@", directory.path)
+            return false
+        }
+
+        let manifestFD = openat(transactionFD, Self.manifestName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard manifestFD >= 0 else {
+            // No record: nothing in the app was swapped, or everything was
+            // and the transaction completed. The rest are staged copies.
+            cleanupTransactionDirectory(directory)
+            return true
+        }
+        let handle = FileHandle(fileDescriptor: manifestFD, closeOnDealloc: true)
+        guard let data = try? handle.readToEnd(),
+              let manifest = try? PropertyListDecoder().decode(Manifest.self, from: data)
+        else {
+            NSLog("Couldn't read an Archify transaction record: %@", directory.path)
+            return false
+        }
+
+        let appFD = openDirectoryNoFollow(atPath: manifest.applicationPath)
+        let appIdentity = appFD >= 0
+            ? FileSystemUtilities.identity(ofFileDescriptor: appFD, requireDirectory: true)
+            : nil
+        defer { if appFD >= 0 { close(appFD) } }
+        guard let appIdentity,
+              appIdentity == FileSystemIdentity(device: manifest.applicationDevice, inode: manifest.applicationInode),
+              stagingDirectory == nil || Self.realPath(ofFileDescriptor: appFD) == manifest.applicationPath
+        else {
+            // The app was removed or replaced, for example by an update, so
+            // its old files have nothing to go back to.
+            cleanupTransactionDirectory(directory)
+            return true
+        }
+
+        var failures = 0
+        for entry in manifest.entries.reversed() {
+            guard let parent = openParentDirectory(rootFD: appFD, relativePath: entry.relativePath) else {
+                failures += 1
+                continue
+            }
+            defer { close(parent.fd) }
+            let original = FileSystemIdentity(device: entry.originalDevice, inode: entry.originalInode)
+            let replacement = FileSystemIdentity(device: entry.replacementDevice, inode: entry.replacementInode)
+            let current = FileSystemUtilities.identity(atDirectoryFD: parent.fd, name: parent.leaf)
+            if current == original {
+                continue
+            }
+            guard current == replacement,
+                  FileSystemUtilities.identity(atDirectoryFD: transactionFD, name: entry.backupName) == original,
+                  swapEntries(transactionFD, entry.backupName, parent.fd, parent.leaf) == 0
+            else {
+                failures += 1
+                continue
+            }
+        }
+
+        guard failures == 0 else {
+            NSLog("Couldn't put back %d files of an interrupted Archify change: %@", failures, directory.path)
+            return false
+        }
+        NSLog("Put back an interrupted Archify change to %@", manifest.applicationPath)
+        cleanupTransactionDirectory(directory)
+        return true
+    }
+
+    /// Recovers every interrupted transaction in the staging directory.
+    /// The helper calls this when it starts, before taking any request.
+    func recoverStagedTransactions() {
+        guard let stagingDirectory, Self.prepareTrustedDirectory(stagingDirectory) else { return }
+        let entries = (try? fileManager.contentsOfDirectory(atPath: stagingDirectory.path)) ?? []
+        for entry in entries where entry.hasPrefix(Self.transactionPrefix) {
+            recoverTransaction(at: stagingDirectory.appendingPathComponent(entry, isDirectory: true))
+        }
+    }
+
+    /// Recovers `paths`, the work `registry` listed when Archify opened,
+    /// before it started anything new: interrupted changes are put back and
+    /// unfinished copies removed.
+    static func recoverRegisteredWork(_ paths: [String], in registry: TransactionRegistry) {
+        let thinner = ApplicationThinner(registry: registry)
+        for path in paths {
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let name = url.lastPathComponent
+            if name.hasPrefix(ApplicationCopier.stagingPrefix) {
+                var info = stat()
+                if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                registry.remove(url)
+            } else if name.hasPrefix(transactionPrefix) {
+                thinner.recoverTransaction(at: url)
+            } else {
+                registry.remove(url)
+            }
+        }
     }
 
     private func openDirectoryNoFollow(atPath path: String) -> Int32 {
@@ -1744,6 +2264,8 @@ enum TransparentCompression {
     }
 
     private static let chunkSize = 64 * 1024
+    private static let largeFileSize: Int64 = 32 * 1024 * 1024
+    private static let largeFiles = DispatchSemaphore(value: 2)
     /// LZFSE chunks stored in the resource fork.
     private static let lzfseResourceForkType: UInt32 = 12
     private static let resourceForkName = "com.apple.ResourceFork"
@@ -1785,6 +2307,14 @@ enum TransparentCompression {
             return .unchanged
         }
 
+        // Compressing holds the file about three times over in memory, so
+        // large files are left as they are, and only a couple of big ones
+        // are compressed at a time however many run at once.
+        guard info.st_size <= ApplicationThinner.largestCompressibleFile else { return .unchanged }
+        let isLarge = info.st_size > largeFileSize
+        if isLarge { largeFiles.wait() }
+        defer { if isLarge { largeFiles.signal() } }
+
         let size = Int(info.st_size)
         var original = [UInt8](repeating: 0, count: size)
         guard readFully(fd, into: &original),
@@ -1824,6 +2354,50 @@ enum TransparentCompression {
             return restore(fd, path: path, original: original, info: info)
         }
         return .compressed
+    }
+
+    /// Bytes the file would take compressed, worked out a chunk at a time
+    /// in memory. Nothing is written. Nil if the file can't be read.
+    static func compressedSize(ofFileAtPath path: String) -> UInt64? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+
+        let scratch = UnsafeMutableRawPointer.allocate(
+            byteCount: compression_encode_scratch_buffer_size(COMPRESSION_LZFSE),
+            alignment: 16
+        )
+        defer { scratch.deallocate() }
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        var encoded = [UInt8](repeating: 0, count: chunkSize + 1024)
+        // The chunk table: one offset per chunk, plus the end.
+        var total = UInt64(MemoryLayout<UInt32>.size)
+        var offset: off_t = 0
+        while offset < info.st_size {
+            let count = chunk.withUnsafeMutableBytes { bytes in
+                pread(fd, bytes.baseAddress!, chunkSize, offset)
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return nil }
+            let encodedLength = chunk.withUnsafeBufferPointer { source in
+                encoded.withUnsafeMutableBufferPointer { destination in
+                    compression_encode_buffer(
+                        destination.baseAddress!,
+                        destination.count,
+                        source.baseAddress!,
+                        count,
+                        scratch,
+                        COMPRESSION_LZFSE
+                    )
+                }
+            }
+            guard encodedLength > 0 else { return nil }
+            total += UInt64(encodedLength) + UInt64(MemoryLayout<UInt32>.size)
+            offset += off_t(count)
+        }
+        return total
     }
 
     /// Anything but a clear "no such attribute" counts as present.
@@ -1942,5 +2516,84 @@ enum TransparentCompression {
             offset += count
         }
         return true
+    }
+}
+
+/// How much transparent compression would save, without changing anything.
+enum CompressionEstimate {
+    case none
+    /// Instant: typical savings for each kind of file, measured across
+    /// real apps and rounded down.
+    case byType
+    /// Exact: compresses each file in memory, the way Archify would, and
+    /// discards the result.
+    case measured
+
+    private static let blockSize: UInt64 = 4096
+
+    /// Space saved by compressing `keptBytes` of the file at `path`, which
+    /// uses `allocatedSize` on disk. `keptBytes` is less than the file when
+    /// thinning removes part of it first.
+    func savings(
+        atPath path: String,
+        isMachO: Bool,
+        allocatedSize: UInt64,
+        keptBytes: UInt64
+    ) -> UInt64 {
+        let saved: UInt64
+        switch self {
+        case .none:
+            return 0
+        case .byType:
+            saved = UInt64(Double(keptBytes) * Self.typicalSavings(forPath: path, isMachO: isMachO))
+        case .measured:
+            guard let compressed = TransparentCompression.compressedSize(ofFileAtPath: path) else {
+                return 0
+            }
+            let fileSize = Self.fileSize(atPath: path)
+            guard fileSize > 0 else { return 0 }
+            // Only files that gain at least a block are compressed.
+            guard compressed + Self.blockSize <= fileSize else { return 0 }
+            let stored = (compressed + Self.blockSize - 1) / Self.blockSize * Self.blockSize
+            let fullSavings = allocatedSize > stored ? allocatedSize - stored : 0
+            saved = UInt64(Double(fullSavings) * Double(keptBytes) / Double(fileSize))
+        }
+        return saved >= Self.blockSize ? min(saved, allocatedSize) : 0
+    }
+
+    /// Fraction of a file's size that compression typically saves.
+    static func typicalSavings(forPath path: String, isMachO: Bool) -> Double {
+        if isMachO { return 0.55 }
+        switch (path as NSString).pathExtension.lowercased() {
+        case "js", "mjs", "cjs", "json", "css", "html", "htm", "txt", "strings",
+             "stringsdict", "loctable", "plist", "xml", "svg", "md", "map", "ts",
+             "py", "lua", "sh", "rb", "pl", "yaml", "yml", "csv", "h", "swift":
+            return 0.65
+        case "pak":
+            return 0.6
+        case "asar", "nib":
+            return 0.45
+        case "ttf", "otf", "ttc":
+            return 0.4
+        case "dat", "bin", "db", "sqlite":
+            return 0.35
+        case "zip", "gz", "xz", "7z", "dmg", "jar", "bz2", "zst", "br", "lz4", "pkg":
+            return 0.3
+        case "car":
+            return 0.15
+        case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "tif", "bmp", "icns":
+            return 0.05
+        case "mp3", "mp4", "mov", "m4a", "m4v", "aac", "caf", "wav", "aiff", "ogg",
+             "opus", "woff", "woff2":
+            return 0
+        default:
+            return 0.2
+        }
+    }
+
+    private static func fileSize(atPath path: String) -> UInt64 {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_size > 0 else { return 0 }
+        return UInt64(info.st_size)
     }
 }

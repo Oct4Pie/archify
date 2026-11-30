@@ -9,231 +9,284 @@ import SwiftUI
 
 struct SizeCalculationView: View {
     @EnvironmentObject var sizeCalculation: SizeCalculation
-    @State private var showPerformanceOptions = false
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ArchifyPage {
-                ArchifyPageHeader(
-                    title: "Estimate Space Savings",
-                    subtitle: "Preview removable architecture data. Nothing is changed.",
-                    systemImage: "chart.bar.xaxis"
+        ArchifyPage(fillsHeight: !sizeCalculation.selectedAppPaths.isEmpty) {
+            header
+
+            if sizeCalculation.isCalculating {
+                ArchifyProgressCard(
+                    title: "Measuring…",
+                    detail: sizeCalculation.currentApp,
+                    progress: sizeCalculation.progress,
+                    control: sizeCalculation.control
                 )
-
-                selectionCard
-                actionCard
-
-                if sizeCalculation.isCalculating {
-                    ArchifyProgressCard(
-                        title: "Analyzing apps…",
-                        detail: sizeCalculation.currentApp,
-                        progress: sizeCalculation.progress,
-                        control: sizeCalculation.control
-                    )
-                } else if sizeCalculation.wasStopped {
-                    ArchifyNotice(
-                        title: "Calculation canceled",
-                        message: "Results cover only the apps measured before you canceled.",
-                        kind: .info
-                    )
-                }
-
-                if sizeCalculation.showCalculationResult {
-                    resultsCard
-                        .id("resultsSection")
-                }
-            }
-            .onChange(of: sizeCalculation.showCalculationResult) { show in
-                guard show else { return }
-                withAnimation {
-                    proxy.scrollTo("resultsSection", anchor: .top)
-                }
-            }
-        }
-    }
-
-    private var selectionCard: some View {
-        ArchifyCard(
-            title: "Choose applications",
-            subtitle: "Select one or more apps to measure. Your Mac is \(architectureName(sizeCalculation.systemArch)).",
-            systemImage: "app.badge.checkmark"
-        ) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button {
-                        selectApps()
-                    } label: {
-                        Label(
-                            sizeCalculation.selectedAppPaths.isEmpty
-                                ? "Choose Apps…"
-                                : "Add Apps…",
-                            systemImage: "plus"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    if !sizeCalculation.selectedAppPaths.isEmpty {
-                        Text("\(sizeCalculation.selectedAppPaths.count) selected")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-
-                if sizeCalculation.selectedAppPaths.isEmpty {
-                    ArchifyEmptyState(
-                        title: "No apps selected",
-                        message: "Choose applications to see how much architecture data could be removed.",
-                        systemImage: "app.dashed"
-                    )
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(sizeCalculation.selectedAppPaths, id: \.self) { path in
-                            HStack(spacing: 10) {
-                                Image(systemName: "app")
-                                    .foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text((path as NSString).lastPathComponent)
-                                        .font(.subheadline.weight(.medium))
-                                    Text(path)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer()
-                                Button {
-                                    removeApp(path)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Remove from this calculation")
-                                .accessibilityLabel(
-                                    "Remove \((path as NSString).lastPathComponent)"
-                                )
-                            }
-                            .padding(.vertical, 9)
-
-                            if path != sizeCalculation.selectedAppPaths.last {
-                                Divider()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var actionCard: some View {
-        ArchifyCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Estimate savings")
-                            .font(.headline)
-                        if sizeCalculation.selectedAppPaths.isEmpty {
-                            Text("Choose at least one app.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button {
-                        sizeCalculation.calculateUnneededArchSizes()
-                    } label: {
-                        Label(
-                            sizeCalculation.isCalculating
-                                ? "Calculating…"
-                                : "Calculate",
-                            systemImage: "calculator"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(
-                        sizeCalculation.isCalculating
-                            || sizeCalculation.selectedAppPaths.isEmpty
-                    )
-                }
-
-                ArchifyDisclosure(
-                    "Advanced",
-                    isExpanded: $showPerformanceOptions
-                ) {
-                    HStack {
-                        Text("Analysis threads")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding(
-                                get: {
-                                    Double(sizeCalculation.maxConcurrentProcesses)
-                                },
-                                set: {
-                                    sizeCalculation.maxConcurrentProcesses = Int($0)
-                                }
-                            ),
-                            in: 1...16,
-                            step: 1
-                        )
-                        Text("\(sizeCalculation.maxConcurrentProcesses)")
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 24)
-                    }
-                    .padding(.top, 8)
-                }
-                .font(.subheadline)
-            }
-        }
-    }
-
-    private var resultsCard: some View {
-        ArchifyCard(
-            title: "Potential savings",
-            subtitle: "Estimated removable architecture data for this Mac.",
-            systemImage: "chart.bar.fill"
-        ) {
-            if sizeCalculation.unneededArchSizes.isEmpty {
-                ArchifyEmptyState(
-                    title: "No extra architecture data found",
-                    message: "The selected apps do not appear to contain removable architecture slices for this Mac.",
-                    systemImage: "checkmark.circle"
+            } else if sizeCalculation.wasStopped {
+                ArchifyNotice(
+                    title: "Measuring canceled",
+                    message: "Only the apps measured before you canceled show results.",
+                    kind: .info
                 )
+            }
+
+            if sizeCalculation.selectedAppPaths.isEmpty {
+                introCard
             } else {
-                VStack(spacing: 0) {
-                    ForEach(sizeCalculation.unneededArchSizes, id: \.0) { app in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text((app.0 as NSString).lastPathComponent)
-                                    .font(.subheadline.weight(.medium))
-                                Text(app.0)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer()
-                            Text(sizeCalculation.humanReadableSize(app.1))
-                                .font(.body.weight(.semibold))
-                                .monospacedDigit()
-                        }
-                        .padding(.vertical, 10)
+                if hasResults, !sizeCalculation.isCalculating {
+                    totalsCard
+                }
+                appsCard
+            }
+        }
+        .archifyActionBar(isShown: !sizeCalculation.selectedAppPaths.isEmpty) {
+            actionBar
+        }
+    }
 
-                        if app.0 != sizeCalculation.unneededArchSizes.last?.0 {
-                            Divider()
-                        }
-                    }
+    private var header: some View {
+        HStack(alignment: .top, spacing: 14) {
+            ArchifyPageHeader(
+                title: "Space Savings",
+                subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
+                systemImage: "chart.bar.xaxis"
+            )
+
+            if !sizeCalculation.selectedAppPaths.isEmpty {
+                Button {
+                    selectApps()
+                } label: {
+                    Label("Add Apps…", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
+                .disabled(sizeCalculation.isCalculating)
+            }
+        }
+    }
+
+    private var introCard: some View {
+        ArchifyCard {
+            VStack(spacing: 14) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    Text("Measure what you'd save")
+                        .font(.headline)
+                    measuringInfo
+                }
+                Text("Choose apps to see how much removing code for other Macs and compressing their files would save, measured file by file. Optimize Apps shows a quicker estimate.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    selectApps()
+                } label: {
+                    Label("Choose Apps…", systemImage: "plus")
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+        }
+    }
+
+    private var measuringInfo: some View {
+        ArchifyInfoButton(
+            title: "How it's measured",
+            message: "Archify reads each app's code to find the parts this \(architectureName(sizeCalculation.systemArch)) Mac doesn't use, "
+                + "and compresses every file in memory the same way Optimize Apps would. Nothing is written to disk and the apps aren't changed. "
+                + "Large apps can take a minute."
+        )
+    }
+
+    private var totalsCard: some View {
+        ArchifyCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 4) {
+                    Text("Optimizing would save")
+                        .font(.headline)
+                    measuringInfo
+                }
+                HStack(spacing: 24) {
+                    ArchifyMetric(
+                        title: "Total",
+                        value: sizeCalculation.humanReadableSize(totalThin + totalCompress),
+                        emphasis: .green
+                    )
+                    ArchifyMetric(title: "Code for other Macs", value: sizeCalculation.humanReadableSize(totalThin))
+                    ArchifyMetric(title: "Compressing", value: sizeCalculation.humanReadableSize(totalCompress))
                 }
             }
         }
+    }
+
+    private var appsCard: some View {
+        let count = sizeCalculation.selectedAppPaths.count
+        return ArchifyCard(
+            title: count == 1 ? "1 app" : "\(count) apps",
+            subtitle: hasResults
+                ? "Sorted by what each app would save."
+                : "Click Measure to see what each app would save.",
+            systemImage: "square.grid.2x2"
+        ) {
+            ArchifyRowList(data: orderedApps.map(MeasuredApp.init), fills: true) { app in
+                appRow(app.path)
+            }
+        }
+    }
+
+    private func appRow(_ path: String) -> some View {
+        let result = results[path]
+        return HStack(spacing: 10) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                .resizable()
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Text(result.map(breakdown) ?? "Not measured yet")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .help(path)
+
+            Spacer(minLength: 8)
+
+            if let result {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(result.thinSize + result.compressSize == 0
+                         ? "Nothing"
+                         : sizeCalculation.humanReadableSize(result.thinSize + result.compressSize))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(result.thinSize + result.compressSize == 0 ? Color.secondary : Color.green)
+                        .monospacedDigit()
+                    Text("of \(sizeCalculation.humanReadableSize(result.totalSize))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Button {
+                sizeCalculation.selectedAppPaths.removeAll { $0 == path }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.tertiary)
+            .disabled(sizeCalculation.isCalculating)
+            .help("Remove from the list")
+            .accessibilityLabel("Remove \(URL(fileURLWithPath: path).lastPathComponent)")
+        }
+        .padding(.vertical, 8)
+        .contextMenu {
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }
+        }
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(hasResults
+                     ? "Saves \(sizeCalculation.humanReadableSize(totalThin + totalCompress))"
+                     : "Ready to measure")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text("For this \(architectureName(sizeCalculation.systemArch)) Mac. Nothing is changed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Menu {
+                Picker("Apps' files measured at once", selection: $sizeCalculation.maxConcurrentProcesses) {
+                    ForEach([1, 2, 4, 8, 16], id: \.self) { count in
+                        Text("\(count)").tag(count)
+                    }
+                }
+            } label: {
+                Image(systemName: "speedometer")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("How many files are measured at once. More is faster but uses more of your Mac.")
+            .disabled(sizeCalculation.isCalculating)
+
+            Button {
+                sizeCalculation.calculateUnneededArchSizes()
+            } label: {
+                Label(hasResults ? "Measure Again" : "Measure", systemImage: "ruler")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+            .disabled(sizeCalculation.isCalculating)
+        }
+    }
+
+    private var results: [String: ScannedApp] {
+        Dictionary(sizeCalculation.results.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var hasResults: Bool {
+        sizeCalculation.showCalculationResult && !sizeCalculation.results.isEmpty
+    }
+
+    /// Measured apps by what they'd save, then the rest by name.
+    private var orderedApps: [String] {
+        let results = self.results
+        return sizeCalculation.selectedAppPaths.sorted { lhs, rhs in
+            let left = results[lhs].map { $0.thinSize + $0.compressSize }
+            let right = results[rhs].map { $0.thinSize + $0.compressSize }
+            switch (left, right) {
+            case let (left?, right?) where left != right: return left > right
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default:
+                return URL(fileURLWithPath: lhs).lastPathComponent
+                    .localizedCaseInsensitiveCompare(URL(fileURLWithPath: rhs).lastPathComponent) == .orderedAscending
+            }
+        }
+    }
+
+    private func breakdown(_ app: ScannedApp) -> String {
+        guard app.thinSize + app.compressSize > 0 else {
+            return "Already as small as it can be"
+        }
+        var parts: [String] = []
+        if app.thinSize > 0 {
+            parts.append("\(sizeCalculation.humanReadableSize(app.thinSize)) of code for other Macs")
+        }
+        if app.compressSize > 0 {
+            parts.append("\(sizeCalculation.humanReadableSize(app.compressSize)) by compressing")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var totalThin: UInt64 {
+        sizeCalculation.results.reduce(0) { $0 + $1.thinSize }
+    }
+
+    private var totalCompress: UInt64 {
+        sizeCalculation.results.reduce(0) { $0 + $1.compressSize }
     }
 
     private func architectureName(_ architecture: String) -> String {
         switch architecture {
-        case "arm64", "arm64e": return "Apple Silicon"
+        case "arm64", "arm64e": return "Apple silicon"
         case "x86_64": return "Intel"
         default: return architecture
         }
@@ -251,9 +304,14 @@ struct SizeCalculationView: View {
             ).sorted()
         }
     }
+}
 
-    private func removeApp(_ app: String) {
-        sizeCalculation.selectedAppPaths.removeAll { $0 == app }
+private struct MeasuredApp: Identifiable {
+    let path: String
+    var id: String { path }
+
+    init(_ path: String) {
+        self.path = path
     }
 }
 

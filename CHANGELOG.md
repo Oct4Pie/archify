@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.6.0
+
+### Applications
+
+- A new Applications page, replacing Installed Apps, shows how much space each app takes on your Mac, including its data, caches, and background items. It points out unused, Intel-only, and duplicate apps, and marks optimized apps and older copies. Items several apps share are listed as shared and counted once.
+- Uninstall and Reset open a review of exactly what will move to the Trash. Only items that belong to the app alone are selected, and items that may hold your documents are marked.
+- Apps, daemons, and helper tools in system folders, including App Store apps, can be removed with an administrator password.
+
+### Cleanup
+
+- A new Cleanup page finds data left behind by apps you removed, old disk images and installer packages in Downloads and on the Desktop, and files developer tools such as Xcode, the simulator, Homebrew, npm, and pip can make again.
+- Data that changed recently, comes from the same developer as an installed app, or may belong to a command-line tool is listed but not selected. Archify checks again that an app is still gone just before moving its data.
+- Leftovers you want to keep can be ignored, and you can list them again under Settings.
+- Everything moves to the Trash, so you can put it back.
+
+### Optimizing
+
+- Apps that thinning can't shrink, such as those built for one architecture, are stored with macOS transparent compression instead.
+- A speed slider sets how many cores optimizing uses.
+- Apps can be excluded from Optimize Apps and Languages.
+- Archify can optimize apps that have updated themselves again automatically when it opens. This is off by default.
+- Select apps in Finder and choose Services → Optimize with Archify to open them in Optimize Apps.
+- Each change is recorded on disk before files are swapped, so an app is put back as it was if Archify or the Mac stops in the middle.
+- Archify keeps a running total of the space it has saved.
+
+### Fixes
+
+- The main window keeps its size and position again.
+- When macOS can't start the helper, Archify registers it again instead of waiting.
+
 ## 1.5.1
 
 - Optimize Apps points out apps that have updated themselves since you optimized them, which usually puts back the code for other Macs, and optimizes them again in one step. It scans on opening once you have optimized apps. Apps optimized with 1.5.0 are recognized after their next optimization.

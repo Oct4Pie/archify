@@ -6,7 +6,8 @@ enum UtilityType: String, CaseIterable {
     case sizeCalculation = "Space Savings"
     case langCleaner = "Languages"
     case batchProcessor = "Optimize Apps"
-    case universalApps = "Installed Apps"
+    case applications = "Applications"
+    case leftovers = "Cleanup"
 
     var icon: String {
         switch self {
@@ -14,7 +15,8 @@ enum UtilityType: String, CaseIterable {
         case .sizeCalculation: return "externaldrive.badge.timemachine"
         case .langCleaner: return "globe"
         case .batchProcessor: return "square.stack.3d.up"
-        case .universalApps: return "square.grid.2x2"
+        case .applications: return "square.grid.2x2"
+        case .leftovers: return "trash"
         }
     }
 
@@ -23,32 +25,39 @@ enum UtilityType: String, CaseIterable {
         case .appProcessor:
             return "Create a smaller copy of one app"
         case .sizeCalculation:
-            return "Preview removable architecture data"
+            return "See exactly how much optimizing would save"
         case .langCleaner:
             return "Remove unused localization files"
         case .batchProcessor:
-            return "Trim selected installed apps in place"
-        case .universalApps:
-            return "Inspect app architecture compatibility"
+            return "Make installed apps smaller in place"
+        case .applications:
+            return "See everything each app stores on your Mac"
+        case .leftovers:
+            return "Remove leftovers, old installers, and developer caches"
         }
     }
 
     static let optimizeTools: [UtilityType] = [
-        .appProcessor,
-        .batchProcessor
+        .batchProcessor,
+        .appProcessor
+    ]
+
+    static let manageTools: [UtilityType] = [
+        .applications,
+        .leftovers
     ]
 
     static let utilityTools: [UtilityType] = [
         .sizeCalculation,
-        .langCleaner,
-        .universalApps
+        .langCleaner
     ]
 }
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var batchProcessing: BatchProcessing
     @ObservedObject private var helperAccess = HelperAccess.shared
-    @State private var selectedUtility: UtilityType? = .appProcessor
+    @State private var selectedUtility: UtilityType? = .batchProcessor
 
     var body: some View {
         NavigationView {
@@ -56,7 +65,7 @@ struct ContentView: View {
             mainContent
         }
         .navigationViewStyle(DoubleColumnNavigationViewStyle())
-        .frame(minWidth: 900, minHeight: 640)
+        .frame(minWidth: 900, idealWidth: 1080, minHeight: 640, idealHeight: 760)
         .onAppear(perform: configureWindow)
         .sheet(item: helperAccessIssue) { issue in
             HelperAccessSheet(issue: issue, access: helperAccess)
@@ -75,20 +84,21 @@ struct ContentView: View {
 
         window.minSize = NSSize(width: 900, height: 640)
 
-        // SwiftUI already saves and restores the window's frame under its own
-        // autosave name. Only size and center the window on first launch, so
-        // the position the user left it at is kept.
-        var autosaveName = window.frameAutosaveName
-        if autosaveName.isEmpty {
-            autosaveName = "ArchifyMainWindow"
-            _ = window.setFrameAutosaveName(autosaveName)
-        }
-        let savedFrame = UserDefaults.standard.string(
-            forKey: "NSWindow Frame \(autosaveName)"
-        )
-        if savedFrame == nil || !window.setFrameUsingName(autosaveName) {
-            window.setContentSize(NSSize(width: 1080, height: 760))
-            window.center()
+        // SwiftUI sizes the window after onAppear, so position it on the
+        // next turn of the run loop. Archify saves the frame itself: SwiftUI
+        // names its saved state after the app's view types and does not
+        // reliably restore it.
+        DispatchQueue.main.async {
+            let defaults = UserDefaults.standard
+            if let frame = defaults.string(forKey: WindowFrame.defaultsKey)
+                ?? WindowFrame.legacyFrame(in: defaults) {
+                window.setFrame(from: frame)
+            } else {
+                window.setContentSize(NSSize(width: 1080, height: 760))
+                window.center()
+            }
+            WindowFrame.removeLegacyState(from: defaults)
+            WindowFrame.track(window, in: defaults)
         }
     }
 
@@ -116,13 +126,17 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.top, 16)
-            .padding(.bottom, 12)
-
-            Divider()
+            .padding(.bottom, 6)
 
             List {
                 Section("OPTIMIZE") {
                     ForEach(UtilityType.optimizeTools, id: \.self) { utility in
+                        sidebarButton(for: utility)
+                    }
+                }
+
+                Section("MANAGE") {
+                    ForEach(UtilityType.manageTools, id: \.self) { utility in
                         sidebarButton(for: utility)
                     }
                 }
@@ -134,6 +148,10 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
+
+            Divider()
+
+            SpaceSavedFooter()
         }
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
     }
@@ -184,6 +202,50 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if selectedUtility != .batchProcessor {
+                UpdatedAppsBanner {
+                    selectedUtility = .batchProcessor
+                    batchProcessing.startCalculatingSizes()
+                }
+            }
+        }
+        .onAppear { UpdatedAppsCheck.shared.runOnce() }
+        .onReceive(FinderService.shared.$pendingApps) { _ in takeFinderApps() }
+        .onReceive(UpdatedAppsCheck.shared.$paths) { _ in optimizeUpdatedAppsIfWanted() }
+        .onChange(of: batchProcessing.isScanning) { isScanning in
+            // A scan lists the updated apps in Optimize Apps.
+            if isScanning { UpdatedAppsCheck.shared.dismiss() }
+            whenOptimizeAppsIsFree()
+        }
+        .onChange(of: batchProcessing.isProcessing) { _ in whenOptimizeAppsIsFree() }
+    }
+
+    /// Apps from Finder wait while Optimize Apps is busy, rather than being
+    /// turned away.
+    private func takeFinderApps() {
+        guard !batchProcessing.isBusy,
+              FinderService.shared.pendingApps != nil,
+              let apps = FinderService.shared.takePendingApps()
+        else { return }
+        batchProcessing.addFromFinder(apps)
+        selectedUtility = .batchProcessor
+    }
+
+    private func optimizeUpdatedAppsIfWanted() {
+        guard !batchProcessing.isBusy,
+              let paths = UpdatedAppsCheck.shared.takeForAutomaticOptimizing()
+        else { return }
+        UpdatedAppsCheck.shared.dismiss()
+        selectedUtility = .batchProcessor
+        batchProcessing.optimizeUpdatedApps(paths)
+    }
+
+    private func whenOptimizeAppsIsFree() {
+        DispatchQueue.main.async {
+            takeFinderApps()
+            optimizeUpdatedAppsIfWanted()
+        }
     }
 
     private var welcomeView: some View {
@@ -213,8 +275,56 @@ struct ContentView: View {
             LanguageCleanerView()
         case .batchProcessor:
             BatchProcessingView()
-        case .universalApps:
-            UniversalAppsView()
+        case .applications:
+            ApplicationsView()
+        case .leftovers:
+            LeftoversView()
+        }
+    }
+}
+
+/// Saves and restores the main window's frame.
+enum WindowFrame {
+    static let defaultsKey = "MainWindowFrame"
+    private static var observers: [NSObjectProtocol] = []
+
+    static func track(_ window: NSWindow, in defaults: UserDefaults) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = [
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.willCloseNotification
+        ].map { name in
+            NotificationCenter.default.addObserver(
+                forName: name,
+                object: window,
+                queue: .main
+            ) { _ in
+                guard !window.styleMask.contains(.fullScreen) else { return }
+                defaults.set(window.frameDescriptor, forKey: defaultsKey)
+            }
+        }
+    }
+
+    /// Archify 1.5.1 and earlier left saving the window to SwiftUI, which
+    /// named the saved state after the app's view types.
+    private static func isLegacyKey(_ key: String) -> Bool {
+        (key.hasPrefix("NSWindow Frame SwiftUI.WindowGroup<")
+            || key.hasPrefix("NSSplitView Subview Frames SwiftUI.WindowGroup<"))
+            && key.contains("archify.ContentView")
+    }
+
+    static func legacyFrame(in defaults: UserDefaults) -> String? {
+        defaults.dictionaryRepresentation()
+            .filter { $0.key.hasPrefix("NSWindow Frame ") && isLegacyKey($0.key) }
+            .sorted { $0.key < $1.key }
+            .compactMap { $0.value as? String }
+            .first
+    }
+
+    static func removeLegacyState(from defaults: UserDefaults) {
+        for key in defaults.dictionaryRepresentation().keys where isLegacyKey(key) {
+            defaults.removeObject(forKey: key)
         }
     }
 }
@@ -226,6 +336,7 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(LanguageCleaner())
             .environmentObject(BatchProcessing())
             .environmentObject(SizeCalculation())
-            .environmentObject(UniversalAppsViewModel())
+            .environmentObject(ApplicationsViewModel())
+            .environmentObject(LeftoversViewModel())
     }
 }

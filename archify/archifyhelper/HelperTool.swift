@@ -70,6 +70,18 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     
     func run() {
         NSLog("Helper tool started.")
+        // The Archify 1.4 helper accepts requests without an administrator
+        // password, so it goes as soon as this helper runs, before any
+        // request. Its paths are fixed, so this needs nothing from a client.
+        if !Self.isLegacyInstallation, Self.legacyHelperIsPresent {
+            let failures = Self.removeLegacyHelper()
+            NSLog(failures.isEmpty
+                  ? "Removed the legacy Archify Helper."
+                  : "Legacy Archify Helper removal incomplete: \(failures.joined(separator: "; "))")
+        }
+        // A change cut short when the helper last stopped, for example by a
+        // crash or a power loss, is put back before any new request.
+        applicationThinner.recoverStagedTransactions()
         self.listener.resume()
         activityQueue.async { self.scheduleIdleExitIfIdle() }
         RunLoop.current.run()
@@ -269,6 +281,10 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     }
 #endif
 
+    func ping(withReply reply: @escaping (String) -> Void) {
+        reply(Self.version)
+    }
+
     func removeLanguageResource(
         atPath path: String,
         authorization: Data,
@@ -313,6 +329,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     func thinApplication(
         atPath path: String,
         targetArchitecture: String,
+        parallelFiles: Int,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     ) {
@@ -337,7 +354,8 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         beginActivity(connection: false)
         applicationThinner.thinApplication(
             atPath: target.path,
-            targetArchitecture: targetArchitecture
+            targetArchitecture: targetArchitecture,
+            parallelFiles: parallelFiles
         ) { success, error in
             defer { self.endActivity(connection: false) }
             reply(success, error)
@@ -346,6 +364,95 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             } else {
                 NSLog("Failed to thin application %@: %@", target.path, error ?? "unknown error")
             }
+        }
+    }
+
+    func compressApplication(
+        atPath path: String,
+        parallelFiles: Int,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard isAuthorized(authorization) else {
+            reply(false, Self.notAuthorizedMessage)
+            NSLog("Rejected unauthorized application-compression request.")
+            return
+        }
+
+        guard let target = pathValidator.applicationTarget(path) else {
+            reply(false, "Only application bundles under /Applications may be compressed.")
+            NSLog("Rejected an application-compression request.")
+            return
+        }
+
+        beginActivity(connection: false)
+        applicationThinner.compressApplication(
+            atPath: target.path,
+            parallelFiles: parallelFiles
+        ) { success, error in
+            defer { self.endActivity(connection: false) }
+            reply(success, error)
+            NSLog(success ? "Compressed an application." : "Failed to compress an application.")
+        }
+    }
+
+    func moveItemToTrash(
+        atPath path: String,
+        authorization: Data,
+        withReply reply: @escaping (Bool, String?) -> Void
+    ) {
+        guard isAuthorized(authorization) else {
+            reply(false, Self.notAuthorizedMessage)
+            NSLog("Rejected unauthorized move-to-Trash request.")
+            return
+        }
+
+        // The item goes to the Trash of the user who asked, never root's.
+        guard let uid = NSXPCConnection.current()?.effectiveUserIdentifier,
+              uid != 0,
+              let account = getpwuid(uid),
+              let home = account.pointee.pw_dir.map({ String(cString: $0) })
+        else {
+            reply(false, "Archify could not find your Trash.")
+            NSLog("Rejected move-to-Trash request without a user.")
+            return
+        }
+
+        let ownApplication = Bundle.main.executablePath.flatMap(PrivilegedTrashRules.enclosingApplication)
+        guard let (target, kind) = PrivilegedTrashRules.target(
+            for: path,
+            excludedApplication: ownApplication
+        ) else {
+            reply(false, "Archify can only remove apps, and files they installed in /Library.")
+            NSLog("Rejected a move-to-Trash request.")
+            return
+        }
+
+        beginActivity(connection: false)
+        defer { endActivity(connection: false) }
+
+        // A launchd job is stopped by its label once its property list has
+        // moved, so a failed move never leaves it stopped but installed.
+        // The label is read before the move, from the folder only root can
+        // change, never from the copy in the user's Trash.
+        var jobTarget: String?
+        if case .launchdJob(let isDaemon) = kind,
+           let job = NSDictionary(contentsOfFile: target.path),
+           let label = job["Label"] as? String, !label.isEmpty, !label.contains("/"),
+           !label.lowercased().hasPrefix("com.apple.") {
+            jobTarget = (isDaemon ? "system/" : "gui/\(uid)/") + label
+        }
+        let outcome = SecureTrashMover().move(target, toTrashOfUser: uid, homeDirectory: home)
+        switch outcome {
+        case .moved(let trashedPath):
+            if let jobTarget {
+                _ = Self.runLaunchctl(["bootout", jobTarget])
+            }
+            NSLog("Moved an item to the Trash.")
+            reply(true, trashedPath)
+        case .failed(let message):
+            NSLog("Failed to move an item to the Trash: %@", message)
+            reply(false, message)
         }
     }
 
@@ -365,21 +472,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 
         beginActivity(connection: false)
         defer { endActivity(connection: false) }
-        var failures: [String] = []
-
-        // Stop the job first so launchd cannot relaunch it mid-removal.
-        // Every path here is fixed; nothing comes from the client.
-        _ = Self.runLaunchctl(["bootout", "system/\(HelperService.legacyLabel)"])
-        if Self.runLaunchctl(["print", "system/\(HelperService.legacyLabel)"]) == 0 {
-            failures.append("The legacy helper job is still loaded.")
-        }
-
-        for path in [
-            HelperService.legacyLaunchDaemonPath,
-            HelperService.legacyExecutablePath
-        ] where unlink(path) != 0 && errno != ENOENT {
-            failures.append("\(path): \(String(cString: strerror(errno)))")
-        }
+        let failures = Self.removeLegacyHelper()
 
         if failures.isEmpty {
             NSLog("Removed the legacy Archify Helper.")
@@ -389,6 +482,33 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             NSLog("Legacy Archify Helper removal incomplete: %@", detail)
             reply(false, detail)
         }
+    }
+
+    private static var legacyHelperIsPresent: Bool {
+        [HelperService.legacyLaunchDaemonPath, HelperService.legacyExecutablePath].contains {
+            var info = stat()
+            return lstat($0, &info) == 0
+        } || runLaunchctl(["print", "system/\(HelperService.legacyLabel)"]) == 0
+    }
+
+    /// Stops and deletes the legacy helper. Returns what failed.
+    private static func removeLegacyHelper() -> [String] {
+        var failures: [String] = []
+
+        // Stop the job first so launchd cannot relaunch it mid-removal.
+        // Every path here is fixed; nothing comes from the client.
+        _ = runLaunchctl(["bootout", "system/\(HelperService.legacyLabel)"])
+        if runLaunchctl(["print", "system/\(HelperService.legacyLabel)"]) == 0 {
+            failures.append("The legacy helper job is still loaded.")
+        }
+
+        for path in [
+            HelperService.legacyLaunchDaemonPath,
+            HelperService.legacyExecutablePath
+        ] where unlink(path) != 0 && errno != ENOENT {
+            failures.append("\(path): \(String(cString: strerror(errno)))")
+        }
+        return failures
     }
 
     private static func runLaunchctl(_ arguments: [String]) -> Int32 {

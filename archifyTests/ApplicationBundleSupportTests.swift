@@ -706,6 +706,57 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
     }
 
+    /// Older Sparkle keeps Autoupdate.app in a framework's Resources: it
+    /// has its own signature, and the outer seal also hashes its executable.
+    func testThinningSkipsExecutablesOfAppsKeptAsResources() throws {
+        let runner = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: runner.path)
+        let helper = appURL.appendingPathComponent("Contents/Resources/Helper.app", isDirectory: true)
+        let helperMacOS = helper.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: helperMacOS, withIntermediateDirectories: true)
+        let helperBinary = helperMacOS.appendingPathComponent("Helper")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: helperBinary.path)
+        try PropertyListSerialization.data(
+            fromPropertyList: [
+                "CFBundleExecutable": "Helper",
+                "CFBundleIdentifier": "test.archify.helper",
+                "CFBundlePackageType": "APPL"
+            ],
+            format: .xml,
+            options: 0
+        ).write(to: helper.appendingPathComponent("Contents/Info.plist"))
+        try writeTestAppInfoPlist(executableName: "Runner")
+        XCTAssertTrue(sign(helper.path))
+        XCTAssertTrue(sign(appURL.path))
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+        let helperBefore = try Data(contentsOf: helperBinary)
+
+        XCTAssertTrue(
+            SealedResourceIndex(applicationPath: appURL.path).isSealedResource(helperBinary.path)
+        )
+        let result = try thin()
+
+        XCTAssertEqual(result.changedPaths, [runner.path], result.error ?? "")
+        XCTAssertEqual(try Data(contentsOf: helperBinary), helperBefore)
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+    }
+
+    /// Signs one bundle without signing what's inside it.
+    private func sign(_ path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--force", "--sign", "-", path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
     func testThinningForResignIncludesBinariesSealedAsResources() throws {
         let (runner, resource) = try makeSignedAppWithSealedResource()
         let target = ProcessInfo.processInfo.machineArchitecture
@@ -857,6 +908,80 @@ final class ApplicationThinnerTests: XCTestCase {
         }
     }
 
+    func testCompressingAWholeAppKeepsItsContentsAndSignature() throws {
+        let runner = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: runner.path)
+        let resources = appURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+
+        let text = Data(String(repeating: "{\"key\": \"value\"}\n", count: 20_000).utf8)
+        let json = resources.appendingPathComponent("data.json")
+        try text.write(to: json)
+        var generator = SystemRandomNumberGenerator()
+        let noise = Data((0..<(200 * 1024)).map { _ in UInt8.random(in: 0...255, using: &generator) })
+        let random = resources.appendingPathComponent("random.bin")
+        try noise.write(to: random)
+        let linked = resources.appendingPathComponent("linked.txt")
+        try text.write(to: linked)
+        try FileManager.default.linkItem(
+            at: linked,
+            to: resources.appendingPathComponent("linked-again.txt")
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: resources.appendingPathComponent("alias.json").path,
+            withDestinationPath: "data.json"
+        )
+        try writeTestAppInfoPlist(executableName: "Runner")
+        XCTAssertTrue(signTestApp())
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+
+        let result = try compress()
+
+        XCTAssertTrue(result.success, result.error ?? "unknown error")
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: json.path))
+        XCTAssertEqual(try Data(contentsOf: json), text)
+        // Incompressible and hard-linked files are left as they were.
+        XCTAssertFalse(TransparentCompression.isCompressed(atPath: random.path))
+        XCTAssertEqual(try Data(contentsOf: random), noise)
+        XCTAssertFalse(TransparentCompression.isCompressed(atPath: linked.path))
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(
+                atPath: resources.appendingPathComponent("alias.json").path
+            ),
+            "data.json"
+        )
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true))
+        XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
+
+        // A second run finds nothing left to do.
+        XCTAssertTrue(try compress().success)
+    }
+
+    func testCompressingAnUnsignedAppNeedsNoSignature() throws {
+        let file = appURL.appendingPathComponent("Contents/notes.txt")
+        let text = Data(String(repeating: "archify ", count: 10_000).utf8)
+        try text.write(to: file)
+
+        let result = try compress()
+
+        XCTAssertTrue(result.success, result.error ?? "unknown error")
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: file), text)
+    }
+
+    private func compress() throws -> (success: Bool, error: String?) {
+        let completion = expectation(description: "compress application")
+        var success = false
+        var error: String?
+        ApplicationThinner().compressApplication(atPath: appURL.path) { result, resultError in
+            success = result
+            error = resultError
+            completion.fulfill()
+        }
+        wait(for: [completion], timeout: 20)
+        return (success, error)
+    }
+
     /// The sandbox without symbolic links (`/var` is one), as trusted
     /// staging requires real paths.
     private func realSandboxURL() throws -> URL {
@@ -994,6 +1119,99 @@ final class ApplicationThinnerTests: XCTestCase {
     }
 }
 
+final class CompressionEstimateTests: XCTestCase {
+    private var sandboxURL: URL!
+
+    override func setUpWithError() throws {
+        sandboxURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("archify-estimate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandboxURL, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: sandboxURL)
+    }
+
+    private func allocatedSize(_ url: URL) -> UInt64 {
+        var info = stat()
+        XCTAssertEqual(lstat(url.path, &info), 0)
+        return UInt64(info.st_blocks) * 512
+    }
+
+    func testMeasuredEstimateMatchesWhatCompressionSaves() throws {
+        let file = sandboxURL.appendingPathComponent("data.json")
+        try Data(String(repeating: "{\"name\": \"archify\", \"n\": 12345}\n", count: 30_000).utf8)
+            .write(to: file)
+        let before = allocatedSize(file)
+        let size = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber).uint64Value
+
+        let estimate = CompressionEstimate.measured.savings(
+            atPath: file.path,
+            isMachO: false,
+            allocatedSize: before,
+            keptBytes: size
+        )
+        XCTAssertEqual(TransparentCompression.compressFile(atPath: file.path), .compressed)
+        let actual = before - allocatedSize(file)
+
+        XCTAssertGreaterThan(estimate, 0)
+        // Within a couple of disk blocks.
+        XCTAssertLessThanOrEqual(abs(Int64(estimate) - Int64(actual)), 8192, "estimate \(estimate), actual \(actual)")
+    }
+
+    func testMeasuredEstimateIsZeroForFilesThatWouldNotShrink() throws {
+        let random = sandboxURL.appendingPathComponent("random.bin")
+        var generator = SystemRandomNumberGenerator()
+        try Data((0..<(300 * 1024)).map { _ in UInt8.random(in: 0...255, using: &generator) }).write(to: random)
+        XCTAssertEqual(
+            CompressionEstimate.measured.savings(
+                atPath: random.path, isMachO: false,
+                allocatedSize: allocatedSize(random), keptBytes: 300 * 1024
+            ),
+            0
+        )
+    }
+
+    func testEstimatesScaleWithWhatThinningKeeps() throws {
+        let file = sandboxURL.appendingPathComponent("notes.txt")
+        try Data(String(repeating: "archify ", count: 100_000).utf8).write(to: file)
+        let allocated = allocatedSize(file)
+        let whole = CompressionEstimate.measured.savings(
+            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 800_000
+        )
+        let half = CompressionEstimate.measured.savings(
+            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 400_000
+        )
+        XCTAssertEqual(Double(half), Double(whole) / 2, accuracy: Double(whole) * 0.01)
+    }
+
+    func testTypicalSavingsByKindOfFile() {
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/App", isMachO: true), 0.55)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/main.JS", isMachO: false), 0.65)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/movie.mov", isMachO: false), 0)
+        XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/icon.png", isMachO: false), 0.05)
+        XCTAssertEqual(
+            CompressionEstimate.byType.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+            ),
+            65_000
+        )
+        // Savings under a disk block aren't worth counting.
+        XCTAssertEqual(
+            CompressionEstimate.byType.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 6_000, keptBytes: 6_000
+            ),
+            0
+        )
+        XCTAssertEqual(
+            CompressionEstimate.none.savings(
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+            ),
+            0
+        )
+    }
+}
+
 final class LanguageProtectionTests: XCTestCase {
     func testLanguageCodeNormalizesRegionsScriptsAndLegacyNames() {
         XCTAssertEqual(LanguageProtection.languageCode("en_GB"), "en")
@@ -1063,5 +1281,163 @@ final class LanguageProtectionTests: XCTestCase {
             LanguageProtection.developmentLanguageCode(inApplication: appURL.path),
             "fr"
         )
+    }
+}
+
+final class TransactionRecoveryTests: XCTestCase {
+    private var root: URL!
+    private var app: URL!
+    private var defaults: UserDefaults!
+    private var registry: TransactionRegistry!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: TrashPolicy.realPath(NSTemporaryDirectory())!)
+            .appendingPathComponent("TransactionRecoveryTests-\(UUID().uuidString)", isDirectory: true)
+        app = root.appendingPathComponent("Example.app", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true
+        )
+        defaults = UserDefaults(suiteName: "TransactionRecoveryTests-\(UUID().uuidString)")
+        registry = TransactionRegistry(defaults: defaults)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func identity(_ url: URL) throws -> (device: UInt64, inode: UInt64) {
+        let id = try XCTUnwrap(FileSystemUtilities.identity(atPath: url.path))
+        return (id.device, id.inode)
+    }
+
+    /// A transaction directory as a commit leaves it after swapping the
+    /// first `swapped` of `names`, with its record.
+    private func interruptedTransaction(
+        _ names: [String],
+        swapped: Int,
+        marker: Bool = true,
+        record: Bool = true
+    ) throws -> URL {
+        let transaction = root.appendingPathComponent(ApplicationThinner.transactionPrefix + UUID().uuidString)
+        try FileManager.default.createDirectory(at: transaction, withIntermediateDirectories: false)
+        if marker {
+            FileManager.default.createFile(atPath: transaction.appendingPathComponent("archify-transaction").path, contents: Data())
+        }
+        var entries: [[String: Any]] = []
+        for (index, name) in names.enumerated() {
+            let original = app.appendingPathComponent("Contents/MacOS/\(name)")
+            try Data("original \(name)".utf8).write(to: original)
+            let prepared = transaction.appendingPathComponent("prepared-\(name)")
+            try Data("thinned \(name)".utf8).write(to: prepared)
+            let originalID = try identity(original)
+            let preparedID = try identity(prepared)
+            entries.append([
+                "relativePath": "Contents/MacOS/\(name)", "backupName": "prepared-\(name)",
+                "originalDevice": originalID.device, "originalInode": originalID.inode,
+                "replacementDevice": preparedID.device, "replacementInode": preparedID.inode
+            ])
+            if index < swapped {
+                XCTAssertEqual(renamex_np(prepared.path, original.path, UInt32(RENAME_SWAP)), 0)
+            }
+        }
+        if record {
+            let appID = try identity(app)
+            let manifest: [String: Any] = [
+                "applicationPath": app.path, "applicationDevice": appID.device,
+                "applicationInode": appID.inode, "entries": entries
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: manifest, format: .binary, options: 0)
+            try data.write(to: transaction.appendingPathComponent("transaction.plist"))
+        }
+        registry.add(transaction)
+        return transaction
+    }
+
+    private func contents(_ name: String) throws -> String {
+        try String(contentsOf: app.appendingPathComponent("Contents/MacOS/\(name)"), encoding: .utf8)
+    }
+
+    func testPutsBackEverySwappedFileOfAnInterruptedCommit() throws {
+        let transaction = try interruptedTransaction(["one", "two", "three"], swapped: 2)
+        XCTAssertEqual(try contents("one"), "thinned one")
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertEqual(try contents("two"), "original two")
+        XCTAssertEqual(try contents("three"), "original three")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+        XCTAssertTrue(registry.paths.isEmpty)
+    }
+
+    func testRemovesATransactionWithNoRecordWithoutTouchingTheApp() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 0, record: false)
+
+        XCTAssertTrue(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+    }
+
+    func testLeavesDirectoriesFromOlderVersionsAlone() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1, marker: false)
+
+        XCTAssertFalse(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: transaction.path))
+        XCTAssertEqual(try contents("one"), "thinned one")
+    }
+
+    func testDoesNotTouchAnAppReplacedSinceTheCrash() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        // An update replaced the whole app.
+        try FileManager.default.removeItem(at: app)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Data("updated one".utf8).write(to: app.appendingPathComponent("Contents/MacOS/one"))
+
+        XCTAssertTrue(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "updated one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+    }
+
+    func testKeepsTheTransactionWhenAFileChangedSince() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        try FileManager.default.removeItem(at: file)
+        try Data("something else".utf8).write(to: file)
+
+        XCTAssertFalse(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+
+        XCTAssertEqual(try contents("one"), "something else")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: transaction.appendingPathComponent("prepared-one").path))
+        XCTAssertEqual(registry.paths, [transaction.path])
+    }
+
+    func testRemovesUnfinishedCopies() throws {
+        let staging = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "abc")
+        try FileManager.default.createDirectory(at: staging.appendingPathComponent("Half.app"), withIntermediateDirectories: true)
+        registry.add(staging)
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        XCTAssertTrue(registry.paths.isEmpty)
+    }
+
+    func testCompletedTransactionsLeaveNothingToRecover() throws {
+        let binary = app.appendingPathComponent("Contents/MacOS/data")
+        try Data(repeating: 0x41, count: 200_000).write(to: binary)
+        let done = expectation(description: "compress")
+        ApplicationThinner(registry: registry).compressApplication(atPath: app.path) { success, error in
+            XCTAssertTrue(success, error ?? "")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 20)
+
+        XCTAssertTrue(registry.paths.isEmpty)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0.hasPrefix(ApplicationThinner.transactionPrefix) }
+        XCTAssertEqual(leftovers, [])
     }
 }

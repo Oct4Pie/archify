@@ -88,6 +88,11 @@ struct SettingsRootView: View {
                     Label("Helper", systemImage: "lock.shield")
                 }
 
+            ExclusionsSettingsView()
+                .tabItem {
+                    Label("Exclusions", systemImage: "hand.raised")
+                }
+
             AboutSettingsView()
                 .tabItem {
                     Label("About", systemImage: "info.circle")
@@ -99,6 +104,8 @@ struct SettingsRootView: View {
 
 struct UpdateSettingsView: View {
     @ObservedObject var updateManager: UpdateManager
+    @AppStorage(UpdatedAppsCheck.enabledKey) private var checksOptimizedApps = true
+    @AppStorage(UpdatedAppsCheck.optimizesKey) private var optimizesUpdatedApps = false
 
     var body: some View {
         ScrollView {
@@ -139,6 +146,33 @@ struct UpdateSettingsView: View {
                     }
                 }
 
+                ArchifyCard(
+                    title: "Optimized apps",
+                    subtitle: "Apps that update themselves can put back the code for other Macs.",
+                    systemImage: "square.stack.3d.up"
+                ) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(
+                            "Tell me when optimized apps have updated",
+                            isOn: $checksOptimizedApps
+                        )
+                        Text("Archify checks the apps you optimized each time it opens. It doesn't go online or run in the background.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Toggle(
+                            "Optimize them again automatically",
+                            isOn: $optimizesUpdatedApps
+                        )
+                        .disabled(!checksOptimizedApps)
+                        .padding(.top, 6)
+                        Text("When Archify opens, it optimizes updated apps again with the options set in Optimize Apps. Apps that are open are left for you. Apps in /Applications may need your administrator password.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             .padding(24)
         }

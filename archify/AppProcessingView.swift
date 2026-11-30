@@ -167,6 +167,19 @@ struct AppProcessingView: View {
                     kind: .warning
                 )
             }
+
+            Divider()
+
+            ArchifyOptionToggle(
+                title: "Compress app files",
+                info: "Stores the copy's files compressed, the same way macOS stores its own apps. "
+                    + "The copy opens just as before and macOS reads its files without you noticing. "
+                    + "If you move the copy to another drive, zip it, or back it up, it's full size there.",
+                isOn: $appState.compressCopy
+            )
+            .disabled(appState.isProcessing)
+
+            ArchifySpeedControl()
         }
     }
 

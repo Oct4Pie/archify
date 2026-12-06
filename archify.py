@@ -299,14 +299,15 @@ def is_universal(path, target_arch):
     return preferred_architecture(get_architectures(path), target_arch)
 
 
-def has_valid_code_signature(path, deep=False):
+def has_valid_code_signature(path, deep=False, strict=True):
     arguments = [
         CODESIGN,
         "--verify",
-        "--strict",
         "--all-architectures",
         "--verbose=0",
     ]
+    if strict:
+        arguments.append("--strict")
     if deep:
         arguments.append("--deep")
     arguments.append(path)
@@ -638,24 +639,34 @@ class SealedResourceIndex:
         return os.path.join(directory, "_CodeSignature", "CodeResources")
 
 
-def signature_requirements(app, will_resign):
-    """Whether the app's signature must stay valid, and whether deeply.
+# (deep, strict) codesign checks, strongest first. --strict also rejects
+# extra metadata, such as the Finder flag Chromium's updater leaves on a
+# framework; macOS still opens such an app.
+SIGNATURE_CHECKS = ((True, True), (True, False), (False, True), (False, False))
 
-    Returns ``(required, deep)``. Nothing is required when the caller
-    re-signs the whole app afterwards.
+
+def signature_baseline(app, will_resign):
+    """The strongest ``(deep, strict)`` check the app's signature passes,
+    which it must still pass after thinning.
+
+    None when the caller re-signs the whole app afterwards, or when the
+    signature fails every check already.
     """
     if will_resign:
-        return False, False
-    deep = has_valid_code_signature(str(app), deep=True)
-    return deep or has_valid_code_signature(str(app)), deep
+        return None
+    for deep, strict in SIGNATURE_CHECKS:
+        if has_valid_code_signature(str(app), deep=deep, strict=strict):
+            return deep, strict
+    return None
 
 
-def plan_thinning(app, target_arch, keep_signature_valid):
+def plan_thinning(app, target_arch, keep_signature):
     """The universal binaries thinning would change, as sorted
     ``(path, architecture to keep)`` pairs. Binaries sealed as resources
-    are left out when the signature must stay valid."""
+    are left out when the signature is kept, even if it fails a check
+    already: changing them would break it for good."""
     sealed_resources = (
-        SealedResourceIndex(app) if keep_signature_valid else None
+        SealedResourceIndex(app) if keep_signature else None
     )
     planned = []
     for root, directories, files in os.walk(
@@ -689,10 +700,11 @@ def dry_run(app_path, target_arch, will_resign):
     app = Path(app_path).expanduser().resolve(strict=True)
     if app.suffix.lower() != ".app" or not app.is_dir():
         raise RuntimeError(f"Input is not an application bundle: {app}")
-    required, _ = signature_requirements(app, will_resign)
     removable_total = 0
     Log.append(f"\n{app.name}")
-    for file_path, architecture in plan_thinning(app, target_arch, required):
+    for file_path, architecture in plan_thinning(
+        app, target_arch, keep_signature=not will_resign
+    ):
         slices = get_mach_slices(file_path) or []
         removable = sum(
             size for name, size in slices if name != architecture
@@ -718,7 +730,8 @@ def thin_app_transactionally(app_path, target_arch, will_resign=False, compress=
 
     Unless the caller re-signs the whole app afterwards (``will_resign``),
     binaries sealed as resources are skipped in signed apps and the result
-    is rolled back if the existing signature no longer verifies. Thinned
+    is rolled back if the signature no longer passes the checks it passed
+    before. Thinned
     binaries are stored compressed unless ``compress`` is false.
     """
     app = Path(app_path).expanduser().resolve(strict=True)
@@ -730,13 +743,10 @@ def thin_app_transactionally(app_path, target_arch, will_resign=False, compress=
     )
     transaction_directory.chmod(0o700)
 
-    (
-        require_signature_validation,
-        require_deep_signature_validation,
-    ) = signature_requirements(app, will_resign)
+    baseline = signature_baseline(app, will_resign)
     # Snapshot candidates before creating staging files so we never discover
     # Archify's own temporary output during the same traversal.
-    planned = plan_thinning(app, target_arch, require_signature_validation)
+    planned = plan_thinning(app, target_arch, keep_signature=not will_resign)
     prepared = []
     try:
         for file_path, architecture in planned:
@@ -796,9 +806,10 @@ def thin_app_transactionally(app_path, target_arch, will_resign=False, compress=
             f"{recovery}{suffix}"
         ) from error
 
-    if require_signature_validation and not has_valid_code_signature(
+    if baseline and not has_valid_code_signature(
         str(app),
-        deep=require_deep_signature_validation,
+        deep=baseline[0],
+        strict=baseline[1],
     ):
         rollback_errors = []
         for original, backup_path in reversed(committed):
@@ -1646,7 +1657,7 @@ def main():
             and not args.no_sign
             and changed_paths
             and not args.codesign
-            and has_valid_code_signature(output_app_dir)
+            and has_valid_code_signature(output_app_dir, strict=False)
         ):
             # Thinning kept the original signature valid; re-signing with
             # ldid would only replace it with an ad-hoc one.

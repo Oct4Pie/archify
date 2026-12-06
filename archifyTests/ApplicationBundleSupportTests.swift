@@ -51,6 +51,47 @@ final class ApplicationCopierTests: XCTestCase {
         )
     }
 
+    /// Some apps ship their folders read-only. The copy must still be
+    /// moved into place, keep those permissions, and leave nothing behind.
+    func testCopiesAnAppWhoseFoldersAreReadOnly() throws {
+        for folder in ["Contents/MacOS", "Contents", ""] {
+            XCTAssertEqual(chmod(sourceURL.appendingPathComponent(folder).path, 0o555), 0)
+        }
+        defer { ApplicationCopier.removeStagingFolder(at: sandboxURL) }
+
+        let copiedPath = try ApplicationCopier().copyApplication(
+            from: sourceURL.path,
+            toDirectory: outputURL.path
+        )
+
+        XCTAssertEqual(
+            try Data(contentsOf: URL(fileURLWithPath: copiedPath)
+                .appendingPathComponent("Contents/MacOS/Runner")),
+            Data("payload".utf8)
+        )
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: copiedPath)[.posixPermissions] as? Int,
+            0o555
+        )
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: outputURL.path),
+            ["Source.app"]
+        )
+    }
+
+    func testRemovesAStagingFolderWithReadOnlyFolders() throws {
+        let staging = outputURL.appendingPathComponent(ApplicationCopier.stagingPrefix + "test")
+        let inner = staging.appendingPathComponent("Copy.app/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try Data("payload".utf8).write(to: inner.appendingPathComponent("file"))
+        XCTAssertEqual(chmod(inner.path, 0o555), 0)
+        XCTAssertEqual(chmod(inner.deletingLastPathComponent().path, 0o555), 0)
+
+        ApplicationCopier.removeStagingFolder(at: staging)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
     func testKeepBothSavesUnderANewNameWithoutTouchingTheExistingCopy() throws {
         let copier = ApplicationCopier()
         let first = try copier.copyApplication(from: sourceURL.path, toDirectory: outputURL.path)
@@ -313,6 +354,34 @@ final class LanguageResourceDiscoveryTests: XCTestCase {
             resources["fr"],
             [french.standardized.resolvingSymlinksInPath().path]
         )
+    }
+
+    /// Sparkle ships fr_CA.lproj as a link to fr.lproj. Removing fr.lproj
+    /// would leave the link broken, which macOS rejects.
+    func testKeepsLanguageFoldersALinkPointsTo() throws {
+        let resourcesURL = appURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        for language in ["fr", "de", "pt_BR"] {
+            try FileManager.default.createDirectory(
+                at: resourcesURL.appendingPathComponent("\(language).lproj"),
+                withIntermediateDirectories: true
+            )
+        }
+        try FileManager.default.createSymbolicLink(
+            atPath: resourcesURL.appendingPathComponent("fr_CA.lproj").path,
+            withDestinationPath: "fr.lproj"
+        )
+        try Data("help".utf8).write(
+            to: resourcesURL.appendingPathComponent("pt_BR.lproj/Help.strings")
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: resourcesURL.appendingPathComponent("Help.strings").path,
+            withDestinationPath: "pt_BR.lproj/Help.strings"
+        )
+
+        let resources = LanguageResourceDiscovery()
+            .languageResources(inApplication: appURL.path)
+
+        XCTAssertEqual(Set(resources.keys), ["de"])
     }
 
     func testOffersOnlyLanguageFoldersTheSignatureLetsGo() throws {
@@ -706,6 +775,31 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
     }
 
+    /// Chromium's updater leaves a Finder flag on its framework, which
+    /// `codesign --strict` rejects though macOS still opens the app. The
+    /// signature must be kept all the same.
+    func testThinningKeepsASignatureOnlyStrictCheckingRejects() throws {
+        let (runner, resource) = try makeSignedAppWithSealedResource()
+        let resourceBefore = try Data(contentsOf: resource)
+        var finderInfo = [UInt8](repeating: 0, count: 32)
+        finderInfo[10...13] = [0xFF, 0xFF, 0xFF, 0xFF]
+        XCTAssertEqual(
+            setxattr(appURL.path, "com.apple.FinderInfo", finderInfo, finderInfo.count, 0, 0),
+            0
+        )
+        XCTAssertFalse(hasValidCodeSignature(appURL.path, deep: true))
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true, strict: false))
+
+        let result = try thin(
+            signaturePolicy: .preserve,
+            target: ProcessInfo.processInfo.machineArchitecture
+        )
+
+        XCTAssertEqual(result.changedPaths, [runner.path], result.error ?? "")
+        XCTAssertEqual(try Data(contentsOf: resource), resourceBefore)
+        XCTAssertTrue(hasValidCodeSignature(appURL.path, deep: true, strict: false))
+    }
+
     /// Older Sparkle keeps Autoupdate.app in a framework's Resources: it
     /// has its own signature, and the outer seal also hashes its executable.
     func testThinningSkipsExecutablesOfAppsKeptAsResources() throws {
@@ -969,6 +1063,31 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), text)
     }
 
+    /// Homebrew installs libraries read-only, and apps that bundle them
+    /// keep that. They must not stop the rest of the app being compressed.
+    func testCompressingLeavesReadOnlyFilesAloneAndCompressesTheRest() throws {
+        let text = Data(String(repeating: "archify ", count: 10_000).utf8)
+        let notes = appURL.appendingPathComponent("Contents/notes.txt")
+        let library = appURL.appendingPathComponent("Contents/library.txt")
+        try text.write(to: notes)
+        try text.write(to: library)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: library.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: library.path)
+        }
+
+        let result = try compress()
+
+        XCTAssertTrue(result.success, result.error ?? "unknown error")
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: notes.path))
+        XCTAssertFalse(TransparentCompression.isCompressed(atPath: library.path))
+        XCTAssertEqual(try Data(contentsOf: library), text)
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: library.path)[.posixPermissions] as? Int,
+            0o444
+        )
+    }
+
     private func compress() throws -> (success: Bool, error: String?) {
         let completion = expectation(description: "compress application")
         var success = false
@@ -1043,16 +1162,19 @@ final class ApplicationThinnerTests: XCTestCase {
 
     private func hasValidCodeSignature(
         _ path: String,
-        deep: Bool = false
+        deep: Bool = false,
+        strict: Bool = true
     ) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         var arguments = [
             "--verify",
-            "--strict",
             "--all-architectures",
             "--verbose=0"
         ]
+        if strict {
+            arguments.append("--strict")
+        }
         if deep {
             arguments.append("--deep")
         }

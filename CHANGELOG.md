@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1
+
+- Optimizing with Preserve signature no longer leaves apps such as Microsoft Edge and Google Chrome "damaged and can't be opened" after they have updated themselves. Signed files are left alone unless the signature stays exactly as valid as before.
+- Languages no longer removes a language folder that another one links to, such as French for Canadian French in apps that use Sparkle, which made macOS reject apps like iTerm and Telegram.
+- Optimized copies are no longer stopped by read-only files or folders, which some apps ship with. Leftover folders from a failed copy are removed.
+- The command-line tool keeps signatures the same way.
+
 ## 1.6.0
 
 ### Applications

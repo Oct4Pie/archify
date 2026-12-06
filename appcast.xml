@@ -9,6 +9,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <description>Stable Archify updates</description>
         <language>en</language>
         <item>
+            <title>1.6.1</title>
+            <pubDate>Sat, 05 Dec 2026 20:11:13 -0800</pubDate>
+            <link>https://github.com/Oct4Pie/archify/releases/tag/v1.6.1</link>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>1.6.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Oct4Pie/archify/releases/download/v1.6.1/Archify-1.6.1.zip" length="5168293" type="application/octet-stream" sparkle:edSignature="+saCc4gN65ZXBEwXRIkynMlaXR9uFd93rGdZh4dJaiEE6KH1enCbD6bo1EjMZqR2q7JNXJYgD5DteM8fVjghCg=="/>
+        </item>
+        <item>
             <title>1.6.0</title>
             <pubDate>Sun, 29 Nov 2026 17:51:54 -0800</pubDate>
             <link>https://github.com/Oct4Pie/archify/releases/tag/v1.6.0</link>
@@ -38,6 +47,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: R/d+Ijj8C0WDgrJZbmGlfK4LsAVCATCtDN3vfHR76UTHmmTXeEnuZsZfndZ8cmONy2yDnryjhuyz9bGoKMaUAA==
-length: 2648
+edSignature: YiSv5DRqeyfaCMl7VnivM6SyGEABH4EcJpGm+S5t+2jzBaqaDwMkb0iaOiRv7u1gbRe2QdWNdVv/9so/0E5KBg==
+length: 3327
 -->

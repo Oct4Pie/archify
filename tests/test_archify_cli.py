@@ -637,6 +637,37 @@ class ArchifyCLITests(unittest.TestCase):
             archify.has_valid_code_signature(str(app), deep=True)
         )
 
+    def test_thinning_keeps_a_signature_only_strict_checking_rejects(self):
+        # Chromium's updater leaves this Finder flag on its framework.
+        app, runner, resource = self.make_signed_app_with_sealed_resource()
+        resource_before = resource.read_bytes()
+        subprocess.run(
+            [
+                "/usr/bin/xattr",
+                "-wx",
+                "com.apple.FinderInfo",
+                "00000000000000000000FFFFFFFF0000" + "0" * 32,
+                str(app),
+            ],
+            check=True,
+        )
+        self.assertFalse(
+            archify.has_valid_code_signature(str(app), deep=True)
+        )
+        self.assertTrue(
+            archify.has_valid_code_signature(str(app), deep=True, strict=False)
+        )
+
+        changed = archify.thin_app_transactionally(
+            str(app), archify.machine_architecture()
+        )
+
+        self.assertEqual(changed, [str(runner.resolve())])
+        self.assertEqual(resource.read_bytes(), resource_before)
+        self.assertTrue(
+            archify.has_valid_code_signature(str(app), deep=True, strict=False)
+        )
+
     def test_thinning_for_resign_includes_sealed_resources(self):
         app, runner, resource = self.make_signed_app_with_sealed_resource()
         target = archify.machine_architecture()

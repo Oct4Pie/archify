@@ -58,6 +58,34 @@ struct ApplicationCopier {
 
     static let stagingPrefix = ".archify-copy-"
 
+    /// Removes a staging folder, including a copy whose folders are
+    /// read-only, as some apps' are.
+    static func removeStagingFolder(at url: URL) {
+        if (try? FileManager.default.removeItem(at: url)) != nil {
+            return
+        }
+        makeFoldersChangeable(atPath: url.path)
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Lets the owner change every folder at and under `path`, without
+    /// following links.
+    private static func makeFoldersChangeable(atPath path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+            return
+        }
+        if info.st_mode & S_IRWXU != S_IRWXU {
+            _ = chmod(path, (info.st_mode & 0o7777) | S_IRWXU)
+        }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else {
+            return
+        }
+        for name in names {
+            makeFoldersChangeable(atPath: (path as NSString).appendingPathComponent(name))
+        }
+    }
+
     /// Copies the app into `outputDirectory`, as `name` when given (for
     /// example "Example 2.app" to keep an existing copy), otherwise under
     /// its own name. Never overwrites anything.
@@ -160,7 +188,7 @@ struct ApplicationCopier {
             )
         }
         defer {
-            try? fileManager.removeItem(at: stagingURL)
+            Self.removeStagingFolder(at: stagingURL)
             registry?.remove(stagingURL)
         }
         let stagedURL = stagingURL.appendingPathComponent(
@@ -217,11 +245,31 @@ struct ApplicationCopier {
             )
         }
 
+        // Moving a folder to another parent needs write permission on the
+        // folder itself, which some apps don't give their owner. Lend it
+        // for the move, then put the app's permissions back.
+        var stagedInfo = stat()
+        guard lstat(stagedURL.path, &stagedInfo) == 0 else {
+            throw copyError(5, "Copy completed without a valid destination app bundle.")
+        }
+        let originalMode = stagedInfo.st_mode & 0o7777
+        let lendsWrite = originalMode & S_IWUSR == 0
+        if lendsWrite {
+            _ = chmod(stagedURL.path, originalMode | S_IWUSR)
+        }
         let renameStatus = stagedURL.path.withCString { from in
             checkedOutputURL.path.withCString { to in
                 renamex_np(from, to, UInt32(RENAME_EXCL))
             }
         }
+        let renameError = errno
+        if lendsWrite {
+            _ = chmod(
+                renameStatus == 0 ? checkedOutputURL.path : stagedURL.path,
+                originalMode
+            )
+        }
+        errno = renameError
         guard renameStatus == 0 else {
             if errno == EEXIST {
                 throw copyError(
@@ -362,13 +410,23 @@ struct LanguageResourceDiscovery {
         // Only offer folders the code signature lets go; removing a folder
         // the seal requires would make the app fail signature checks.
         let sealedResources = SealedResourceIndex(applicationPath: appRoot)
+        // Folders a link in the app points into, such as Sparkle's
+        // fr_CA.lproj -> fr.lproj. Removing one leaves the link broken,
+        // and macOS then rejects the app's signature.
+        var linkedFolders = Set<String>()
 
         for case let url as URL in enumerator {
-            guard url.pathExtension.lowercased() == "lproj" else { continue }
-
             let values = try? url.resourceValues(
                 forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
             )
+            if values?.isSymbolicLink == true {
+                if let folder = languageFolder(linkedFrom: url) {
+                    linkedFolders.insert(folder)
+                }
+                continue
+            }
+            guard url.pathExtension.lowercased() == "lproj" else { continue }
+
             guard values?.isDirectory == true,
                   values?.isSymbolicLink != true,
                   let validatedPath = validatedLanguageResourcePath(
@@ -392,7 +450,31 @@ struct LanguageResourceDiscovery {
             enumerator.skipDescendants()
         }
 
-        return result.mapValues { $0.sorted() }
+        return result
+            .mapValues { $0.filter { !linkedFolders.contains($0) }.sorted() }
+            .filter { !$0.value.isEmpty }
+    }
+
+    /// The language folder that the link at `url` points to or into, if any.
+    private func languageFolder(linkedFrom url: URL) -> String? {
+        guard let destination = try? fileManager.destinationOfSymbolicLink(
+            atPath: url.path
+        ) else {
+            return nil
+        }
+        var target = URL(
+            fileURLWithPath: destination,
+            relativeTo: url.deletingLastPathComponent()
+        )
+        .standardized
+        .resolvingSymlinksInPath()
+        while target.path != "/" {
+            if target.pathExtension.lowercased() == "lproj" {
+                return target.path
+            }
+            target.deleteLastPathComponent()
+        }
+        return nil
     }
 
     func validatedLanguageResourcePath(
@@ -738,8 +820,9 @@ final class ApplicationThinner {
         "Thinning would invalidate the application's existing code signature."
 
     enum SignaturePolicy {
-        /// Keep a valid existing signature valid: skip binaries sealed as
-        /// resources and roll back if the result no longer verifies.
+        /// Keep the existing signature as it is: skip binaries sealed as
+        /// resources, and roll back if the signature no longer passes the
+        /// checks it passed before.
         case preserve
         /// The caller re-signs the whole app afterwards, so every universal
         /// binary may be thinned and the old signature is not checked.
@@ -981,20 +1064,16 @@ final class ApplicationThinner {
             return
         }
 
-        let requireDeepSignatureValidation: Bool
-        let requireSignatureValidation: Bool
+        // The strongest check the signature passes now, which it must still
+        // pass afterwards. Without one, the signature is broken already.
+        let signatureCheck: SignatureCheck?
         switch signaturePolicy {
         case .preserve:
-            requireDeepSignatureValidation = hasValidCodeSignature(
-                atPath: appPath,
-                deep: true
-            )
-            requireSignatureValidation =
-                requireDeepSignatureValidation
-                || hasValidCodeSignature(atPath: appPath)
+            signatureCheck = SignatureCheck.strongestFirst.first {
+                hasValidCodeSignature(atPath: appPath, check: $0)
+            }
         case .willResign:
-            requireDeepSignatureValidation = false
-            requireSignatureValidation = false
+            signatureCheck = nil
         }
 
         guard let enumerator = fileManager.enumerator(atPath: appPath) else {
@@ -1011,8 +1090,9 @@ final class ApplicationThinner {
         }
 
         // Compression keeps every file's contents, so sealed resources
-        // stay valid.
-        if requireSignatureValidation, case .thin = operation {
+        // stay valid. Thinning leaves them alone even when the signature
+        // fails a check now: changing them would break it for good.
+        if case .preserve = signaturePolicy, case .thin = operation {
             let sealedResources = SealedResourceIndex(applicationPath: appPath)
             relativePaths.removeAll {
                 sealedResources.isSealedResource(
@@ -1171,11 +1251,8 @@ final class ApplicationThinner {
             return
         }
 
-        if requireSignatureValidation,
-           !hasValidCodeSignature(
-                atPath: appPath,
-                deep: requireDeepSignatureValidation
-           ) {
+        if let signatureCheck,
+           !hasValidCodeSignature(atPath: appPath, check: signatureCheck) {
             let rollbackError = rollback(
                 committed,
                 appDirectoryFD: appDirectoryFD,
@@ -1411,6 +1488,18 @@ final class ApplicationThinner {
             return (nil, "A file changed before it could be compressed.")
         }
 
+        // Compressing rewrites the staged copy, which keeps the original's
+        // permissions. Unless Archify runs as root, a file its owner may
+        // not write, such as a library Homebrew installed read-only, stays
+        // as it is.
+        var originalInfo = stat()
+        guard fstat(originalFD, &originalInfo) == 0 else {
+            return (nil, "A file changed before it could be compressed.")
+        }
+        if geteuid() != 0, originalInfo.st_mode & S_IWUSR == 0 {
+            return (nil, nil)
+        }
+
         let preparedName = "prepared-\(UUID().uuidString)"
         guard cloneFile(originalFD, into: transactionFD, name: preparedName) else {
             return (nil, "Failed to stage a file for compression.")
@@ -1575,19 +1664,37 @@ final class ApplicationThinner {
         ) == 0
     }
 
+    /// How thoroughly `codesign` verifies an app.
+    private struct SignatureCheck {
+        /// Also verify every helper, framework and plug-in inside the app.
+        var deep: Bool
+        /// Also reject extra metadata, such as the Finder flag Chromium's
+        /// updater leaves on a framework. macOS still opens such an app.
+        var strict: Bool
+
+        static let strongestFirst = [
+            SignatureCheck(deep: true, strict: true),
+            SignatureCheck(deep: true, strict: false),
+            SignatureCheck(deep: false, strict: true),
+            SignatureCheck(deep: false, strict: false)
+        ]
+    }
+
     private func hasValidCodeSignature(
         atPath path: String,
-        deep: Bool = false
+        check: SignatureCheck
     ) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         var arguments = [
             "--verify",
-            "--strict",
             "--all-architectures",
             "--verbose=0"
         ]
-        if deep {
+        if check.strict {
+            arguments.append("--strict")
+        }
+        if check.deep {
             arguments.append("--deep")
         }
         arguments.append(path)
@@ -2115,7 +2222,7 @@ final class ApplicationThinner {
             if name.hasPrefix(ApplicationCopier.stagingPrefix) {
                 var info = stat()
                 if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
-                    try? FileManager.default.removeItem(at: url)
+                    ApplicationCopier.removeStagingFolder(at: url)
                 }
                 registry.remove(url)
             } else if name.hasPrefix(transactionPrefix) {

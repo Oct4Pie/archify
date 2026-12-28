@@ -14,7 +14,7 @@
 
 <p align="center"><img width="946" alt="Optimize Apps listing how much space each app can save" src="docs/archify.png"></p>
 
-<p align="center"><em>On this Mac, 72 apps could save up to 15.95 GB.</em></p>
+<p align="center"><em>On this Mac, 71 apps could save up to 15.95 GB.</em></p>
 
 Archify gets space back in three ways:
 

@@ -314,8 +314,12 @@ final class SpaceMapTests: XCTestCase {
         let big = try XCTUnwrap(map.children.first?.children.first)
         big.removeFromParent()
         XCTAssertFalse(big.trail[0] === map)
-        let found = ForgottenFile.find([.init(node: big, path: file.path, modified: big.modified)]) { _ in nil }
-        XCTAssertEqual(found.first?.lastTouched, big.added ?? big.modified)
+        // The latest date counts, whichever it is.
+        let added = try XCTUnwrap(big.added)
+        for modified in [added.addingTimeInterval(-5), added.addingTimeInterval(5)] {
+            let found = ForgottenFile.find([.init(node: big, path: file.path, modified: modified)]) { _ in nil }
+            XCTAssertEqual(found.first?.lastTouched, max(added, modified))
+        }
     }
 
     func testAFileNobodyOpenedHasNoLastOpenedDate() throws {

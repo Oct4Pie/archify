@@ -66,6 +66,10 @@
 		F20000000000000000000020 /* SpaceSavedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001C /* SpaceSavedTests.swift */; };
 		F20000000000000000000025 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
 		F20000000000000000000026 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
+		F20000000000000000000028 /* SpaceMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002C /* SpaceMap.swift */; };
+		F20000000000000000000029 /* SpaceMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002C /* SpaceMap.swift */; };
+		F2000000000000000000002A /* SpaceMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002D /* SpaceMapView.swift */; };
+		F2000000000000000000002B /* SpaceMapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002E /* SpaceMapTests.swift */; };
 		F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000022 /* UpdatedAppsCheck.swift */; };
 		F20000000000000000000023 /* FinderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000024 /* FinderService.swift */; };
 /* End PBXBuildFile section */
@@ -181,6 +185,9 @@
 		F2000000000000000000001B /* SpaceSavedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedView.swift; sourceTree = "<group>"; };
 		F2000000000000000000001C /* SpaceSavedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedTests.swift; sourceTree = "<group>"; };
 		F20000000000000000000027 /* DeveloperFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperFiles.swift; sourceTree = "<group>"; };
+		F2000000000000000000002C /* SpaceMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMap.swift; sourceTree = "<group>"; };
+		F2000000000000000000002D /* SpaceMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMapView.swift; sourceTree = "<group>"; };
+		F2000000000000000000002E /* SpaceMapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMapTests.swift; sourceTree = "<group>"; };
 		F20000000000000000000022 /* UpdatedAppsCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatedAppsCheck.swift; sourceTree = "<group>"; };
 		F20000000000000000000024 /* FinderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -282,6 +289,8 @@
 				F20000000000000000000027 /* DeveloperFiles.swift */,
 				F20000000000000000000014 /* TrashReview.swift */,
 				F20000000000000000000015 /* LeftoversView.swift */,
+				F2000000000000000000002C /* SpaceMap.swift */,
+				F2000000000000000000002D /* SpaceMapView.swift */,
 				F20000000000000000000017 /* Exclusions.swift */,
 				F2000000000000000000001A /* SpaceSaved.swift */,
 				F2000000000000000000001B /* SpaceSavedView.swift */,
@@ -311,6 +320,7 @@
 				F20000000000000000000016 /* AppRemovalTests.swift */,
 				F20000000000000000000019 /* ExclusionsTests.swift */,
 				F2000000000000000000001C /* SpaceSavedTests.swift */,
+				F2000000000000000000002E /* SpaceMapTests.swift */,
 				D10000000000000000000022 /* HelperPathValidatorTests.swift */,
 				D10000000000000000000034 /* ApplicationBundleSupportTests.swift */,
 			);
@@ -462,6 +472,8 @@
 				F2000000000000000000000E /* ExclusionsTests.swift in Sources */,
 				F2000000000000000000001E /* SpaceSaved.swift in Sources */,
 				F20000000000000000000020 /* SpaceSavedTests.swift in Sources */,
+				F20000000000000000000029 /* SpaceMap.swift in Sources */,
+				F2000000000000000000002B /* SpaceMapTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -508,6 +520,8 @@
 				F20000000000000000000025 /* DeveloperFiles.swift in Sources */,
 				F20000000000000000000007 /* TrashReview.swift in Sources */,
 				F20000000000000000000008 /* LeftoversView.swift in Sources */,
+				F20000000000000000000028 /* SpaceMap.swift in Sources */,
+				F2000000000000000000002A /* SpaceMapView.swift in Sources */,
 				F2000000000000000000000B /* Exclusions.swift in Sources */,
 				F2000000000000000000001D /* SpaceSaved.swift in Sources */,
 				F2000000000000000000001F /* SpaceSavedView.swift in Sources */,
@@ -594,7 +608,7 @@
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = YES;
 				CODE_SIGN_STYLE = Manual;
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				DONT_GENERATE_INFOPLIST_FILE = NO;
@@ -611,7 +625,7 @@
 				LAUNCHD_PLIST_PATH = "$(SRCROOT)/archify/archifyhelper/com.oct4pie.archifyhelper.legacy.plist";
 				LLVM_LTO = YES;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.6.1;
+				MARKETING_VERSION = 1.7.0;
 				OTHER_LDFLAGS = (
 					"-sectcreate",
 					__TEXT,
@@ -646,7 +660,7 @@
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Manual;
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = 9827C97648;
@@ -664,7 +678,7 @@
 				LAUNCHD_PLIST_PATH = "$(SRCROOT)/archify/archifyhelper/com.oct4pie.archifyhelper.legacy.plist";
 				LLVM_LTO = YES;
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.6.1;
+				MARKETING_VERSION = 1.7.0;
 				OTHER_LDFLAGS = (
 					"-sectcreate",
 					__TEXT,
@@ -819,7 +833,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -836,7 +850,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.6.1;
+				MARKETING_VERSION = 1.7.0;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = "-flto";
 				PRODUCT_BUNDLE_IDENTIFIER = com.oct4pie.archify;
@@ -865,7 +879,7 @@
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = 9827C97648;
@@ -883,7 +897,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.6.1;
+				MARKETING_VERSION = 1.7.0;
 				ONLY_ACTIVE_ARCH = NO;
 				OTHER_LDFLAGS = "-flto";
 				PRODUCT_BUNDLE_IDENTIFIER = com.oct4pie.archify;

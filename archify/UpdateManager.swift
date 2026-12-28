@@ -453,7 +453,7 @@ struct AboutSettingsView: View {
             }
 
             Text(
-                "Inspect first, change only what you choose, and keep the original untouched when using Optimize an App."
+                "Inspect first, change only what you choose, and keep the original untouched when using Optimize a Copy."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)

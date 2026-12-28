@@ -35,6 +35,38 @@ final class TrashPolicyTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testImportantFoldersNeverMove() throws {
+        let home = root.appendingPathComponent("home")
+        let elsewhere = root.appendingPathComponent("disk/My Documents")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: home.appendingPathComponent("Documents"), withDestinationURL: elsewhere
+        )
+        let folders = ImportantFolders(home: home.path)
+        for path in [
+            home.path, home.path + "/Desktop", home.path + "/documents", home.path + "/Library/Keychains",
+            home.path + "/Library/Mobile Documents", elsewhere.path, elsewhere.deletingLastPathComponent().path, root.path,
+            "/", "/Users", "/Users/someone", "/Applications", "/Library", "/Library/Fonts", "/System", "/usr", "/private/var",
+            "/opt/homebrew", "/Volumes/Backup"
+        ] {
+            XCTAssertTrue(folders.contains(path), path)
+        }
+        for path in [
+            home.path + "/Projects", home.path + "/Documents/Old", home.path + "/Library/Caches/Some App",
+            elsewhere.path + "/Old", "/Applications/Tool.app", "/Library/Caches/Some App", "/Volumes/Backup/Old"
+        ] {
+            XCTAssertFalse(folders.contains(path), path)
+        }
+
+        // Even a policy that allows the folder it is in.
+        let real = TrashPolicy.realPath(NSHomeDirectory())!
+        let policy = TrashPolicy(allowedDirectories: [real, "/", "/Users", real + "/Library"], applicationDirectories: [])
+        for path in [real, real + "/Documents", real + "/Library", real + "/Library/Preferences", "/Applications"] {
+            XCTAssertEqual(policy.refusal(for: path), .importantFolder, path)
+        }
+    }
+
     private var policy: TrashPolicy {
         TrashPolicy(allowedDirectories: [caches.path], applicationDirectories: [applications.path])
     }

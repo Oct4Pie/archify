@@ -1,0 +1,361 @@
+import Foundation
+import XCTest
+
+final class SpaceMapTests: XCTestCase {
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = URL(fileURLWithPath: TrashPolicy.realPath(NSTemporaryDirectory())!)
+            .appendingPathComponent("SpaceMapTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        chmod(root.appendingPathComponent("locked").path, 0o755)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    @discardableResult
+    private func write(_ path: String, _ bytes: Int) throws -> URL {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 7, count: bytes).write(to: url)
+        return url
+    }
+
+    private func diskUsage(_ path: String) throws -> UInt64 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/du")
+        process.arguments = ["-skx", path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: output, as: UTF8.self)
+        return try XCTUnwrap(UInt64(text.prefix { $0.isNumber })) * 1024
+    }
+
+    func testAddsUpFoldersAndSortsThem() throws {
+        try write("small/a.bin", 40_000)
+        try write("big/deep/b.bin", 400_000)
+        try write("big/c.bin", 100_000)
+        try write("top.bin", 200_000)
+
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        XCTAssertEqual(node.children.map(\.name), ["big", "top.bin", "small"])
+        XCTAssertEqual(node.fileCount, 4)
+        XCTAssertEqual(node.size, try diskUsage(root.path))
+        XCTAssertEqual(node.children[0].path, root.path + "/big")
+        XCTAssertFalse(node.isIncomplete)
+    }
+
+    func testMatchesDuOnARealFolder() throws {
+        let path = "/usr/share"
+        let node = try XCTUnwrap(SpaceScanner().scan(path))
+        let expected = Double(try diskUsage(path))
+        XCTAssertEqual(Double(node.size), expected, accuracy: expected * 0.01)
+    }
+
+    func testCountsHardLinksOnceAndNeverFollowsLinks() throws {
+        let file = try write("a/file.bin", 300_000)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("b"), withIntermediateDirectories: true)
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("b/file.bin"))
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("loop"), withDestinationURL: root
+        )
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        XCTAssertEqual(node.fileCount, 1)
+        XCTAssertEqual(node.size, try diskUsage(root.path))
+    }
+
+    func testCountsClonesOnceUntilTheyChange() throws {
+        let file = try write("file.bin", 300_000)
+        let clone = root.appendingPathComponent("clone.bin")
+        XCTAssertEqual(clonefile(file.path, clone.path, 0), 0)
+        XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).fileCount, 1)
+
+        try Data(repeating: 1, count: 300_000).write(to: clone)
+        XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).fileCount, 2)
+    }
+
+    func testMapHasABlockForEveryLargeItemAndWhatIsInside() throws {
+        try write("a/one.bin", 3_000_000)
+        try write("a/two.bin", 2_000_000)
+        try write("b.bin", 2_000_000)
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let blocks = TreemapLayout.blocks(for: node, in: bounds)
+        XCTAssertEqual(blocks.map { $0.node?.name }, ["a", "b.bin"])
+        XCTAssertEqual(blocks[0].inner.map { $0.node?.name }, ["one.bin", "two.bin"])
+        XCTAssertTrue(blocks[0].inner.allSatisfy { blocks[0].rect.contains($0.rect) })
+        let point = CGPoint(x: blocks[0].inner[1].rect.midX, y: blocks[0].inner[1].rect.midY)
+        XCTAssertEqual(TreemapLayout.hit(point, in: blocks)?.inner?.node?.name, "two.bin")
+        XCTAssertNil(TreemapLayout.hit(CGPoint(x: -5, y: 0), in: blocks))
+    }
+
+    func testSmallItemsAreCountedButNotKept() throws {
+        for index in 0..<60 { try write("many/\(index).bin", 5_000) }
+        try write("many/large.bin", 2_000_000)
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        let many = try XCTUnwrap(node.children.first)
+        XCTAssertEqual(many.children.first?.name, "large.bin")
+        XCTAssertEqual(many.children.count, SpaceScanner.alwaysKept)
+        XCTAssertEqual(many.fileCount, 61)
+        XCTAssertEqual(many.smallerCount, 61 - SpaceScanner.alwaysKept)
+        XCTAssertEqual(many.children.reduce(0) { $0 + $1.size } + many.smallerSize, many.size)
+    }
+
+    func testReportsFoldersItCannotRead() throws {
+        try write("locked/a.bin", 10_000)
+        try write("open/b.bin", 10_000)
+        chmod(root.appendingPathComponent("locked").path, 0)
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        XCTAssertTrue(node.isIncomplete)
+        XCTAssertEqual(node.children.map(\.name), ["open"])
+    }
+
+    func testCanceledScanReturnsNothing() throws {
+        try write("a.bin", 10)
+        let scanner = SpaceScanner()
+        scanner.cancel()
+        XCTAssertNil(scanner.scan(root.path))
+        XCTAssertNil(SpaceScanner().scan(root.path + "/a.bin"))
+    }
+
+    func testRemovingAnItemUpdatesEveryFolderAboveIt() throws {
+        try write("a/b/c.bin", 2_000_000)
+        try write("a/d.bin", 1_500_000)
+        try write("e.bin", 1_800_000)
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        let a = try XCTUnwrap(node.children.first { $0.name == "a" })
+        let before = node.size
+        let b = try XCTUnwrap(a.children.first { $0.name == "b" })
+        b.removeFromParent()
+        XCTAssertEqual(node.size, before - b.size)
+        XCTAssertEqual(node.fileCount, 2)
+        XCTAssertEqual(node.children.map(\.name), ["e.bin", "a"])
+    }
+
+    func testKinds() {
+        func kind(_ path: String) -> SpaceKind { SpaceKind.ofRoot(path) }
+        let home = SpaceKind.home
+        XCTAssertEqual(kind(home + "/Documents/report.pdf"), .yours)
+        XCTAssertEqual(kind(home + "/Library/Caches"), .appData)
+        XCTAssertEqual(kind(home + "/.npm/cache"), .appData)
+        XCTAssertEqual(kind(home + "/Downloads/Tool.app/Contents"), .apps)
+        XCTAssertEqual(kind("/Applications/Tool.app"), .apps)
+        XCTAssertEqual(kind("/System/Applications/Mail.app"), .apps)
+        XCTAssertEqual(kind("/System/Library"), .system)
+        XCTAssertEqual(kind("/private/var"), .system)
+        XCTAssertEqual(kind("/opt/homebrew"), .appData)
+        XCTAssertEqual(kind("/Volumes/Disk/Movies"), .yours)
+        XCTAssertEqual(kind("/Volumes/Disk/.Spotlight-V100"), .system)
+    }
+
+    func testOnlyTheUsersOwnFilesMayMoveToTheTrash() {
+        func refusal(_ path: String, _ kind: SpaceKind = .yours) -> String? {
+            SpaceTrashRules.refusal(path: path, kind: kind, home: "/Users/me") { $0.hasSuffix(".logicx") }
+        }
+        XCTAssertNil(refusal("/Users/me/Movies/old.mov"))
+        XCTAssertNil(refusal("/Users/me/Projects/old"))
+        XCTAssertNil(refusal("/Users/me/Music/Song.logicx"))
+        XCTAssertNil(refusal("/Volumes/Disk/old.mov"))
+        XCTAssertNil(refusal("/Users/Shared/old.mov"))
+
+        XCTAssertNotNil(refusal("/Users/me"))
+        XCTAssertNotNil(refusal("/Users/me/Movies"))
+        XCTAssertNotNil(refusal("/Users/other/Movies/old.mov"))
+        XCTAssertNotNil(refusal("/Users/Shared"))
+        XCTAssertNotNil(refusal("/Volumes/Disk"))
+        XCTAssertNotNil(refusal("/Users/me/Project/.git/objects"))
+        XCTAssertNotNil(refusal("/Users/me/Music/Song.logicx/Media/a.wav"))
+        XCTAssertNotNil(refusal("/Users/me/Pictures/Photos Library.photoslibrary"))
+        XCTAssertNotNil(refusal("/private/var/db"))
+        for kind in [SpaceKind.apps, .appData, .system] {
+            XCTAssertNotNil(refusal("/Users/me/Movies/old.mov", kind))
+        }
+    }
+
+    func testNoticesAnyChangeAfterTheReview() throws {
+        let folder = root.appendingPathComponent("folder").path
+        let file = try write("folder/a.bin", 10_000)
+        try write("folder/deep/b.bin", 10_000)
+        let before = try XCTUnwrap(SpaceContents.read(folder))
+        XCTAssertEqual(SpaceContents.read(folder), before)
+        XCTAssertEqual(before.files, 2)
+        XCTAssertEqual(before.folders, 1)
+        XCTAssertEqual(before.size, try diskUsage(folder))
+
+        try write("folder/deep/new.txt", 0)
+        XCTAssertNotEqual(SpaceContents.read(folder), before)
+
+        let single = try XCTUnwrap(SpaceContents.read(file.path))
+        XCTAssertEqual(single.files, 1)
+        XCTAssertEqual(SpaceContents.read(file.path), single)
+        try write("new.bin", 10_000)
+        XCTAssertEqual(rename(root.appendingPathComponent("new.bin").path, file.path), 0)
+        XCTAssertNotEqual(SpaceContents.read(file.path), single)
+        XCTAssertNil(SpaceContents.read(root.path + "/missing"))
+    }
+
+    func testFindsLibrariesAndAppsInsideAFolder() throws {
+        try write("Old Mac/Pictures/Family.photoslibrary/originals/1.jpg", 5_000)
+        try write("Tools/Helper.app/Contents/MacOS/Helper", 5_000)
+        try write("Tools/Helper.app/Contents/Helpers/Inner.app/Contents/MacOS/Inner", 5_000)
+        let old = try XCTUnwrap(SpaceContents.read(root.path + "/Old Mac"))
+        XCTAssertTrue(try XCTUnwrap(SpaceTrashRules.refusal(for: old)).contains("Family.photoslibrary"))
+
+        let tools = try XCTUnwrap(SpaceContents.read(root.path + "/Tools"))
+        XCTAssertNil(SpaceTrashRules.refusal(for: tools))
+        XCTAssertEqual(
+            SpaceTrashRules.warning(path: root.path + "/Tools", isDirectory: true, contents: tools), "It holds the app Helper."
+        )
+        XCTAssertNotNil(SpaceTrashRules.refusal(for: tools, ownApplication: root.path + "/Tools/Helper.app"))
+    }
+
+    func testFoldersItCannotFullyListStay() throws {
+        try write("folder/locked/a.bin", 10_000)
+        let locked = root.appendingPathComponent("folder/locked").path
+        chmod(locked, 0)
+        defer { chmod(locked, 0o755) }
+        XCTAssertNotNil(SpaceTrashRules.refusal(for: try XCTUnwrap(SpaceContents.read(root.path + "/folder"))))
+        var contents = SpaceContents()
+        XCTAssertNil(SpaceTrashRules.refusal(for: contents))
+        contents.hasCloudFolders = true
+        XCTAssertNotNil(SpaceTrashRules.refusal(for: contents))
+    }
+
+    func testStorageSharedWithACopyElsewhereIsNotFreed() throws {
+        let file = try write("a/file.bin", 300_000)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("b"), withIntermediateDirectories: true)
+        XCTAssertEqual(clonefile(file.path, root.path + "/b/clone.bin", 0), 0)
+        try write("a/own.bin", 100_000)
+
+        let a = try XCTUnwrap(SpaceContents.read(root.path + "/a"))
+        XCTAssertEqual(a.freed, try XCTUnwrap(SpaceContents.read(root.path + "/a/own.bin")).size)
+        XCTAssertNotNil(SpaceTrashRules.note(for: a, isInCloud: false) { "\($0) bytes" })
+        XCTAssertEqual(try XCTUnwrap(SpaceContents.read(file.path)).freed, 0)
+        // With both copies in it, a folder frees all of its space.
+        let both = try XCTUnwrap(SpaceContents.read(root.path))
+        XCTAssertEqual(both.shared, 0)
+        XCTAssertEqual(both.files, 3)
+        XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).copyCount, 1)
+    }
+
+    func testOtherDisksWithAMacOnThem() {
+        func kind(_ path: String) -> SpaceKind { SpaceKind.ofRoot("/Volumes/Old Mac" + path) }
+        XCTAssertEqual(kind("/System/Library"), .system)
+        XCTAssertEqual(kind("/usr/bin"), .system)
+        XCTAssertEqual(kind("/private/var"), .system)
+        XCTAssertEqual(kind("/Backups.backupdb/Mac"), .system)
+        XCTAssertEqual(kind("/Library/Fonts"), .appData)
+        XCTAssertEqual(kind("/opt/homebrew"), .appData)
+        XCTAssertEqual(kind("/Applications/Tool.app"), .apps)
+        XCTAssertEqual(kind("/Users/me/Library/Mail"), .appData)
+        XCTAssertEqual(kind("/Users/me/.ssh"), .appData)
+        XCTAssertEqual(kind("/Users/me/Documents/a.pdf"), .yours)
+        XCTAssertEqual(kind("/Photos 2019"), .yours)
+
+        func refusal(_ path: String) -> String? {
+            SpaceTrashRules.refusal(path: "/Volumes/Old Mac" + path, kind: kind(path), home: "/Users/me") { _ in false }
+        }
+        XCTAssertNil(refusal("/Users/me/Documents/a.pdf"))
+        XCTAssertNil(refusal("/Photos 2019"))
+        for path in ["/System", "/usr", "/Library", "/Users", "/Users/me", "/Users/me/Documents", "/Users/me/Music/Music"] {
+            XCTAssertNotNil(refusal(path), path)
+        }
+    }
+
+    func testAsksAgainAboutWhatIsEasyToRegret() throws {
+        func warning(_ path: String, _ contents: SpaceContents = SpaceContents()) -> String? {
+            SpaceTrashRules.warning(path: path, isDirectory: true, contents: contents, home: "/Users/me")
+        }
+        for path in [
+            "Dropbox", "Dropbox (Personal)/Taxes", "OneDrive - Work", "Google Drive", "Box", "Parallels", "VirtualBox VMs", "go",
+            "miniconda3/lib", "Movies/Wedding.fcpbundle", "Documents/Windows.pvm", "Pictures/Catalog.lrcat"
+        ] {
+            XCTAssertNotNil(warning("/Users/me/" + path), path)
+        }
+        XCTAssertNotNil(warning("/Users/Shared/Some App"))
+        for path in ["Movies/Trip", "Documents/Boxes", "Boxes", "Documents/go", "Downloads/old.zip"] {
+            XCTAssertNil(warning("/Users/me/" + path), path)
+        }
+
+        try write("Work/site/.git/HEAD", 10)
+        try write("Work/vm/Windows.pvm/disk.hdd", 10)
+        try write("Plain/a.txt", 10)
+        let work = try XCTUnwrap(SpaceContents.read(root.path + "/Work"))
+        let reason = try XCTUnwrap(warning("/Users/me/Work", work))
+        XCTAssertTrue(reason.contains("code project") && reason.contains("virtual machine"), reason)
+        XCTAssertNil(warning("/Users/me/Plain", try XCTUnwrap(SpaceContents.read(root.path + "/Plain"))))
+    }
+
+    func testMediaLibraryFoldersStay() {
+        for path in ["Music/Music", "Music/Music/Media/a.mp3", "Movies/TV", "Music/iTunes"] {
+            XCTAssertNotNil(SpaceTrashRules.refusal(path: "/Users/me/" + path, kind: .yours, home: "/Users/me") { _ in false }, path)
+        }
+        XCTAssertNil(SpaceTrashRules.refusal(path: "/Users/me/Music/Demos", kind: .yours, home: "/Users/me") { _ in false })
+    }
+
+    func testNamesReadAsInFinder() {
+        XCTAssertEqual(SpaceNode(name: "Q1:Q2\nreport", isDirectory: false, kind: .yours).finderName, "Q1/Q2 report")
+    }
+
+    func testForgottenFilesOutliveTheMapChanging() throws {
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        XCTAssertTrue(ForgottenFile.candidates(in: node).isEmpty)
+        let file = try write("folder/big.bin", 60_000_000)
+        try write("folder/small.bin", 1_000)
+        let map = try XCTUnwrap(SpaceScanner().scan(root.path))
+        let candidates = ForgottenFile.candidates(in: map).filter { $0.path == file.path }
+        // The rules only allow a home folder, so a test folder has none.
+        XCTAssertTrue(candidates.isEmpty)
+        let big = try XCTUnwrap(map.children.first?.children.first)
+        big.removeFromParent()
+        XCTAssertFalse(big.trail[0] === map)
+        let found = ForgottenFile.find([.init(node: big, path: file.path, modified: big.modified)]) { _ in nil }
+        XCTAssertEqual(found.first?.lastTouched, big.added ?? big.modified)
+    }
+
+    func testAFileNobodyOpenedHasNoLastOpenedDate() throws {
+        XCTAssertNil(LastOpened.date(of: try write("new.bin", 10).path))
+        XCTAssertNil(LastOpened.date(of: root.path + "/missing"))
+    }
+
+    func testForgottenFilesUseTheLatestDate() {
+        let old = Date(timeIntervalSinceNow: -900 * 86_400)
+        let recent = Date(timeIntervalSinceNow: -10 * 86_400)
+        let year = Date(timeIntervalSinceNow: -365 * 86_400)
+        let node = SpaceNode(name: "/a", isDirectory: false, kind: .yours)
+        func file(_ date: Date?) -> ForgottenFile {
+            ForgottenFile(node: node, path: "/a", lastOpened: nil, lastTouched: date)
+        }
+        XCTAssertTrue(file(old).isUntouched(since: year))
+        XCTAssertFalse(file(recent).isUntouched(since: year))
+        XCTAssertFalse(file(nil).isUntouched(since: year))
+    }
+
+    func testTreemapFillsTheRectangleInProportion() {
+        let bounds = CGRect(x: 10, y: 20, width: 600, height: 400)
+        let sizes: [Double] = [50, 20, 10, 8, 5, 4, 2, 1]
+        let rects = TreemapLayout.rects(for: sizes, in: bounds)
+        XCTAssertEqual(rects.count, sizes.count)
+        for (size, rect) in zip(sizes, rects) {
+            XCTAssertEqual(Double(rect.width * rect.height), size / 100 * 240_000, accuracy: 1)
+            XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(rect))
+        }
+        for (index, rect) in rects.enumerated() {
+            for other in rects[(index + 1)...] {
+                let overlap = rect.intersection(other)
+                XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 0.01)
+            }
+        }
+        XCTAssertEqual(TreemapLayout.rects(for: [], in: bounds), [])
+    }
+
+    func testScannedHomeFolderIsCalledHome() {
+        XCTAssertEqual(SpaceNode(name: NSHomeDirectory(), isDirectory: true, kind: .yours).displayName, "Home")
+        XCTAssertEqual(SpaceNode(name: "/Applications", isDirectory: true, kind: .apps).displayName, "Applications")
+    }
+}

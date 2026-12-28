@@ -901,7 +901,6 @@ final class ApplicationThinner {
     }
 
     private let fileManager: FileManager
-    private let lipoURL: URL
     private let compressBinaries: Bool
     /// Where transactions are staged instead of beside the app. The
     /// privileged helper passes a directory only root can change, so no other
@@ -930,13 +929,11 @@ final class ApplicationThinner {
 
     init(
         fileManager: FileManager = .default,
-        lipoURL: URL = URL(fileURLWithPath: "/usr/bin/lipo"),
         compressBinaries: Bool = true,
         stagingDirectory: URL? = nil,
         registry: TransactionRegistry? = nil
     ) {
         self.fileManager = fileManager
-        self.lipoURL = lipoURL
         self.compressBinaries = compressBinaries
         self.stagingDirectory = stagingDirectory
         self.registry = registry
@@ -1324,9 +1321,10 @@ final class ApplicationThinner {
         transactionFD: Int32
     ) -> (replacement: PreparedReplacement?, error: String?) {
         // Read the binary only through a descriptor opened without following
-        // links inside the app, and run lipo on a private clone of it. If a
-        // folder in the app is swapped mid-way, Archify still never reads,
-        // or copies ownership from, a file outside the app.
+        // links inside the app. If a folder in the app is swapped mid-way,
+        // Archify still never reads, or copies ownership from, a file outside
+        // the app. A write into the binary meanwhile changes its stamp, which
+        // is checked again before the swap.
         let originalFD = openEntry(
             relativePath: relativePath,
             under: appDirectoryFD
@@ -1342,21 +1340,20 @@ final class ApplicationThinner {
             return (nil, "A binary changed before it could be prepared.")
         }
 
-        let token = UUID().uuidString
-        let sourceName = "source-\(token)"
-        let preparedName = "prepared-\(token)"
-        guard cloneFile(originalFD, into: transactionFD, name: sourceName) else {
+        let preparedName = "prepared-\(UUID().uuidString)"
+        let preparedPath = transactionDirectory
+            .appendingPathComponent(preparedName).path
+        let preparedFD = openat(
+            transactionFD,
+            preparedName,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            0o600
+        )
+        guard preparedFD >= 0 else {
             return (nil, "Failed to stage a binary for thinning.")
         }
-        defer {
-            _ = unlinkEntry(
-                directoryFD: transactionFD,
-                name: sourceName,
-                removeDirectory: false
-            )
-        }
 
-        func discard(_ message: String) -> (replacement: PreparedReplacement?, error: String?) {
+        func discard(_ message: String?) -> (replacement: PreparedReplacement?, error: String?) {
             _ = unlinkEntry(
                 directoryFD: transactionFD,
                 name: preparedName,
@@ -1365,34 +1362,20 @@ final class ApplicationThinner {
             return (nil, message)
         }
 
-        let sourcePath = transactionDirectory
-            .appendingPathComponent(sourceName).path
-        let preparedPath = transactionDirectory
-            .appendingPathComponent(preparedName).path
-        let process = Process()
-        process.executableURL = lipoURL
-        process.arguments = [sourcePath, "-thin", architecture, "-output", preparedPath]
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
-
-        let errorOutput: Data
-        do {
-            try process.run()
-            // Drain stderr before waiting so a full pipe cannot stall lipo.
-            errorOutput = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-        } catch {
-            return discard("Failed to launch the system architecture tool.")
-        }
-
-        guard process.terminationStatus == 0 else {
-            let detail = String(
-                data: errorOutput,
-                encoding: .utf8
-            )?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let detail, !detail.isEmpty {
-                NSLog("lipo failed for %@: %@", path, detail)
-            }
+        let extraction = MachOInspector.extractSlice(
+            architecture,
+            from: originalFD,
+            to: preparedFD
+        )
+        close(preparedFD)
+        switch extraction {
+        case .extracted:
+            break
+        case .notMachO:
+            // Not code the app runs; left as it is.
+            return discard(nil)
+        case .failed:
+            NSLog("Failed to extract %@ from %@", architecture, path)
             return discard("Failed to thin one or more binaries in the application.")
         }
 

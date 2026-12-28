@@ -46,7 +46,7 @@ struct ApplicationsView: View {
             ArchifyPageHeader(
                 title: "Applications",
                 subtitle: "See how much space each app takes on your Mac, including its data, caches, and background items.",
-                systemImage: "square.grid.2x2.fill"
+                systemImage: UtilityType.applications.icon
             )
 
             if viewModel.hasScanned {

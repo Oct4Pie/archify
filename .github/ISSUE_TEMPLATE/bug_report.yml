@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in Archify doesn't work, or an app doesn't open after optimizing.
+labels: [bug]
+body:
+  - type: input
+    id: archify
+    attributes:
+      label: Archify version
+      description: Shown in Settings → About.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 27.2, Apple silicon
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the exact message, and the steps that lead to it.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: The app you were optimizing, if any
+      description: Its name, version, and where you downloaded it.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The log from Archify's window, if it shows one. Remove anything private, such as your user name in paths.
+      render: text

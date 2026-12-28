@@ -114,7 +114,7 @@ struct LanguageCleanerView: View {
             ArchifyPageHeader(
                 title: "Remove Languages",
                 subtitle: "Free up space by removing translations you don't need. Your own languages are always kept.",
-                systemImage: "character.book.closed.fill"
+                systemImage: UtilityType.langCleaner.icon
             )
 
             if !viewModel.apps.isEmpty {

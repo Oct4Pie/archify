@@ -5,6 +5,52 @@
 
 import Foundation
 
+/// Folders that macOS or every app relies on. Nothing in Archify moves one
+/// of these, or a folder that holds one, whatever a list or a click says.
+struct ImportantFolders {
+    static let standardNames = [
+        "Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Sites"
+    ]
+    private static let libraryNames = [
+        "Accounts", "Application Support", "Caches", "Calendars", "CloudStorage", "Containers", "Developer", "Fonts",
+        "Group Containers", "Keychains", "LaunchAgents", "LaunchDaemons", "Logs", "Mail", "Messages", "Mobile Documents",
+        "Mobile Documents/com~apple~CloudDocs", "Preferences", "PrivilegedHelperTools", "Safari"
+    ]
+    private static let system = [
+        "/Applications/Utilities", "/System", "/Users/Shared", "/Volumes", "/bin", "/cores", "/dev", "/etc",
+        "/opt/homebrew", "/private/etc", "/private/tmp", "/private/var", "/sbin", "/tmp", "/usr/local", "/var"
+    ]
+
+    static let current = ImportantFolders(home: NSHomeDirectory())
+
+    private let paths: Set<String>
+
+    init(home: String) {
+        let home = TrashPolicy.realPath(home) ?? home
+        var folders = Self.system + Self.libraryNames.map { "/Library/" + $0 }
+        folders += [home] + (Self.standardNames + Self.libraryNames.map { "Library/" + $0 }).map { home + "/" + $0 }
+        // Someone may keep Documents on another disk, behind a link.
+        folders += folders.compactMap(TrashPolicy.realPath)
+        // Every folder above one of them holds it.
+        var paths: Set<String> = ["/"]
+        for folder in folders {
+            var path = folder
+            while path != "/", !path.isEmpty, paths.insert(path.lowercased()).inserted {
+                path = (path as NSString).deletingLastPathComponent
+            }
+        }
+        self.paths = paths
+    }
+
+    func contains(_ path: String) -> Bool {
+        // The top of another disk.
+        if path.hasPrefix("/Volumes/"), path.split(separator: "/").count == 2 { return true }
+        // Another user's home folder.
+        if path.hasPrefix("/Users/"), path.split(separator: "/").count == 2 { return true }
+        return paths.contains(path.lowercased())
+    }
+}
+
 /// Decides whether Archify may move an item to the Trash. Only items
 /// directly inside a folder Archify scanned qualify, so a stale or edited
 /// path can never reach anything else.
@@ -32,6 +78,9 @@ struct TrashPolicy {
         case needsAdministrator
         case protectedByMacOS
         case archifyItself
+        case importantFolder
+        /// Because of what is in the item.
+        case contents(String)
 
         var message: String {
             switch self {
@@ -41,6 +90,8 @@ struct TrashPolicy {
             case .needsAdministrator: return "Needs an administrator. You can move it to the Trash in Finder."
             case .protectedByMacOS: return "Protected by macOS. Turn on Full Disk Access for Archify to remove it."
             case .archifyItself: return "Archify can't remove itself. Quit it and move it to the Trash in Finder."
+            case .importantFolder: return "macOS and your apps rely on this folder, so Archify never moves it."
+            case .contents(let reason): return reason
             }
         }
     }
@@ -58,6 +109,7 @@ struct TrashPolicy {
         if name.lowercased().hasPrefix("com.apple.") || name.lowercased().hasPrefix("group.com.apple.") {
             return .partOfMacOS
         }
+        if ImportantFolders.current.contains(path) { return .importantFolder }
         if let ownApplication = Self.ownApplication, Self.realPath(path) == ownApplication {
             return .archifyItself
         }
@@ -66,6 +118,7 @@ struct TrashPolicy {
         guard let parent = Self.realPath(url.deletingLastPathComponent().path) else {
             return .missing
         }
+        if ImportantFolders.current.contains(parent == "/" ? "/" + name : parent + "/" + name) { return .importantFolder }
         let isApplication = applicationDirectories.contains(parent)
             && url.pathExtension.lowercased() == "app"
         guard allowedDirectories.contains(parent) || isApplication else {

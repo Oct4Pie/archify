@@ -123,8 +123,8 @@ final class MachOInspectorTests: XCTestCase {
         XCTAssertEqual(
             MachOInspector.slices(atPath: path),
             [
-                MachOSliceInfo(architecture: "arm64e", size: 0x12345),
-                MachOSliceInfo(architecture: "x86_64h", size: 0x23456)
+                MachOSliceInfo(architecture: "arm64e", size: 0x12345, offset: 0x1_0000_0000),
+                MachOSliceInfo(architecture: "x86_64h", size: 0x23456, offset: 0x2_0000_0000)
             ]
         )
     }

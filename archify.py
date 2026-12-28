@@ -13,7 +13,6 @@ import time
 import uuid
 from pathlib import Path
 
-LIPO = "/usr/bin/lipo"
 CODESIGN = "/usr/bin/codesign"
 DITTO = "/usr/bin/ditto"
 OPEN = "/usr/bin/open"
@@ -29,6 +28,13 @@ MACH_O_MAGICS = {
     b"\xbe\xba\xfe\xca",  # FAT_CIGAM
     b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64
     b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64
+}
+
+THIN_MACH_O_MAGICS = {
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
 }
 
 
@@ -156,6 +162,16 @@ def _architecture_name(cpu_type, cpu_subtype):
 
 
 def get_mach_slices(path):
+    """The ``(architecture, size)`` of each slice, or None if the file
+    isn't a Mach-O file."""
+    ranges = get_mach_slice_ranges(path)
+    if ranges is None:
+        return None
+    return [(architecture, size) for architecture, _, size in ranges]
+
+
+def get_mach_slice_ranges(path):
+    """The ``(architecture, offset, size)`` of each slice, or None."""
     try:
         info = os.lstat(path)
     except OSError:
@@ -198,6 +214,7 @@ def get_mach_slices(path):
                             cpu_type,
                             cpu_subtype,
                         ),
+                        0,
                         info.st_size,
                     )
                 ]
@@ -231,14 +248,14 @@ def get_mach_slices(path):
                     entry[:8],
                 )
                 if is_64_bit:
-                    (size,) = struct.unpack(
-                        f"{order}Q",
-                        entry[16:24],
+                    offset, size = struct.unpack(
+                        f"{order}QQ",
+                        entry[8:24],
                     )
                 else:
-                    (size,) = struct.unpack(
-                        f"{order}I",
-                        entry[12:16],
+                    offset, size = struct.unpack(
+                        f"{order}II",
+                        entry[8:16],
                     )
                 slices.append(
                     (
@@ -246,6 +263,7 @@ def get_mach_slices(path):
                             cpu_type,
                             cpu_subtype,
                         ),
+                        offset,
                         size,
                     )
                 )
@@ -522,6 +540,43 @@ def compress_file(path):
         os.close(fd)
 
 
+def extract_slice(path, architecture, output_path):
+    """Writes one architecture of a universal binary to a new file: the
+    slice's own bytes, exactly as ``lipo -thin`` would. The system's lipo
+    isn't used because it only forwards to Xcode or the Command Line Tools.
+
+    Returns False, and writes nothing, when the slice isn't a Mach-O file,
+    such as one of a universal static library.
+    """
+    ranges = get_mach_slice_ranges(path) or []
+    offset, size = next(
+        (
+            (offset, size)
+            for name, offset, size in ranges
+            if name == architecture
+        ),
+        (0, 0),
+    )
+    with open(path, "rb") as source:
+        # Never trust the header: the slice must lie inside the file.
+        file_size = os.fstat(source.fileno()).st_size
+        if len(ranges) < 2 or offset <= 0 or size < 4 or offset + size > file_size:
+            raise ValueError("the universal binary is damaged")
+        source.seek(offset)
+        if source.read(4) not in THIN_MACH_O_MAGICS:
+            return False
+        source.seek(offset)
+        with open(output_path, "xb") as output:
+            remaining = size
+            while remaining > 0:
+                chunk = source.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise ValueError("the universal binary ended early")
+                output.write(chunk)
+                remaining -= len(chunk)
+    return True
+
+
 def prepare_thinned_binary(
     bin_path,
     architecture,
@@ -532,25 +587,12 @@ def prepare_thinned_binary(
     prepared_path = Path(transaction_directory) / (
         f"prepared-{uuid.uuid4().hex}"
     )
-    result = run_process(
-        [
-            LIPO,
-            str(path),
-            "-thin",
-            architecture,
-            "-output",
-            str(prepared_path),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if result.returncode != 0:
+    try:
+        if not extract_slice(str(path), architecture, str(prepared_path)):
+            return None
+    except (OSError, ValueError) as error:
         prepared_path.unlink(missing_ok=True)
-        detail = result.stderr.strip()
-        raise RuntimeError(
-            f"lipo failed for {path}: {detail or 'unknown error'}"
-        )
+        raise RuntimeError(f"Failed to thin {path}: {error}") from error
 
     if get_architectures(str(prepared_path)) != [architecture]:
         prepared_path.unlink(missing_ok=True)
@@ -756,7 +798,9 @@ def thin_app_transactionally(app_path, target_arch, will_resign=False, compress=
                 transaction_directory,
                 compress=compress,
             )
-            prepared.append((file_path, prepared_path))
+            # None when the file holds no code, so it stays as it is.
+            if prepared_path is not None:
+                prepared.append((file_path, prepared_path))
     except Exception:
         shutil.rmtree(
             transaction_directory,

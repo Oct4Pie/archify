@@ -259,7 +259,7 @@ class BatchProcessing: ObservableObject {
             return "Comes with macOS."
         }
         guard roots.contains(where: { discovery.isWithinRoot(path, rootPath: $0) }) else {
-            return "Isn't in an Applications folder. Use Optimize App to make a smaller copy."
+            return "Isn't in an Applications folder. Use Optimize a Copy to make a smaller copy."
         }
         // Changing an app inside another app breaks the outer app's seal.
         if URL(fileURLWithPath: resolved).deletingLastPathComponent().pathComponents

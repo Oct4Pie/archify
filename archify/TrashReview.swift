@@ -20,6 +20,8 @@ struct TrashReviewItem: Identifiable {
     var needsPassword = false
     /// Apps that use the item, which must quit before it moves.
     var appPaths: [String] = []
+    /// Why to think twice. Archify asks again before moving the item.
+    var warning: String?
 
     /// A review row for `path`, offering items that need an administrator
     /// when Archify Helper may move them.
@@ -81,7 +83,7 @@ struct TrashSummary {
 
     var message: String {
         guard !failed.isEmpty else {
-            return "You can put them back from the Trash in Finder until you empty it."
+            return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it."
         }
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }
         let more = failed.count > 4 ? "\n…and \(failed.count - 4) more." : ""
@@ -193,6 +195,7 @@ struct TrashReviewSheet: View {
     let onConfirm: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String>
+    @State private var isAskingAgain = false
 
     init(review: TrashReview, onConfirm: @escaping ([String]) -> Void) {
         self.review = review
@@ -250,9 +253,7 @@ struct TrashReviewSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Button(openApps.isEmpty ? review.actionTitle : "Quit and \(review.actionTitle)") {
-                    let paths = review.items.map(\.path).filter(selection.contains)
-                    dismiss()
-                    onConfirm(paths)
+                    if risky.isEmpty { confirm() } else { isAskingAgain = true }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(selection.isEmpty)
@@ -260,6 +261,33 @@ struct TrashReviewSheet: View {
         }
         .padding(22)
         .frame(width: 600)
+        .alert(
+            risky.count == 1 ? "Are you sure you want to move “\(risky[0].title)” to the Trash?" : "Are you sure you want to move these to the Trash?",
+            isPresented: $isAskingAgain
+        ) {
+            Button("Move to Trash", role: .destructive, action: confirm)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(reasons)
+        }
+    }
+
+    /// The chosen items to ask about again.
+    private var risky: [TrashReviewItem] {
+        review.items.filter { selection.contains($0.path) && $0.warning != nil }
+    }
+
+    private var reasons: String {
+        if risky.count == 1 { return risky[0].warning ?? "" }
+        var lines = risky.prefix(5).map { "“\($0.title)”: \($0.warning ?? "")" }
+        if risky.count > 5 { lines.append("And \(risky.count - 5) more, marked in the list.") }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func confirm() {
+        let paths = review.items.map(\.path).filter(selection.contains)
+        dismiss()
+        onConfirm(paths)
     }
 
     private func row(for item: TrashReviewItem) -> some View {
@@ -289,10 +317,15 @@ struct TrashReviewSheet: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let message = item.refusal?.message ?? item.note {
+                if let message = item.refusal?.message ?? item.warning {
                     Text(message)
                         .font(.caption)
-                        .foregroundStyle(item.refusal == nil ? Color.secondary : Color.orange)
+                        .foregroundStyle(Color.orange)
+                }
+                if item.refusal == nil, let note = item.note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .help(item.path)

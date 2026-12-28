@@ -712,32 +712,15 @@ final class ApplicationThinnerTests: XCTestCase {
         let good = macOSURL.appendingPathComponent("Good")
         let failing = macOSURL.appendingPathComponent("Fail")
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: good.path)
-        // lipo now reads staged copies, so the failing binary is recognized
-        // by its contents rather than its name.
-        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: failing.path)
+        // A universal binary cut short, so its last slice ends past the file.
+        let whole = try Data(contentsOf: URL(fileURLWithPath: "/bin/ls"))
+        try whole.prefix(20_000).write(to: failing)
         let goodBefore = try Data(contentsOf: good)
         let failingBefore = try Data(contentsOf: failing)
 
-        let fakeLipo = sandboxURL.appendingPathComponent("fake-lipo")
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "-archs" ]; then
-            exec /usr/bin/lipo "$@"
-        fi
-        if /usr/bin/cmp -s "$1" /bin/ls; then
-            exit 42
-        fi
-        exec /usr/bin/lipo "$@"
-        """
-        try script.write(to: fakeLipo, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755],
-            ofItemAtPath: fakeLipo.path
-        )
-
         let completion = expectation(description: "failed transaction")
         var success = true
-        ApplicationThinner(lipoURL: fakeLipo).thinApplication(
+        ApplicationThinner().thinApplication(
             atPath: appURL.path,
             targetArchitecture: ProcessInfo.processInfo.machineArchitecture
         ) { result, _ in
@@ -751,6 +734,108 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: failing), failingBefore)
         XCTAssertFalse(try directoryContainsArchifyStagingFiles(macOSURL))
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
+    }
+
+    /// /usr/bin/lipo only forwards to Xcode or the Command Line Tools, which
+    /// most Macs don't have.
+    func testThinningWorksWithoutDeveloperTools() throws {
+        let binary = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: binary.path)
+
+        let previous = ProcessInfo.processInfo.environment["DEVELOPER_DIR"]
+        setenv("DEVELOPER_DIR", "/nonexistent", 1)
+        defer {
+            if let previous {
+                setenv("DEVELOPER_DIR", previous, 1)
+            } else {
+                unsetenv("DEVELOPER_DIR")
+            }
+        }
+        let result = try thin()
+
+        XCTAssertEqual(result.changedPaths?.count, 1, result.error ?? "unknown error")
+        XCTAssertEqual(MachOInspector.architectures(atPath: binary.path)?.count, 1)
+    }
+
+    func testExtractedSlicesMatchLipo() throws {
+        for path in ["/usr/bin/true", "/bin/ls", "/usr/bin/ssh", "/usr/bin/python3"] {
+            for architecture in try XCTUnwrap(MachOInspector.architectures(atPath: path)) {
+                let extracted = sandboxURL.appendingPathComponent(UUID().uuidString)
+                let reference = sandboxURL.appendingPathComponent(UUID().uuidString)
+                XCTAssertEqual(extract(architecture, from: path, to: extracted), .extracted)
+
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
+                process.arguments = [path, "-thin", architecture, "-output", reference.path]
+                try process.run()
+                process.waitUntilExit()
+                XCTAssertEqual(process.terminationStatus, 0)
+                XCTAssertEqual(
+                    try Data(contentsOf: extracted),
+                    try Data(contentsOf: reference),
+                    "\(path) \(architecture)"
+                )
+            }
+        }
+    }
+
+    func testThinningLeavesUniversalFilesThatHoldNoCodeAlone() throws {
+        let runner = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: runner.path)
+        // Laid out like a universal static library.
+        var library = Data([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2])
+        for (cpuType, subtype, offset) in [(0x0100_0007, 3, 4096), (0x0100_000C, 0, 8192)] as [(UInt32, UInt32, UInt32)] {
+            for value in [cpuType, subtype, offset, 4096, 12] {
+                withUnsafeBytes(of: value.bigEndian) { library.append(contentsOf: $0) }
+            }
+        }
+        library.append(Data(count: 4096 - library.count))
+        for _ in 0..<2 {
+            library.append(Data("!<arch>\n".utf8))
+            library.append(Data(count: 4096 - 8))
+        }
+        let archive = macOSURL.appendingPathComponent("library.a")
+        try library.write(to: archive)
+
+        let result = try thin()
+
+        XCTAssertEqual(
+            result.changedPaths?.map { URL(fileURLWithPath: $0).lastPathComponent },
+            ["Runner"],
+            result.error ?? "unknown error"
+        )
+        XCTAssertEqual(try Data(contentsOf: archive), library)
+        // So the scan must not promise any savings from it.
+        XCTAssertFalse(MachOInspector.holdsOnlyCode(atPath: archive.path))
+        XCTAssertTrue(MachOInspector.holdsOnlyCode(atPath: "/usr/bin/true"))
+        XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
+    }
+
+    func testExtractionRejectsSlicesOutsideTheFile() throws {
+        for (offset, size) in [(4096, 1 << 30), (UInt32.max, 4096), (0, 4096), (4096, 0)] as [(UInt32, UInt32)] {
+            var data = Data([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2])
+            for cpuType in [0x0100_0007, 0x0100_000C] as [UInt32] {
+                for value in [cpuType, 0, offset, size, 12] {
+                    withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+                }
+            }
+            data.append(Data(count: 16384 - data.count))
+            let source = sandboxURL.appendingPathComponent(UUID().uuidString)
+            try data.write(to: source)
+            let output = sandboxURL.appendingPathComponent(UUID().uuidString)
+            XCTAssertEqual(extract("arm64", from: source.path, to: output), .failed)
+        }
+    }
+
+    private func extract(
+        _ architecture: String,
+        from path: String,
+        to output: URL
+    ) -> MachOInspector.ExtractionResult {
+        let sourceFD = open(path, O_RDONLY)
+        let outputFD = open(output.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        defer { close(sourceFD); close(outputFD) }
+        return MachOInspector.extractSlice(architecture, from: sourceFD, to: outputFD)
     }
 
     func testThinningSkipsBinariesSealedAsResourcesInSignedApp() throws {

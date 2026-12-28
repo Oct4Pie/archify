@@ -287,7 +287,8 @@ class UniversalApps {
                     : nil
                 if file.thinnable,
                    let architectureSizes,
-                   architectureSizes.count > 1 {
+                   architectureSizes.count > 1,
+                   MachOInspector.holdsOnlyCode(atPath: file.path) {
                     removable = ArchitectureUtilities.removableSize(
                         architectureSizes: architectureSizes,
                         targetArchitecture: systemArch

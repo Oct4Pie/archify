@@ -2,21 +2,23 @@ import AppKit
 import SwiftUI
 
 enum UtilityType: String, CaseIterable {
-    case appProcessor = "Optimize App"
+    case appProcessor = "Optimize a Copy"
     case sizeCalculation = "Space Savings"
     case langCleaner = "Languages"
     case batchProcessor = "Optimize Apps"
     case applications = "Applications"
     case leftovers = "Cleanup"
+    case storage = "Storage"
 
     var icon: String {
         switch self {
-        case .appProcessor: return "wand.and.stars"
-        case .sizeCalculation: return "externaldrive.badge.timemachine"
+        case .appProcessor: return "doc.on.doc"
+        case .sizeCalculation: return "ruler"
         case .langCleaner: return "globe"
         case .batchProcessor: return "square.stack.3d.up"
         case .applications: return "square.grid.2x2"
         case .leftovers: return "trash"
+        case .storage: return "chart.pie"
         }
     }
 
@@ -34,6 +36,8 @@ enum UtilityType: String, CaseIterable {
             return "See everything each app stores on your Mac"
         case .leftovers:
             return "Remove leftovers, old installers, and developer caches"
+        case .storage:
+            return "See what fills your disk and find files you forgot about"
         }
     }
 
@@ -43,6 +47,7 @@ enum UtilityType: String, CaseIterable {
     ]
 
     static let manageTools: [UtilityType] = [
+        .storage,
         .applications,
         .leftovers
     ]
@@ -104,48 +109,23 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "shippingbox.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.12))
-                    )
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Archify")
-                        .font(.headline)
-                    Text("macOS app optimizer")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
+            HStack(spacing: 8) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
+                Text("Archify")
+                    .font(.headline)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.top, 16)
-            .padding(.bottom, 6)
+            .padding(.bottom, 10)
 
-            List {
-                Section("OPTIMIZE") {
-                    ForEach(UtilityType.optimizeTools, id: \.self) { utility in
-                        sidebarButton(for: utility)
-                    }
-                }
-
-                Section("MANAGE") {
-                    ForEach(UtilityType.manageTools, id: \.self) { utility in
-                        sidebarButton(for: utility)
-                    }
-                }
-
-                Section("TOOLS") {
-                    ForEach(UtilityType.utilityTools, id: \.self) { utility in
-                        sidebarButton(for: utility)
-                    }
-                }
+            List(selection: sidebarSelection) {
+                sidebarSection("Optimize", UtilityType.optimizeTools)
+                sidebarSection("Manage", UtilityType.manageTools)
+                sidebarSection("Tools", UtilityType.utilityTools)
             }
             .listStyle(.sidebar)
 
@@ -156,40 +136,31 @@ struct ContentView: View {
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
     }
 
-    private func sidebarButton(for utility: UtilityType) -> some View {
-        Button {
-            selectedUtility = utility
-        } label: {
-            sidebarRow(for: utility)
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(
-            selectedUtility == utility
-                ? Color.accentColor.opacity(0.12)
-                : Color.clear
+    /// Clicking below the last row clears a list's selection. The page
+    /// that is open stays open.
+    private var sidebarSelection: Binding<UtilityType?> {
+        Binding(
+            get: { selectedUtility },
+            set: { if let utility = $0 { selectedUtility = utility } }
         )
-        .help(utility.summary)
     }
 
-    private func sidebarRow(for utility: UtilityType) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: utility.icon)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(
-                    selectedUtility == utility
-                        ? Color.accentColor
-                        : Color.secondary
-                )
-                .frame(width: 20)
-
-            Text(utility.rawValue)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-
-            Spacer(minLength: 0)
+    private func sidebarSection(_ title: String, _ utilities: [UtilityType]) -> some View {
+        Section(title) {
+            ForEach(utilities, id: \.self) { utility in
+                // Not a Label: macOS makes the open row's label bold, and
+                // leaves the first one bold after another row is opened.
+                HStack(spacing: 8) {
+                    Image(systemName: utility.icon)
+                        .foregroundStyle(.tint)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    Text(utility.rawValue)
+                        .font(.body.weight(.regular))
+                }
+                .help(utility.summary)
+            }
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
     }
 
     private var mainContent: some View {
@@ -279,6 +250,8 @@ struct ContentView: View {
             ApplicationsView()
         case .leftovers:
             LeftoversView()
+        case .storage:
+            SpaceMapView()
         }
     }
 }

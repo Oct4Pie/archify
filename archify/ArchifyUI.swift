@@ -182,6 +182,8 @@ struct ArchifyNotice: View {
     let title: String
     let message: String
     var kind: ArchifyNoticeKind = .info
+    /// Shows a close button when set.
+    var onDismiss: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -199,6 +201,15 @@ struct ArchifyNotice: View {
             }
 
             Spacer(minLength: 0)
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
+            }
         }
         .padding(12)
         .background(
@@ -541,10 +552,6 @@ struct ArchifyPathSelector: View {
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.tint)
                 .frame(width: 32, height: 32)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.1))
-                )
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -740,14 +747,14 @@ extension View {
     }
 }
 
-/// The circle that shows whether a list row is selected. `isMixed` shows
+/// The checkbox that shows whether a list row is selected. `isMixed` shows
 /// a dash, for a row where only some of its parts are selected.
 struct ArchifySelectionMark: View {
     let isSelected: Bool
     var isMixed = false
 
     var body: some View {
-        Image(systemName: isMixed ? "minus.circle.fill" : isSelected ? "checkmark.circle.fill" : "circle")
+        Image(systemName: isMixed ? "minus.square.fill" : isSelected ? "checkmark.square.fill" : "square")
             .foregroundStyle(isSelected || isMixed ? Color.accentColor : Color.secondary)
             .font(.title3)
             .accessibilityHidden(true)

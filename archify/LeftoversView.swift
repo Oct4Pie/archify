@@ -93,7 +93,7 @@ struct LeftoversView: View {
             ArchifyPageHeader(
                 title: "Cleanup",
                 subtitle: "Remove files you don't need: data from apps you removed, old installers, and files developer tools can make again.",
-                systemImage: "trash.circle"
+                systemImage: UtilityType.leftovers.icon
             )
 
             if viewModel.hasScanned(viewModel.kind) || viewModel.problem != nil {

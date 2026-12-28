@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.7.0
+
+### Storage
+
+- A new Storage page shows what fills your disk, your home folder, or any folder as a map: the bigger the block, the more space it takes. Click a block to go inside. Colors tell your own files from apps, their data, and macOS.
+- List shows the same items with their size, share, and when they were last changed and opened. It sorts by any column and works from the keyboard, as in Finder.
+- Forgotten Files finds files of 50 MB or more that you haven't opened, changed, or added in six months, one year, or two years.
+- You can move your own files and folders to the Trash from there. Apps, app data, and parts of macOS are shown but can't be removed on this page. Archify checks what is in a folder first, and leaves it alone if it holds a photo or media library or something Archify can't list. It asks again before moving things that are easy to regret, such as virtual machines, Dropbox folders, and code projects.
+
+### Optimizing
+
+- Optimizing no longer needs Xcode or Apple's Command Line Tools. Without them, apps failed with "Failed to thin one or more binaries".
+- Archify Helper no longer runs any developer tool as an administrator.
+- An app that contains a universal static library can be optimized; the library is left as it is and no longer counted as space to save.
+- The command-line tool no longer needs `lipo` either.
+- Optimize App is now called Optimize a Copy, so it isn't mistaken for Optimize Apps.
+
+### Everywhere
+
+- The sidebar is a standard Mac list that you can use from the keyboard.
+- No page can move a folder your Mac relies on, such as Documents, Library, or your home folder, to the Trash.
+
 ## 1.6.1
 
 - Optimizing with Preserve signature no longer leaves apps such as Microsoft Edge and Google Chrome "damaged and can't be opened" after they have updated themselves. Signed files are left alone unless the signature stays exactly as valid as before.

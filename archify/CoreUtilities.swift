@@ -141,6 +141,8 @@ enum MachOUtilities {
 struct MachOSliceInfo: Equatable {
     let architecture: String
     let size: UInt64
+    /// Where the slice starts in a universal binary; 0 in any other.
+    var offset: UInt64 = 0
 }
 
 enum MachOInspector {
@@ -170,17 +172,24 @@ enum MachOInspector {
         guard fd >= 0 else {
             return nil
         }
+        defer { close(fd) }
+        return slices(ofFileDescriptor: fd, fileSize: knownFileSize)
+    }
+
+    /// Reads from the start of the file, whatever the descriptor's position,
+    /// and leaves the position alone.
+    static func slices(
+        ofFileDescriptor fd: Int32,
+        fileSize knownFileSize: UInt64? = nil
+    ) -> [MachOSliceInfo]? {
         var info = stat()
         guard fstat(fd, &info) == 0,
               (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
         else {
-            close(fd)
             return nil
         }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
 
-        let prefix = handle.readData(ofLength: 12)
+        let prefix = readStart(of: fd, length: 12)
         guard let kind = headerKind(in: prefix) else {
             return nil
         }
@@ -224,8 +233,7 @@ enum MachOInspector {
             let entrySize = is64Bit ? 32 : 20
             let headerSize = 8 + Int(count) * entrySize
 
-            try? handle.seek(toOffset: 0)
-            let header = handle.readData(ofLength: headerSize)
+            let header = readStart(of: fd, length: headerSize)
             guard header.count >= headerSize else {
                 return nil
             }
@@ -249,14 +257,25 @@ enum MachOInspector {
                     return nil
                 }
 
+                let offset: UInt64?
                 let size: UInt64?
                 if is64Bit {
+                    offset = readUInt64(
+                        header,
+                        offset: base + 8,
+                        order: order
+                    )
                     size = readUInt64(
                         header,
                         offset: base + 16,
                         order: order
                     )
                 } else {
+                    offset = readUInt32(
+                        header,
+                        offset: base + 8,
+                        order: order
+                    ).map(UInt64.init)
                     size = readUInt32(
                         header,
                         offset: base + 12,
@@ -264,7 +283,7 @@ enum MachOInspector {
                     ).map(UInt64.init)
                 }
 
-                guard let size else {
+                guard let offset, let size else {
                     return nil
                 }
 
@@ -274,7 +293,8 @@ enum MachOInspector {
                             cpuType: cpuType,
                             cpuSubtype: cpuSubtype
                         ),
-                        size: size
+                        size: size,
+                        offset: offset
                     )
                 )
             }
@@ -307,6 +327,113 @@ enum MachOInspector {
             result[slice.architecture, default: 0] += slice.size
         }
         return result.isEmpty ? nil : result
+    }
+
+    /// Whether every architecture in a universal file is code. Those in a
+    /// universal static library are archives, which stay as they are.
+    static func holdsOnlyCode(atPath path: String) -> Bool {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard let slices = slices(ofFileDescriptor: fd) else { return false }
+        return slices.allSatisfy { slice in
+            guard slice.offset <= UInt64(off_t.max),
+                  case .thin = headerKind(in: readStart(of: fd, length: 4, offset: off_t(slice.offset)))
+            else { return false }
+            return true
+        }
+    }
+
+    enum ExtractionResult: Equatable {
+        case extracted
+        /// The slice isn't a Mach-O file, such as one of a universal static
+        /// library, so nothing was written.
+        case notMachO
+        case failed
+    }
+
+    /// Writes one architecture of a universal binary to `destinationFD`: the
+    /// slice's own bytes, exactly as `lipo -thin` would. The system's `lipo`
+    /// isn't used because it only forwards to Xcode or the Command Line
+    /// Tools, which most Macs don't have, and Archify Helper must never run
+    /// a tool from a folder that others may be able to change.
+    static func extractSlice(
+        _ architecture: String,
+        from sourceFD: Int32,
+        to destinationFD: Int32
+    ) -> ExtractionResult {
+        var info = stat()
+        guard fstat(sourceFD, &info) == 0,
+              let slices = slices(ofFileDescriptor: sourceFD),
+              slices.count > 1,
+              let slice = slices.first(where: { $0.architecture == architecture })
+        else {
+            return .failed
+        }
+        // Never trust the header: the slice must lie inside the file.
+        let fileSize = UInt64(info.st_size)
+        guard slice.size >= 4,
+              slice.offset > 0,
+              slice.offset <= fileSize,
+              slice.size <= fileSize - slice.offset
+        else {
+            return .failed
+        }
+
+        let bufferSize = 1024 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 16)
+        defer { buffer.deallocate() }
+        var copied: UInt64 = 0
+        while copied < slice.size {
+            let wanted = Int(min(UInt64(bufferSize), slice.size - copied))
+            var filled = 0
+            while filled < wanted {
+                let count = pread(
+                    sourceFD,
+                    buffer + filled,
+                    wanted - filled,
+                    off_t(slice.offset + copied) + off_t(filled)
+                )
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return .failed }
+                filled += count
+            }
+            if copied == 0 {
+                switch headerKind(in: Data(bytes: buffer, count: 4)) {
+                case .thin: break
+                default: return .notMachO
+                }
+            }
+            var written = 0
+            while written < wanted {
+                let count = pwrite(
+                    destinationFD,
+                    buffer + written,
+                    wanted - written,
+                    off_t(copied) + off_t(written)
+                )
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return .failed }
+                written += count
+            }
+            copied += UInt64(wanted)
+        }
+        return .extracted
+    }
+
+    /// Up to `length` bytes from the start of the file, or from `offset`.
+    private static func readStart(of fd: Int32, length: Int, offset: off_t = 0) -> Data {
+        var bytes = [UInt8](repeating: 0, count: length)
+        var filled = 0
+        while filled < length {
+            let count = bytes.withUnsafeMutableBytes {
+                pread(fd, $0.baseAddress! + filled, length - filled, offset + off_t(filled))
+            }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            filled += count
+        }
+        return Data(bytes.prefix(filled))
     }
 
     private static func headerKind(in data: Data) -> HeaderKind? {

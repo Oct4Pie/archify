@@ -48,7 +48,7 @@ struct SizeCalculationView: View {
             ArchifyPageHeader(
                 title: "Space Savings",
                 subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
-                systemImage: "chart.bar.xaxis"
+                systemImage: UtilityType.sizeCalculation.icon
             )
 
             if !sizeCalculation.selectedAppPaths.isEmpty {
@@ -66,7 +66,7 @@ struct SizeCalculationView: View {
     private var introCard: some View {
         ArchifyCard {
             VStack(spacing: 14) {
-                Image(systemName: "chart.bar.xaxis")
+                Image(systemName: UtilityType.sizeCalculation.icon)
                     .font(.system(size: 34))
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)

@@ -145,8 +145,8 @@ struct BatchProcessingView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Optimize Apps",
-                subtitle: "Make your apps take less space. They keep working exactly as before.",
-                systemImage: "square.stack.3d.up"
+                subtitle: "Make your apps take less space on this Mac.",
+                systemImage: UtilityType.batchProcessor.icon
             )
 
             if batchProcessing.hasScanned {

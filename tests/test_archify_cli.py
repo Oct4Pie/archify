@@ -687,6 +687,58 @@ class ArchifyCLITests(unittest.TestCase):
             1,
         )
 
+    def test_thinning_works_without_developer_tools(self):
+        # /usr/bin/lipo only forwards to Xcode or the Command Line Tools.
+        app = self.make_app()
+        runner = app / "Contents" / "MacOS" / "Runner"
+        shutil.copyfile("/usr/bin/true", runner)
+        runner.chmod(0o755)
+
+        with mock.patch.dict(
+            os.environ, {"DEVELOPER_DIR": "/nonexistent"}
+        ):
+            changed = archify.thin_app_transactionally(
+                str(app),
+                archify.machine_architecture(),
+            )
+
+        self.assertEqual(changed, [str(runner.resolve())])
+        self.assertEqual(len(archify.get_architectures(str(runner))), 1)
+
+    def test_extracted_slices_match_lipo(self):
+        for path in ("/usr/bin/true", "/bin/ls", "/usr/bin/ssh"):
+            for architecture in archify.get_architectures(path):
+                ours = self.root / f"ours-{architecture}"
+                lipo = self.root / f"lipo-{architecture}"
+                self.assertTrue(
+                    archify.extract_slice(path, architecture, str(ours))
+                )
+                subprocess.run(
+                    ["/usr/bin/lipo", path, "-thin", architecture,
+                     "-output", str(lipo)],
+                    check=True,
+                )
+                self.assertEqual(ours.read_bytes(), lipo.read_bytes())
+                ours.unlink()
+
+    def test_thinning_leaves_universal_files_without_code_alone(self):
+        app = self.make_app()
+        archive = app / "Contents" / "MacOS" / "library.a"
+        data = b"\xca\xfe\xba\xbe" + struct.pack(">I", 2)
+        data += struct.pack(">IIIII", 0x01000007, 3, 4096, 4096, 12)
+        data += struct.pack(">IIIII", 0x0100000C, 0, 8192, 4096, 12)
+        data = data.ljust(4096, b"\0")
+        data += b"!<arch>\n".ljust(4096, b"\0") * 2
+        archive.write_bytes(data)
+
+        changed = archify.thin_app_transactionally(
+            str(app),
+            archify.machine_architecture(),
+        )
+
+        self.assertEqual(changed, [])
+        self.assertEqual(archive.read_bytes(), data)
+
     def test_preparation_failure_leaves_originals(self):
         app = self.make_app()
         good = (
@@ -696,7 +748,8 @@ class ArchifyCLITests(unittest.TestCase):
             app / "Contents" / "MacOS" / "Fail"
         )
         shutil.copyfile("/usr/bin/true", good)
-        shutil.copyfile("/usr/bin/true", fail)
+        # A universal binary cut short, so its last slice ends past the file.
+        fail.write_bytes(Path("/bin/ls").read_bytes()[:20_000])
         good.chmod(0o755)
         fail.chmod(0o755)
         before = {
@@ -708,27 +761,11 @@ class ArchifyCLITests(unittest.TestCase):
             ).digest(),
         }
 
-        fake_lipo = self.root / "fake-lipo"
-        fake_lipo.write_text(
-            "#!/bin/sh\n"
-            "if [ \"$1\" = \"-archs\" ]; then "
-            "exec /usr/bin/lipo \"$@\"; fi\n"
-            "case \"$1\" in *Fail*) exit 42 ;; "
-            "*) exec /usr/bin/lipo \"$@\" ;; esac\n",
-            encoding="utf-8",
-        )
-        fake_lipo.chmod(0o755)
-
-        with mock.patch.object(
-            archify,
-            "LIPO",
-            str(fake_lipo),
-        ):
-            with self.assertRaises(RuntimeError):
-                archify.thin_app_transactionally(
-                    str(app),
-                    archify.machine_architecture(),
-                )
+        with self.assertRaises(RuntimeError):
+            archify.thin_app_transactionally(
+                str(app),
+                archify.machine_architecture(),
+            )
 
         self.assertEqual(
             hashlib.sha256(

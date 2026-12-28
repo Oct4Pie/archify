@@ -1,0 +1,1055 @@
+//
+//  SpaceMap.swift
+//  archify
+//
+
+import AppKit
+import CoreServices
+import Foundation
+
+/// Whose data an item is, which decides its color on the map and whether
+/// Archify offers to move it to the Trash.
+enum SpaceKind: Int, CaseIterable {
+    case yours
+    case apps
+    case appData
+    case system
+
+    var title: String {
+        switch self {
+        case .yours: return "Your files"
+        case .apps: return "Apps"
+        case .appData: return "App and tool data"
+        case .system: return "macOS and other"
+        }
+    }
+
+    /// The home folder with links resolved, as a scan finds it.
+    static let home: String = {
+        let path = NSHomeDirectory()
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }()
+
+    /// The kind of `name` inside the folder at `parent`.
+    static func of(_ name: String, in parent: String, parentKind: SpaceKind) -> SpaceKind {
+        if parentKind == .apps || name.lowercased().hasSuffix(".app") { return .apps }
+        // Another disk may hold a whole macOS, or an old Mac's files.
+        let isOtherDisk = parent.hasPrefix("/Volumes/")
+        let folder = pathOnDisk(parent)
+        if folder == "/" {
+            switch name {
+            case "Applications": return .apps
+            case "Users": return .yours
+            case "Library", "opt": return .appData
+            default: return isOtherDisk && !isPartOfMacOS(name) ? .yours : .system
+            }
+        }
+        if folder == "/System", name == "Applications" { return .apps }
+        guard parentKind == .yours else { return parentKind }
+        if isHomeFolder(parent) {
+            if name == "Library" || name.hasPrefix(".") { return .appData }
+            if name == "Applications" { return .apps }
+        }
+        return .yours
+    }
+
+    /// What macOS or Time Machine keeps at the top of a disk, such as
+    /// .Spotlight-V100.
+    private static func isPartOfMacOS(_ name: String) -> Bool {
+        name.hasPrefix(".")
+            || ["System", "bin", "sbin", "usr", "private"].contains(name)
+            || [".backupdb", ".previous", ".inprogress", ".interrupted"].contains { name.hasSuffix($0) }
+    }
+
+    /// The path seen from the top of the disk it is on.
+    static func pathOnDisk(_ path: String) -> String {
+        guard path.hasPrefix("/Volumes/") else { return path }
+        return "/" + path.split(separator: "/").dropFirst(2).joined(separator: "/")
+    }
+
+    /// The kind of a folder a scan starts at.
+    static func ofRoot(_ path: String) -> SpaceKind {
+        if path == "/" { return .system }
+        if isVolume(path) { return .yours }
+        var kind = SpaceKind.system
+        var parent = "/"
+        var names = path[...]
+        // A home folder may be somewhere other than /Users.
+        if path == home || path.hasPrefix(home + "/") {
+            kind = .yours
+            parent = home
+            names = path.dropFirst(home.count)
+        }
+        for name in names.split(separator: "/").map(String.init) {
+            if parent == "/", name == "Volumes" { kind = .yours; parent = "/Volumes"; continue }
+            kind = of(name, in: parent, parentKind: kind)
+            parent = parent == "/" ? "/" + name : parent + "/" + name
+        }
+        return kind
+    }
+
+    static func isHomeFolder(_ path: String) -> Bool {
+        if path == SpaceKind.home { return true }
+        let path = pathOnDisk(path)
+        return path.hasPrefix("/Users/") && path != "/Users/Shared" && path.split(separator: "/").count == 2
+    }
+
+    static func isVolume(_ path: String) -> Bool {
+        path.hasPrefix("/Volumes/") && path.split(separator: "/").count == 2
+    }
+
+    /// Folders that hold several kinds take the kind that uses most of them.
+    static func isMixed(_ path: String) -> Bool {
+        ["/", "/Users"].contains(pathOnDisk(path)) || isHomeFolder(path)
+    }
+}
+
+/// A file or folder on the map. Small items are not kept one by one: their
+/// folder counts them in `smallerSize` and `smallerCount`.
+final class SpaceNode: Identifiable {
+    /// The full path for the folder a scan starts at, else the item's name.
+    let name: String
+    let isDirectory: Bool
+    fileprivate(set) weak var parent: SpaceNode?
+    fileprivate(set) var kind: SpaceKind
+    fileprivate(set) var size: UInt64
+    fileprivate(set) var fileCount: Int
+    /// When the item, or the newest file in it, was last changed.
+    fileprivate(set) var modified: Date?
+    /// When the item was put in its folder.
+    let added: Date?
+    /// Largest first.
+    fileprivate(set) var children: [SpaceNode] = []
+    fileprivate(set) var smallerSize: UInt64 = 0
+    fileprivate(set) var smallerCount = 0
+    /// macOS didn't let Archify look inside all of it.
+    fileprivate(set) var isIncomplete = false
+    /// Files not shown because an earlier one uses the same storage.
+    fileprivate(set) var copyCount = 0
+    /// Folders not shown because they aren't on this Mac.
+    fileprivate(set) var cloudFolderCount = 0
+
+    init(
+        name: String,
+        isDirectory: Bool,
+        kind: SpaceKind,
+        size: UInt64 = 0,
+        modified: Date? = nil,
+        added: Date? = nil,
+        parent: SpaceNode? = nil
+    ) {
+        self.name = name
+        self.isDirectory = isDirectory
+        self.kind = kind
+        self.size = size
+        self.modified = modified
+        self.added = added
+        self.fileCount = isDirectory ? 0 : 1
+        self.parent = parent
+    }
+
+    var id: ObjectIdentifier { ObjectIdentifier(self) }
+
+    var path: String {
+        guard let parent else { return name }
+        let base = parent.path
+        return base == "/" ? "/" + name : base + "/" + name
+    }
+
+    /// The name on one line, as Finder shows it: a "/" typed in Finder is
+    /// stored as ":".
+    var finderName: String {
+        guard name.contains(where: { $0.isNewline || $0 == ":" }) else { return name }
+        return String(name.map { $0.isNewline ? " " : $0 == ":" ? "/" : $0 })
+    }
+
+    var displayName: String {
+        guard parent == nil else { return finderName }
+        if name == NSHomeDirectory() { return "Home" }
+        return FileManager.default.displayName(atPath: name)
+    }
+
+    /// The folders from the scanned one down to this item.
+    var trail: [SpaceNode] {
+        var trail = [self]
+        while let parent = trail[0].parent { trail.insert(parent, at: 0) }
+        return trail
+    }
+
+    var canOpen: Bool { isDirectory && !children.isEmpty }
+
+    func share(of whole: SpaceNode) -> Double {
+        whole.size > 0 ? Double(size) / Double(whole.size) : 0
+    }
+
+    /// Takes the item off the map once it has moved away.
+    func removeFromParent() {
+        guard let parent, let index = parent.children.firstIndex(where: { $0 === self }) else { return }
+        parent.children.remove(at: index)
+        var ancestor: SpaceNode? = parent
+        while let folder = ancestor {
+            folder.size -= min(size, folder.size)
+            folder.fileCount -= min(fileCount, folder.fileCount)
+            folder.parent?.children.sort { $0.size > $1.size }
+            ancestor = folder.parent
+        }
+        self.parent = nil
+    }
+}
+
+/// Adds up the space every folder uses, several folders at a time.
+///
+/// Reads names, sizes, and dates in bulk and never opens a file. Stays on
+/// the disk it starts on and never makes iCloud download anything. Files
+/// that share all their storage, as hard links or as copies APFS has cloned,
+/// are counted once: otherwise folders could add up to more than the disk.
+final class SpaceScanner {
+    struct Progress {
+        var bytes: UInt64 = 0
+        var files = 0
+        var folder = ""
+    }
+
+    private struct FileIdentity: Hashable {
+        let device: dev_t
+        let file: UInt64
+    }
+
+    /// Files that share all their storage.
+    private struct Copies {
+        var found = 1
+        let total: UInt32
+        let size: UInt64
+    }
+
+    private final class Folder {
+        let node: SpaceNode
+        let path: String
+        let parent: Folder?
+        /// Subfolders not finished yet, plus one while it is being read.
+        var pending = 1
+
+        init(node: SpaceNode, path: String, parent: Folder?) {
+            self.node = node
+            self.path = path
+            self.parent = parent
+        }
+    }
+
+    private struct Entry {
+        var name = ""
+        var type: UInt32 = 0
+        var flags: UInt32 = 0
+        var fileID: UInt64 = 0
+        var links: UInt32 = 1
+        var cloneID: UInt64 = 0
+        var clones: UInt32 = 1
+        var size: UInt64 = 0
+        var modified: Date?
+        var added: Date?
+    }
+
+    /// Items smaller than this are counted in their folder but not kept.
+    let smallestItem: UInt64
+    /// The largest items a folder keeps even when they are small.
+    static let alwaysKept = 20
+
+    private let condition = NSCondition()
+    private var waiting: [Folder] = []
+    private var unfinished = 0
+    private var canceled = false
+    private var progressNow = Progress()
+    private var linkedFiles: [FileIdentity: Copies] = [:]
+    private var clonedFiles: [FileIdentity: Copies] = [:]
+    private var contents = SpaceContents()
+    private var devices: Set<dev_t> = []
+    private var skippedPaths: Set<String> = []
+
+    /// Also notes what in it is valuable, which a map doesn't need.
+    private let readsContents: Bool
+
+    init(smallestItem: UInt64 = 1_000_000, readsContents: Bool = false) {
+        self.smallestItem = smallestItem
+        self.readsContents = readsContents
+    }
+
+    var progress: Progress {
+        condition.lock()
+        defer { condition.unlock() }
+        return progressNow
+    }
+
+    func cancel() {
+        condition.lock()
+        canceled = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Nil when canceled or when `path` isn't a folder. Blocks until done.
+    func scan(_ path: String) -> SpaceNode? {
+        var info = stat()
+        guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        devices = [info.st_dev]
+        if path == "/" {
+            // The startup disk is a sealed system volume and a data volume
+            // that macOS shows as one. Its other volumes are not files.
+            var data = stat()
+            if stat("/System/Volumes/Data", &data) == 0 { devices.insert(data.st_dev) }
+            skippedPaths = ["/System/Volumes", "/Volumes", "/dev"]
+        }
+
+        let root = SpaceNode(name: path, isDirectory: true, kind: SpaceKind.ofRoot(path))
+        condition.lock()
+        waiting = [Folder(node: root, path: path, parent: nil)]
+        unfinished = 1
+        condition.unlock()
+
+        let workers = min(max(ProcessInfo.processInfo.activeProcessorCount - 1, 1), 8)
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in work() }
+
+        condition.lock()
+        defer { condition.unlock() }
+        return canceled ? nil : root
+    }
+
+    /// What the last scan found, in more detail than the map shows.
+    var scannedContents: SpaceContents {
+        condition.lock()
+        defer { condition.unlock() }
+        var contents = contents
+        for copies in [linkedFiles, clonedFiles] {
+            for copy in copies.values where copy.found < copy.total { contents.shared += copy.size }
+        }
+        return contents
+    }
+
+    /// The details of one file, without scanning the folder it is in.
+    static func contents(ofFile path: String) -> SpaceContents? {
+        let url = URL(fileURLWithPath: path)
+        let descriptor = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        let capacity = 64 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
+        defer { buffer.deallocate() }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        var contents: SpaceContents?
+        _ = entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
+            guard entry.fileID == UInt64(info.st_ino), entry.type != VDIR.rawValue,
+                  entry.name == url.lastPathComponent || entry.links < 2 else { return }
+            var file = SpaceContents()
+            file.add(entry.modified)
+            file.files = 1
+            file.size = entry.size
+            file.shared = entry.links > 1 || (entry.clones > 1 && entry.cloneID != 0) ? entry.size : 0
+            file.hasCloudFiles = entry.flags & UInt32(SF_DATALESS) != 0
+            contents = file
+        }
+        return contents
+    }
+
+    private func work() {
+        // Listing a folder that is only in iCloud would download it.
+        let policy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF
+        )
+        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, max(policy, 0)) }
+
+        let capacity = 256 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
+        defer { buffer.deallocate() }
+
+        while true {
+            condition.lock()
+            while waiting.isEmpty && unfinished > 0 && !canceled { condition.wait() }
+            guard !canceled, let folder = waiting.popLast() else {
+                condition.unlock()
+                return
+            }
+            progressNow.folder = folder.path
+            condition.unlock()
+            autoreleasepool { read(folder, into: buffer, capacity: capacity) }
+        }
+    }
+
+    private func read(_ folder: Folder, into buffer: UnsafeMutableRawPointer, capacity: Int) {
+        let node = folder.node
+        var subfolders: [Folder] = []
+        var files: [SpaceNode] = []
+        var bytes: UInt64 = 0
+        var fileCount = 0
+        var found = SpaceContents()
+
+        let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if descriptor < 0 {
+            node.isIncomplete = errno != ENOENT
+            found.isIncomplete = node.isIncomplete
+        } else {
+            defer { close(descriptor) }
+            var info = stat()
+            if fstat(descriptor, &info) == 0, devices.contains(info.st_dev) {
+                let isComplete = Self.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
+                    found.add(entry.modified)
+                    if readsContents, node.kind != .apps, let kind = SpaceTrashRules.valuable(entry.name) {
+                        found.valuables.insert(kind)
+                    }
+                    if entry.type == VDIR.rawValue {
+                        let path = folder.path == "/" ? "/" + entry.name : folder.path + "/" + entry.name
+                        found.folders += 1
+                        if SpaceTrashRules.isLibrary(entry.name) { found.libraries.insert(path) }
+                        if node.kind != .apps, entry.name.lowercased().hasSuffix(".app") { found.applications.insert(path) }
+                        guard entry.flags & UInt32(SF_DATALESS) == 0 else {
+                            found.hasCloudFolders = true
+                            node.cloudFolderCount += 1
+                            return
+                        }
+                        guard !skippedPaths.contains(path) else { return }
+                        let child = SpaceNode(
+                            name: entry.name,
+                            isDirectory: true,
+                            kind: SpaceKind.of(entry.name, in: folder.path, parentKind: node.kind),
+                            added: entry.added,
+                            parent: node
+                        )
+                        subfolders.append(Folder(node: child, path: path, parent: folder))
+                    } else {
+                        found.files += 1
+                        guard entry.type == VREG.rawValue else { return }
+                        if entry.flags & UInt32(SF_DATALESS) != 0 { found.hasCloudFiles = true }
+                        if entry.links > 1, !isFirst(
+                            FileIdentity(device: info.st_dev, file: entry.fileID),
+                            of: entry.links, size: entry.size, in: \.linkedFiles
+                        ) {
+                            node.copyCount += 1
+                            return
+                        }
+                        if entry.clones > 1, entry.cloneID != 0, !isFirst(
+                            FileIdentity(device: info.st_dev, file: entry.cloneID),
+                            of: entry.clones, size: entry.size, in: \.clonedFiles
+                        ) {
+                            node.copyCount += 1
+                            return
+                        }
+                        bytes += entry.size
+                        fileCount += 1
+                        if let modified = entry.modified {
+                            node.modified = max(node.modified ?? modified, modified)
+                        }
+                        if entry.size >= smallestItem || files.count < Self.alwaysKept || folder.parent == nil {
+                            files.append(SpaceNode(
+                                name: entry.name,
+                                isDirectory: false,
+                                kind: SpaceKind.of(entry.name, in: folder.path, parentKind: node.kind),
+                                size: entry.size,
+                                modified: entry.modified,
+                                added: entry.added,
+                                parent: node
+                            ))
+                        }
+                    }
+                }
+                if !isComplete {
+                    node.isIncomplete = true
+                    found.isIncomplete = true
+                }
+            } else {
+                // Another disk mounted inside this one.
+                found.isIncomplete = true
+            }
+        }
+
+        node.size = bytes
+        node.fileCount = fileCount
+        node.children = files
+        found.size = bytes
+
+        condition.lock()
+        contents.add(found)
+        progressNow.bytes += bytes
+        progressNow.files += fileCount
+        folder.pending += subfolders.count
+        unfinished += subfolders.count
+        waiting.append(contentsOf: subfolders)
+        finish(folder)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    private func isFirst(
+        _ identity: FileIdentity,
+        of total: UInt32,
+        size: UInt64,
+        in seen: ReferenceWritableKeyPath<SpaceScanner, [FileIdentity: Copies]>
+    ) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        if (self[keyPath: seen][identity]?.found += 1) != nil { return false }
+        self[keyPath: seen][identity] = Copies(total: total, size: size)
+        return true
+    }
+
+    /// Adds a folder whose subfolders are all done to its parent, and so on
+    /// up. Called with the lock held.
+    private func finish(_ folder: Folder) {
+        var current: Folder? = folder
+        while let folder = current {
+            folder.pending -= 1
+            guard folder.pending == 0 else { return }
+            unfinished -= 1
+            settle(folder.node, path: folder.path)
+            if let parent = folder.parent?.node {
+                parent.size += folder.node.size
+                parent.fileCount += folder.node.fileCount
+                parent.copyCount += folder.node.copyCount
+                parent.cloudFolderCount += folder.node.cloudFolderCount
+                parent.isIncomplete = parent.isIncomplete || folder.node.isIncomplete
+                if let modified = folder.node.modified {
+                    parent.modified = max(parent.modified ?? modified, modified)
+                }
+                // A small folder is shown, but what is in it isn't kept.
+                if folder.node.size < smallestItem {
+                    folder.node.children = []
+                    folder.node.smallerSize = folder.node.size
+                    folder.node.smallerCount = folder.node.fileCount
+                }
+                parent.children.append(folder.node)
+            }
+            current = folder.parent
+        }
+    }
+
+    private func settle(_ node: SpaceNode, path: String) {
+        node.children.sort { $0.size > $1.size }
+        var kept = node.children.count
+        while kept > Self.alwaysKept, node.children[kept - 1].size < smallestItem { kept -= 1 }
+        while kept > 0, node.children[kept - 1].size == 0 { kept -= 1 }
+        node.children.removeLast(node.children.count - kept)
+        node.smallerSize = node.size - min(node.children.reduce(0) { $0 + $1.size }, node.size)
+        node.smallerCount = max(node.fileCount - node.children.reduce(0) { $0 + $1.fileCount }, 0)
+
+        if SpaceKind.isMixed(path) {
+            var sizes: [SpaceKind: UInt64] = [:]
+            for child in node.children { sizes[child.kind, default: 0] += child.size }
+            if let largest = sizes.max(by: { $0.value < $1.value }) { node.kind = largest.key }
+        }
+    }
+
+    /// Calls `body` for each item in the open folder. Returns false when
+    /// some of it could not be read.
+    private static func entries(
+        of descriptor: Int32,
+        buffer: UnsafeMutableRawPointer,
+        capacity: Int,
+        body: (Entry) -> Void
+    ) -> Bool {
+        let nameBit = attrgroup_t(ATTR_CMN_NAME)
+        let typeBit = attrgroup_t(ATTR_CMN_OBJTYPE)
+        let modifiedBit = attrgroup_t(ATTR_CMN_MODTIME)
+        let flagsBit = attrgroup_t(ATTR_CMN_FLAGS)
+        let fileIDBit = attrgroup_t(ATTR_CMN_FILEID)
+        let addedBit = attrgroup_t(ATTR_CMN_ADDEDTIME)
+        let errorBit = attrgroup_t(ATTR_CMN_ERROR)
+        let returnedBit = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
+        let linksBit = attrgroup_t(ATTR_FILE_LINKCOUNT)
+        let sizeBit = attrgroup_t(ATTR_FILE_ALLOCSIZE)
+        let cloneIDBit = attrgroup_t(ATTR_CMNEXT_CLONEID)
+        let clonesBit = attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
+
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = returnedBit | errorBit | nameBit | typeBit | modifiedBit | flagsBit | fileIDBit | addedBit
+        request.fileattr = linksBit | sizeBit
+        request.forkattr = cloneIDBit | clonesBit
+        let options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
+
+        var isComplete = true
+        while true {
+            let count = getattrlistbulk(descriptor, &request, buffer, capacity, options)
+            if count == 0 { return isComplete }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            var start = UnsafeRawPointer(buffer)
+            for _ in 0..<count {
+                let length = Int(start.loadUnaligned(as: UInt32.self))
+                defer { start += length }
+                var field = start + MemoryLayout<UInt32>.size
+                func next<T>(_ type: T.Type) -> T {
+                    defer { field += MemoryLayout<T>.size }
+                    return field.loadUnaligned(as: type)
+                }
+                func date() -> Date {
+                    let time = next(timespec.self)
+                    return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
+                }
+
+                // Fields come in the order of their bits, except the error,
+                // which comes first. Missing ones take no room.
+                let returned = next(attribute_set_t.self)
+                if returned.commonattr & errorBit != 0, next(UInt32.self) != 0 {
+                    isComplete = false
+                    continue
+                }
+                var entry = Entry()
+                if returned.commonattr & nameBit != 0 {
+                    let reference = field
+                    let offset = Int(next(attrreference_t.self).attr_dataoffset)
+                    entry.name = String(cString: (reference + offset).assumingMemoryBound(to: CChar.self))
+                }
+                if returned.commonattr & typeBit != 0 { entry.type = next(UInt32.self) }
+                if returned.commonattr & modifiedBit != 0 { entry.modified = date() }
+                if returned.commonattr & flagsBit != 0 { entry.flags = next(UInt32.self) }
+                if returned.commonattr & fileIDBit != 0 { entry.fileID = next(UInt64.self) }
+                if returned.commonattr & addedBit != 0 {
+                    let added = date()
+                    entry.added = added.timeIntervalSince1970 > 0 ? added : nil
+                }
+                if returned.fileattr & linksBit != 0 { entry.links = next(UInt32.self) }
+                if returned.fileattr & sizeBit != 0 { entry.size = UInt64(max(next(off_t.self), 0)) }
+                if returned.forkattr & cloneIDBit != 0 { entry.cloneID = next(UInt64.self) }
+                if returned.forkattr & clonesBit != 0 { entry.clones = next(UInt32.self) }
+                guard !entry.name.isEmpty else { continue }
+                // Disks such as FAT32 leave out the size.
+                var info = stat()
+                if entry.type == VREG.rawValue, returned.fileattr & sizeBit == 0,
+                   fstatat(descriptor, entry.name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                    entry.size = UInt64(max(info.st_blocks, 0)) * 512
+                    if entry.fileID == 0 { entry.fileID = UInt64(info.st_ino) }
+                }
+                body(entry)
+            }
+        }
+    }
+}
+
+/// Everything in an item, read just before it moves to the Trash. Two
+/// readings are equal only if nothing was added, removed, or changed.
+struct SpaceContents: Equatable {
+    var fileID: UInt64 = 0
+    /// Every file, also ones that share their storage with another.
+    var files = 0
+    var folders = 0
+    var size: UInt64 = 0
+    /// Storage that files elsewhere also use, so removing this won't free it.
+    var shared: UInt64 = 0
+    var newest: Date?
+    var applications: Set<String> = []
+    var libraries: Set<String> = []
+    /// What else in it is worth keeping, such as "a virtual machine".
+    var valuables: Set<String> = []
+    /// Folders not on this Mac, so what is in them is unknown.
+    var hasCloudFolders = false
+    var hasCloudFiles = false
+    var isIncomplete = false
+
+    var freed: UInt64 { size - min(shared, size) }
+
+    /// Nil when nothing is at `path`. Blocks while it reads.
+    static func read(_ path: String) -> SpaceContents? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        var contents: SpaceContents?
+        if (info.st_mode & S_IFMT) == S_IFDIR {
+            let scanner = SpaceScanner(readsContents: true)
+            if scanner.scan(path) != nil { contents = scanner.scannedContents }
+        } else {
+            contents = SpaceScanner.contents(ofFile: path)
+        }
+        contents?.fileID = UInt64(info.st_ino)
+        contents?.add(Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)))
+        return contents
+    }
+
+    mutating func add(_ date: Date?) {
+        if let date { newest = max(newest ?? date, date) }
+    }
+
+    mutating func add(_ other: SpaceContents) {
+        files += other.files
+        folders += other.folders
+        size += other.size
+        add(other.newest)
+        applications.formUnion(other.applications)
+        libraries.formUnion(other.libraries)
+        valuables.formUnion(other.valuables)
+        hasCloudFolders = hasCloudFolders || other.hasCloudFolders
+        hasCloudFiles = hasCloudFiles || other.hasCloudFiles
+        isIncomplete = isIncomplete || other.isIncomplete
+    }
+}
+
+/// When someone last opened a file, as Finder shows it. The file system's
+/// own access date also changes when a backup or a search reads the file,
+/// so it says little about use.
+enum LastOpened {
+    static func date(of path: String) -> Date? {
+        guard let item = MDItemCreate(nil, path as CFString) else { return nil }
+        guard let opened = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date else { return nil }
+        // For a file Spotlight hasn't indexed, macOS answers with the date
+        // it was changed. That isn't a record of anyone opening it.
+        if MDItemCopyAttribute(item, "kMDItemUseCount" as CFString) == nil,
+           let changed = MDItemCopyAttribute(item, kMDItemContentModificationDate) as? Date,
+           abs(opened.timeIntervalSince(changed)) < 1 {
+            return nil
+        }
+        return opened
+    }
+}
+
+/// A big file of the user's own that has been left alone for a while.
+struct ForgottenFile: Identifiable {
+    let node: SpaceNode
+    let path: String
+    let lastOpened: Date?
+    /// The latest of when it was opened, changed, or added.
+    let lastTouched: Date?
+
+    var id: ObjectIdentifier { node.id }
+
+    static let smallestSize: UInt64 = 50_000_000
+
+    struct Candidate {
+        let node: SpaceNode
+        let path: String
+        let modified: Date?
+    }
+
+    /// The files to look up, largest first. Only files Archify may move to
+    /// the Trash, with a package, such as a project bundle, as the one file
+    /// it looks like in Finder. Reads the map, so nothing may change it
+    /// meanwhile.
+    static func candidates(in root: SpaceNode) -> [Candidate] {
+        var found: [Candidate] = []
+        func visit(_ node: SpaceNode, path: String) {
+            for child in node.children {
+                guard child.size >= smallestSize else { break }
+                let childPath = path == "/" ? "/" + child.name : path + "/" + child.name
+                if child.isDirectory, !SpaceTrashRules.isPackage(childPath) {
+                    if !child.name.hasPrefix(".") { visit(child, path: childPath) }
+                } else if SpaceTrashRules.refusal(path: childPath, kind: child.kind) == nil {
+                    found.append(Candidate(node: child, path: childPath, modified: child.modified))
+                }
+            }
+        }
+        visit(root, path: root.path)
+        return found.sorted { $0.node.size > $1.node.size }
+    }
+
+    /// Asks Spotlight about each file, which can take a while. Uses nothing
+    /// that changes when items leave the map.
+    static func find(
+        _ candidates: [Candidate],
+        lastOpened: (String) -> Date? = LastOpened.date
+    ) -> [ForgottenFile] {
+        candidates.map { candidate in
+            let opened = lastOpened(candidate.path)
+            return ForgottenFile(
+                node: candidate.node,
+                path: candidate.path,
+                lastOpened: opened,
+                lastTouched: [opened, candidate.modified, candidate.node.added].compactMap { $0 }.max()
+            )
+        }
+    }
+
+    /// Files with no dates at all are left out, as nothing says they are old.
+    func isUntouched(since date: Date) -> Bool {
+        lastTouched.map { $0 < date } ?? false
+    }
+}
+
+/// What the map may move to the Trash: files and folders of the user's own,
+/// never parts of apps, their data, or macOS.
+enum SpaceTrashRules {
+    private static let standardFolders = Set(ImportantFolders.standardNames)
+    /// Folders and files that hold a lot of someone's work in one item.
+    private static let valuables: [String: String] = [
+        "pvm": "a virtual machine", "vmwarevm": "a virtual machine", "utm": "a virtual machine", "vbox": "a virtual machine",
+        "imovielibrary": "an iMovie library", "fcpbundle": "a Final Cut Pro library", "theater": "an iMovie library",
+        "lrcat": "a Lightroom catalog", "lrlibrary": "a Lightroom library",
+        "sparsebundle": "a disk image, which may be a backup", "backupbundle": "a Time Machine backup",
+        "kdbx": "a password database", "git": "a code project, which may have changes that are nowhere else"
+    ]
+    private static let toolFolders: Set<String> = [
+        "anaconda3", "bin", "flutter", "go", "google-cloud-sdk", "homebrew", "mambaforge", "miniconda3", "miniforge3", "opt"
+    ]
+    private static let machineFolders: Set<String> = ["parallels", "virtual machines.localized", "virtualbox vms"]
+    private static let cloudFolders = ["Creative Cloud Files", "Dropbox", "Google Drive", "OneDrive"]
+    private static let exactCloudFolders: Set<String> = ["Box", "Box Sync", "MEGA", "Nextcloud", "pCloud Drive"]
+    private static let libraries: Set<String> = [
+        "photoslibrary", "photolibrary", "aplibrary", "musiclibrary", "tvlibrary"
+    ]
+
+    /// Why the item stays, or nil when it may be moved.
+    static func refusal(
+        path: String,
+        kind: SpaceKind,
+        home: String = SpaceKind.home,
+        isPackage: (String) -> Bool = SpaceTrashRules.isPackage
+    ) -> String? {
+        switch kind {
+        case .yours: break
+        case .apps: return "To remove an app and the data it stores, use Applications."
+        case .appData: return "An app or tool may still use this. Cleanup lists what is safe to remove."
+        case .system: return "This may be part of macOS."
+        }
+
+        let base: String
+        if path.hasPrefix(home + "/") {
+            base = home
+        } else if path.hasPrefix("/Users/Shared/") {
+            base = "/Users/Shared"
+        } else if path.hasPrefix("/Volumes/"), path.split(separator: "/").count > 2 {
+            base = "/" + path.split(separator: "/").prefix(2).joined(separator: "/")
+        } else {
+            return "Not in your home folder or on another disk."
+        }
+
+        let parts = path.dropFirst(base.count + 1).split(separator: "/").map(String.init)
+        // The path in someone's home folder, on this disk or another.
+        var homeParts: [String]? = base == home ? parts : nil
+        if base.hasPrefix("/Volumes/"), parts[0] == "Users" {
+            guard parts.count > 2 else { return "This is a home folder. Open it to choose something inside." }
+            homeParts = Array(parts.dropFirst(2))
+        }
+        if let homeParts {
+            if homeParts.count == 1, standardFolders.contains(homeParts[0])
+                || ImportantFolders.current.contains(path) {
+                return "macOS needs this folder, so it can't go to the Trash. Open it to choose something inside."
+            }
+            switch homeParts.prefix(2).joined(separator: "/") {
+            case "Music/Music", "Music/iTunes": return "Music keeps its library here. Remove items in Music instead."
+            case "Movies/TV": return "TV keeps its library here. Remove items in TV instead."
+            default: break
+            }
+        }
+        if parts.contains(where: { $0.hasPrefix(".") }) {
+            return "Hidden files usually belong to an app or tool."
+        }
+        if isLibrary(path) {
+            return "This library holds your photos or media. Remove items in its app instead."
+        }
+        var folder = base
+        for part in parts.dropLast() {
+            folder += "/" + part
+            if isPackage(folder) { return "Part of \(part). Removing it could break it." }
+        }
+        return nil
+    }
+
+    static func isPackage(_ path: String) -> Bool {
+        !URL(fileURLWithPath: path).pathExtension.isEmpty && NSWorkspace.shared.isFilePackage(atPath: path)
+    }
+
+    static func isLibrary(_ path: String) -> Bool {
+        libraries.contains((path as NSString).pathExtension.lowercased())
+    }
+
+    /// Why a folder stays because of what is in it, or nil.
+    static func refusal(for contents: SpaceContents, ownApplication: String? = TrashPolicy.realPath(Bundle.main.bundlePath)) -> String? {
+        if contents.hasCloudFolders {
+            return "Some of it is only in iCloud or another cloud service, so Archify can't list it. Remove it in Finder instead."
+        }
+        if contents.isIncomplete {
+            return "Archify can't read everything in it, so it can't show what would be removed. Remove it in Finder instead."
+        }
+        if let library = contents.libraries.min() {
+            return "It holds “\((library as NSString).lastPathComponent)”, with your photos or media. Remove items in its app instead."
+        }
+        if let ownApplication, contents.applications.contains(ownApplication) { return "Archify is in it." }
+        return nil
+    }
+
+    /// What kind of valuable item `name` is, such as "a virtual machine".
+    static func valuable(_ name: String) -> String? {
+        name == ".git" ? valuables["git"] : valuables[(name as NSString).pathExtension.lowercased()]
+    }
+
+    /// Why someone should think twice about an item they may move. Archify
+    /// asks again and gives these reasons.
+    static func warning(
+        path: String,
+        isDirectory: Bool,
+        contents: SpaceContents,
+        home: String = SpaceKind.home
+    ) -> String? {
+        var reasons: [String] = []
+        let name = (path as NSString).lastPathComponent
+        if path.hasPrefix(home + "/") {
+            let parts = path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
+            if let service = cloudFolders.first(where: { parts[0].hasPrefix($0) }) ?? exactCloudFolders.first(where: { $0 == parts[0] }) {
+                reasons.append("It syncs with \(service), so it may also be removed from the cloud, your other devices, and people you share it with.")
+            }
+            if toolFolders.contains(parts[0].lowercased()) {
+                reasons.append("Command-line tools are often installed here and would stop working.")
+            }
+            if parts.count == 1, machineFolders.contains(name.lowercased()) {
+                reasons.append("Virtual machines are kept here, with everything stored in them.")
+            }
+        } else if isDirectory, path.hasPrefix("/Users/Shared/"), path.split(separator: "/").count == 3 {
+            reasons.append("Apps keep files for everyone who uses this Mac here, and may stop working without them.")
+        }
+        if let kind = valuable(name) {
+            reasons.append("It is \(kind).")
+        } else if !contents.valuables.isEmpty {
+            reasons.append("It holds \(contents.valuables.sorted().joined(separator: ", and ")).")
+        }
+        if let app = contents.applications.min() {
+            let name = ((app as NSString).lastPathComponent as NSString).deletingPathExtension
+            reasons.append(contents.applications.count == 1
+                ? "It holds the app \(name)."
+                : "It holds \(contents.applications.count) apps, such as \(name).")
+        }
+        return reasons.isEmpty ? nil : reasons.joined(separator: " ")
+    }
+
+    /// What to know before moving it, or nil.
+    static func note(for contents: SpaceContents, isInCloud: Bool, format: (UInt64) -> String) -> String? {
+        var notes: [String] = []
+        if isInCloud {
+            notes.append("In iCloud Drive, so it is also removed from your other devices.")
+        } else if contents.hasCloudFiles {
+            notes.append("Some files are only in the cloud, so they may also be removed from your other devices.")
+        }
+        if contents.shared > 0 {
+            let freed = contents.freed > 0 ? "only \(format(contents.freed))" : "no space"
+            notes.append("Another copy uses the same storage, so this frees \(freed).")
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+}
+
+/// Fills a rectangle with blocks whose areas match their sizes, as close to
+/// square as they fit (Bruls, Huizing, and van Wijk's squarified treemap).
+enum TreemapLayout {
+    struct Block: Identifiable {
+        let id: Int
+        /// Nil for the block that stands for all the smaller items.
+        let node: SpaceNode?
+        let size: UInt64
+        /// Files in the block when it stands for the smaller items.
+        let count: Int
+        let rect: CGRect
+        /// Blocks for what is inside, when there is room to show it.
+        var inner: [Block] = []
+    }
+
+    static let headerHeight: CGFloat = 22
+
+    static func blocks(for folder: SpaceNode, in rect: CGRect) -> [Block] {
+        var blocks = level(folder, in: rect, smallestArea: 700, limit: 60)
+        for index in blocks.indices {
+            guard let node = blocks[index].node, node.canOpen else { continue }
+            let outer = blocks[index].rect
+            guard outer.width >= 90, outer.height >= 64 else { continue }
+            let inside = CGRect(
+                x: outer.minX + 4,
+                y: outer.minY + headerHeight,
+                width: outer.width - 8,
+                height: outer.height - headerHeight - 4
+            )
+            blocks[index].inner = level(past(node), in: inside, smallestArea: 420, limit: 30)
+        }
+        return blocks
+    }
+
+    /// The first folder below `folder` that splits up. A lone folder, such as
+    /// Contents in every app, would only repeat the block it is in.
+    private static func past(_ folder: SpaceNode) -> SpaceNode {
+        var folder = folder
+        while let largest = folder.children.first, largest.canOpen, largest.share(of: folder) > 0.97 {
+            folder = largest
+        }
+        return folder
+    }
+
+    /// The innermost block at `point`, and the outer one it is in.
+    static func hit(_ point: CGPoint, in blocks: [Block]) -> (outer: Block, inner: Block?)? {
+        guard let outer = blocks.first(where: { $0.rect.contains(point) }) else { return nil }
+        return (outer, outer.inner.first { $0.rect.contains(point) })
+    }
+
+    private static func level(_ folder: SpaceNode, in rect: CGRect, smallestArea: CGFloat, limit: Int) -> [Block] {
+        guard folder.size > 0, rect.width > 0, rect.height > 0 else { return [] }
+        let area = rect.width * rect.height
+        var shown: [SpaceNode] = []
+        for child in folder.children.prefix(limit) {
+            guard CGFloat(child.share(of: folder)) * area >= smallestArea else { break }
+            shown.append(child)
+        }
+        let rest = folder.size - min(shown.reduce(0) { $0 + $1.size }, folder.size)
+        var sizes = shown.map(\.size)
+        if rest > 0, CGFloat(rest) / CGFloat(folder.size) * area >= smallestArea || shown.isEmpty {
+            sizes.append(rest)
+        }
+        // The rest is drawn last, whatever its size, so it stays in the corner.
+        return zip(sizes.indices, rects(for: sizes.map { Double($0) }, in: rect)).map { index, rect in
+            let node = index < shown.count ? shown[index] : nil
+            return Block(
+                id: index,
+                node: node,
+                size: sizes[index],
+                count: node == nil ? folder.fileCount - shown.reduce(0) { $0 + $1.fileCount } : 0,
+                rect: rect
+            )
+        }
+    }
+
+    static func rects(for sizes: [Double], in rect: CGRect) -> [CGRect] {
+        let total = sizes.reduce(0, +)
+        guard total > 0 else { return [] }
+        let scale = Double(rect.width * rect.height) / total
+        let areas = sizes.map { $0 * scale }
+        var result: [CGRect] = []
+        var free = rect
+        var start = 0
+
+        while start < areas.count {
+            let side = Double(min(free.width, free.height))
+            guard side > 0 else {
+                result += Array(repeating: CGRect(origin: free.origin, size: .zero), count: areas.count - start)
+                break
+            }
+            var end = start + 1
+            var sum = areas[start]
+            var worst = worstRatio(areas[start..<end], sum: sum, side: side)
+            while end < areas.count {
+                let next = worstRatio(areas[start...end], sum: sum + areas[end], side: side)
+                guard next <= worst else { break }
+                worst = next
+                sum += areas[end]
+                end += 1
+            }
+
+            let thickness = CGFloat(sum / side)
+            var offset: CGFloat = 0
+            for area in areas[start..<end] {
+                let length = CGFloat(area) / thickness
+                if free.width >= free.height {
+                    result.append(CGRect(x: free.minX, y: free.minY + offset, width: thickness, height: length))
+                } else {
+                    result.append(CGRect(x: free.minX + offset, y: free.minY, width: length, height: thickness))
+                }
+                offset += length
+            }
+            if free.width >= free.height {
+                free = CGRect(x: free.minX + thickness, y: free.minY, width: max(free.width - thickness, 0), height: free.height)
+            } else {
+                free = CGRect(x: free.minX, y: free.minY + thickness, width: free.width, height: max(free.height - thickness, 0))
+            }
+            start = end
+        }
+        return result
+    }
+
+    private static func worstRatio(_ row: ArraySlice<Double>, sum: Double, side: Double) -> Double {
+        guard let largest = row.max(), let smallest = row.min(), smallest > 0, sum > 0 else { return .infinity }
+        return max(side * side * largest / (sum * sum), sum * sum / (side * side * smallest))
+    }
+}

@@ -29,9 +29,9 @@ struct AppProcessingView: View {
     var body: some View {
         ArchifyPage {
             ArchifyPageHeader(
-                title: "Optimize an App",
+                title: "Optimize a Copy",
                 subtitle: "Create a smaller copy. The original stays untouched.",
-                systemImage: "shippingbox.and.arrow.backward.fill"
+                systemImage: UtilityType.appProcessor.icon
             )
 
             sourceCard

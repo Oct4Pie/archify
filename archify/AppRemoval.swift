@@ -170,7 +170,8 @@ struct TrashOutcome {
 struct Trasher {
     let policy: TrashPolicy
     var fileManager: FileManager = .default
-    /// Stops a launchd job once its property list is in the Trash.
+    /// Stops a launchd job, by its label, once its property list is in the
+    /// Trash.
     var stopLaunchAgent: (String) -> Void = Trasher.bootOutLaunchAgent
 
     func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
@@ -178,15 +179,14 @@ struct Trasher {
             if let refusal = policy.refusal(for: path) {
                 return TrashOutcome(path: path, trashedPath: nil, error: refusal.message)
             }
+            // Read first: the Trash may be closed to launchctl and Archify.
+            let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
             do {
                 var trashed: NSURL?
                 try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
                 // Stopped only once it has moved, so a failed move never
                 // leaves a job stopped that loads again at the next login.
-                // launchctl reads the job's label from the moved file.
-                if Self.isUserLaunchAgent(path) {
-                    stopLaunchAgent(trashed?.path ?? path)
-                }
+                if let label { stopLaunchAgent(label) }
                 return TrashOutcome(path: path, trashedPath: trashed?.path ?? path, error: nil)
             } catch {
                 return TrashOutcome(path: path, trashedPath: nil, error: error.localizedDescription)
@@ -197,18 +197,28 @@ struct Trasher {
     static func isUserLaunchAgent(_ path: String) -> Bool {
         let agents = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents").path
-        return URL(fileURLWithPath: path).deletingLastPathComponent().path == agents
-            && path.hasSuffix(".plist")
+        let folder = (path as NSString).deletingLastPathComponent
+        return path.hasSuffix(".plist") && (TrashPolicy.realPath(folder) ?? folder) == (TrashPolicy.realPath(agents) ?? agents)
     }
 
-    static func bootOutLaunchAgent(_ path: String) {
+    static func bootOutLaunchAgent(_ label: String) {
+        // Not loaded is fine: the job is about to be removed either way.
+        runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
+    }
+
+    /// Starts a job whose property list was put back.
+    static func bootstrapLaunchAgent(_ path: String) {
+        runLaunchctl(["bootstrap", "gui/\(getuid())", path])
+    }
+
+    private static func runLaunchctl(_ arguments: [String]) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["bootout", "gui/\(getuid())", path]
+        process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        // Not loaded is fine: the job is about to be removed either way.
-        try? process.run()
+        // Waiting for a process that never started stops the app.
+        guard (try? process.run()) != nil else { return }
         process.waitUntilExit()
     }
 }

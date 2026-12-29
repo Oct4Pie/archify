@@ -224,6 +224,39 @@ class ArchifyCLITests(unittest.TestCase):
                 str(output),
             )
 
+    def test_failed_run_removes_only_its_own_copy(self):
+        app = self.make_app()
+        (app / "Contents" / "MacOS" / "Runner").write_bytes(b"payload")
+        output = self.root / "Output"
+        output.mkdir()
+        arguments = [
+            "archify.py", "-app", str(app), "-o", str(output), "-l", "-Ns",
+        ]
+        copy = output / app.name
+
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("failed")
+
+        with mock.patch("sys.argv", arguments), mock.patch.object(
+            archify, "thin_app_transactionally", side_effect=fail
+        ):
+            self.assertEqual(archify.main(), 1)
+        self.assertFalse(copy.exists())
+        self.assertTrue((app / "Contents" / "MacOS" / "Runner").exists())
+
+        def replace_and_fail(path, *_args, **_kwargs):
+            os.rename(path, path + ".moved")
+            os.mkdir(path)
+            raise RuntimeError("failed")
+
+        with mock.patch("sys.argv", arguments), mock.patch.object(
+            archify,
+            "thin_app_transactionally",
+            side_effect=replace_and_fail,
+        ):
+            self.assertEqual(archify.main(), 1)
+        self.assertTrue(copy.exists())
+
     def test_duplicate_app_cleans_partial_on_failure(self):
         app = self.make_app()
         output = self.root / "Output"

@@ -9,6 +9,7 @@ import SwiftUI
 
 struct BatchProcessingView: View {
     @EnvironmentObject var batchProcessing: BatchProcessing
+    let measureOthers: () -> Void
 
     @State private var searchText = ""
     @State private var sortOption: BatchSortOption = .savingsDescending
@@ -148,6 +149,10 @@ struct BatchProcessingView: View {
                 subtitle: "Make your apps take less space on this Mac.",
                 tone: UtilityType.batchProcessor.tone
             )
+
+            Button("Measure Other Apps…", action: measureOthers)
+                .buttonStyle(.bordered)
+                .help("See how much apps outside your Applications folders would save")
 
             if batchProcessing.hasScanned {
                 Button {
@@ -758,7 +763,7 @@ struct BatchProcessingView_Previews: PreviewProvider {
             ("/Applications/Sample.app", 1_000_000_000, 200_000_000),
             ("/Applications/Another.app", 2_000_000_000, 500_000_000)
         ]
-        return BatchProcessingView()
+        return BatchProcessingView {}
             .environmentObject(batchProcessing)
     }
 }

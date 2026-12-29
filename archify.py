@@ -1081,6 +1081,25 @@ def duplicate_app(app_dir, output_dir):
     return str(destination)
 
 
+def directory_identity(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def remove_unfinished_copy(path, identity):
+    """Remove the copy this run made, and nothing that replaced it."""
+    if identity is None or directory_identity(path) != identity:
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    if os.path.lexists(path):
+        Log.append(f"The unfinished copy is still at {path}")
+    else:
+        Log.append("Removed the unfinished copy")
+
+
 def find_compatible_ldid(explicit_path=None):
     candidates = []
     if explicit_path:
@@ -1654,6 +1673,7 @@ def main():
             exit_status = 1
             continue
 
+        copy_identity = directory_identity(output_app_dir)
         initial_size = calculate_app_size(source_app)
         Log.append(
             "Initial App Size: "
@@ -1692,6 +1712,7 @@ def main():
                 "Failed to thin app transactionally: "
                 f"{error}"
             )
+            remove_unfinished_copy(output_app_dir, copy_identity)
             exit_status = 1
             continue
 

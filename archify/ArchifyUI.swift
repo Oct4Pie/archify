@@ -182,6 +182,8 @@ struct ArchifyNotice: View {
     var kind: ArchifyNoticeKind = .info
     /// Shows a close button when set.
     var onDismiss: (() -> Void)?
+    /// Offers a way to the Undo page.
+    var canUndo = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -199,6 +201,11 @@ struct ArchifyNotice: View {
             }
 
             Spacer(minLength: 0)
+
+            if canUndo {
+                Button("Undo…") { UndoViewModel.shared.isRequested = true }
+                    .controlSize(.small)
+            }
 
             if let onDismiss {
                 Button(action: onDismiss) {
@@ -371,9 +378,13 @@ struct ArchifyStatusPill: View {
     let color: Color
 
     var body: some View {
-        Label(text, systemImage: systemImage)
+        // Colored text this small is hard to read on a light background.
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(color)
+        }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
@@ -647,6 +658,7 @@ struct ArchifySpeedControl: View {
             )
             .frame(width: 140)
             .disabled(range.upperBound == range.lowerBound)
+            .accessibilityLabel("Speed")
             .accessibilityValue("\(value) of \(cores) cores")
             Text("\(value) of \(cores) cores")
                 .font(.caption)
@@ -718,7 +730,12 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
     private var scrollingList: some View {
         List {
             ForEach(data) { element in
-                row(element)
+                if #available(macOS 13, *) {
+                    // Otherwise a line starts at the first label in its row.
+                    row(element).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                } else {
+                    row(element)
+                }
             }
         }
         .listStyle(.inset)

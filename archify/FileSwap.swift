@@ -94,14 +94,16 @@ final class OpenFiles {
         self.maximumAge = maximumAge
     }
 
-    func contains(_ stamp: FileStamp) -> Bool {
+    func contains(_ stamp: FileStamp) -> Bool { contains(device: stamp.device, file: stamp.file) }
+
+    func contains(device: dev_t, file: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if readAt.map({ -$0.timeIntervalSinceNow > maximumAge }) ?? true {
             files = Self.read()
             readAt = Date()
         }
-        return files.contains(Identity(device: stamp.device, file: stamp.file))
+        return files.contains(Identity(device: device, file: file))
     }
 
     /// Other users' apps, and macOS itself, are not readable. Those don't
@@ -175,7 +177,9 @@ final class FileSwap {
 
     /// - Parameter prepare: Makes the new file at the path it gets, from the
     ///   original's open descriptor.
-    func replace(_ path: String, expecting stamp: FileStamp, prepare: (Int32, String) -> Preparation) -> Outcome {
+    /// - Parameter restoring: The new file is the larger one, and the
+    ///   outcome says how much more it uses.
+    func replace(_ path: String, expecting stamp: FileStamp, restoring: Bool = false, prepare: (Int32, String) -> Preparation) -> Outcome {
         let url = URL(fileURLWithPath: path)
         let name = url.lastPathComponent
         // Never through a link, wherever in the path it is.
@@ -189,7 +193,7 @@ final class FileSwap {
         var info = stat()
         guard fstat(original, &info) == 0, FileStamp(info) == stamp else { return .unchanged(.changed) }
         guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == geteuid(),
-              info.st_flags & Self.keepAsIs == 0,
+              info.st_flags & (restoring ? Self.keepAsIs & ~UInt32(UF_COMPRESSED) : Self.keepAsIs) == 0,
               let before = FileStorage(descriptor: original)
         else { return .unchanged(.unsupported) }
         guard !openFiles.contains(stamp) else { return .unchanged(.open) }
@@ -214,7 +218,7 @@ final class FileSwap {
             return .failed("The new file isn't identical, so the original was kept.")
         }
         guard fcntl(new, F_BARRIERFSYNC) == 0 || fsync(new) == 0 else { return .failed("The new file couldn't be saved.") }
-        guard let after = FileStorage(descriptor: new), after.own < before.own else { return .unchanged(.notWorthIt) }
+        guard let after = FileStorage(descriptor: new), restoring || after.own < before.own else { return .unchanged(.notWorthIt) }
 
         func isStillOriginal(in folder: Int32, _ name: String) -> Bool {
             var now = stat()
@@ -246,7 +250,7 @@ final class FileSwap {
             }
             return .unchanged(.changed)
         }
-        return .replaced(freed: before.own - after.own)
+        return .replaced(freed: max(before.own, after.own) - min(before.own, after.own))
     }
 
     private func workFolder(for url: URL, device: dev_t) -> URL? {
@@ -348,6 +352,48 @@ extension FileSwap {
             case .damaged: return .failed("It couldn't be compressed.")
             }
         }
+    }
+
+    /// Gives a merged file storage of its own again, or a compressed one its
+    /// full size. The outcome says how much more it uses.
+    func restore(_ path: String) -> Outcome {
+        guard let stamp = FileStamp(path: path) else { return .unchanged(.changed) }
+        return replace(path, expecting: stamp, restoring: true) { original, prepared in
+            var info = stat()
+            guard fstat(original, &info) == 0, let storage = FileStorage(descriptor: original) else { return .failed("It can't be read.") }
+            // Neither compressed nor sharing: someone changed it since.
+            guard info.st_flags & UInt32(UF_COMPRESSED) != 0 || storage.own < storage.allocated else { return .notWorthIt }
+            let new = open(prepared, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard new >= 0 else { return .failed(String(cString: strerror(errno))) }
+            defer { close(new) }
+            guard Self.copyContents(from: original, to: new, length: info.st_size) else {
+                return .failed(errno == ENOSPC ? "The disk is full." : "It couldn't be copied.")
+            }
+            guard fcopyfile(original, new, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { return .failed("Its details couldn't be copied.") }
+            var after = stat()
+            guard fstat(new, &after) == 0, after.st_flags & UInt32(UF_COMPRESSED) == 0 else { return .failed("It couldn't be copied.") }
+            return .ready
+        }
+    }
+
+    private static func copyContents(from original: Int32, to new: Int32, length: off_t) -> Bool {
+        let capacity = 1 << 20
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
+        defer { buffer.deallocate() }
+        var offset: off_t = 0
+        while offset < length {
+            let count = min(capacity, Int(length - offset))
+            guard readFully(original, buffer, count, at: offset) else { return false }
+            var done = 0
+            while done < count {
+                let written = pwrite(new, buffer + done, count - done, offset + off_t(done))
+                if written < 0, errno == EINTR { continue }
+                guard written > 0 else { return false }
+                done += written
+            }
+            offset += off_t(count)
+        }
+        return true
     }
 
     /// Permissions, tags, and dates, in place of those `path` has.

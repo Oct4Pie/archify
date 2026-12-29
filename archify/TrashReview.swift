@@ -133,6 +133,9 @@ enum TrashAction {
                     failed: outcomes.filter { !$0.succeeded },
                     freed: moved.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
                 )
+                let items = moved.compactMap { outcome in outcome.trashedPath.flatMap { TrashedItem(original: outcome.path, trashed: $0) } }
+                let name = moved.count == 1 ? URL(fileURLWithPath: moved[0].path).lastPathComponent : nil
+                UndoStore().add(UndoRecord(kind: .trash, name: name, count: moved.count, size: summary.freed), items: items)
                 DispatchQueue.main.async {
                     SpaceSaved.shared.record(summary.freed, as: .movedToTrash)
                     completion(summary)

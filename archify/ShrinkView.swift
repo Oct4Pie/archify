@@ -49,6 +49,7 @@ private final class ShrinkRun {
     private let lock = NSLock()
     private var summary = ShrinkSummary()
     private var finished: UInt64 = 0
+    private(set) var changed: [String] = []
     private var lastReport = Date.distantPast
     private let total: UInt64
     private let report: (Double, ShrinkSummary) -> Void
@@ -58,15 +59,22 @@ private final class ShrinkRun {
         self.report = report
     }
 
-    func add(_ outcome: FileSwap.Outcome, size: UInt64) {
+    func add(_ outcome: FileSwap.Outcome, path: String, size: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         summary.add(outcome)
+        if case .replaced = outcome { changed.append(path) }
         finished += size
         guard Date().timeIntervalSince(lastReport) > 0.15 else { return }
         lastReport = Date()
         let fraction = min(Double(finished) / Double(total), 1), current = summary
         DispatchQueue.main.async { self.report(fraction, current) }
+    }
+
+    /// So it can be undone. Called once the run is over.
+    func remember(_ kind: UndoRecord.Kind) {
+        let name = changed.count == 1 ? (changed[0] as NSString).lastPathComponent : nil
+        UndoStore().add(UndoRecord(kind: kind, name: name, count: changed.count, size: summary.freed), items: changed)
     }
 
     var result: ShrinkSummary {
@@ -204,12 +212,13 @@ final class DuplicatesViewModel: ObservableObject {
             FileWalk.each(chosen, cores: 3, control: control) { group in
                 for copy in group.copies {
                     guard control.checkpoint() else { return }
-                    run.add(swap.merge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp), size: group.length)
+                    run.add(swap.merge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp), path: copy.path, size: group.length)
                 }
                 lock.lock()
                 finished.insert(group.id)
                 lock.unlock()
             }
+            run.remember(.merge)
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled
@@ -266,7 +275,7 @@ struct DuplicatesView: View {
             Button("Merge") { model.merge() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every file stays where it is and opens as before. Archify compares each pair byte by byte first. If you change one later, the others stay the same.")
+            Text("Every file stays where it is and opens as before. Archify compares each pair byte by byte first. If you change one later, the others stay the same. You can undo this on the Undo page.")
         }
     }
 
@@ -510,7 +519,7 @@ final class FoldersViewModel: ObservableObject {
             var finished: Set<String> = []
             // The same share of the Mac that optimizing apps may use.
             FileWalk.each(files, cores: ApplicationThinner.defaultParallelFiles, control: control) { file in
-                run.add(swap.compress(file.path, expecting: file.stamp), size: UInt64(file.stamp.length))
+                run.add(swap.compress(file.path, expecting: file.stamp), path: file.path, size: UInt64(file.stamp.length))
                 lock.lock()
                 finished.insert(file.path)
                 lock.unlock()
@@ -520,6 +529,7 @@ final class FoldersViewModel: ObservableObject {
                 let files = folder.files.filter { !finished.contains($0.path) }
                 return files.isEmpty ? nil : CompressibleFolder(path: folder.path, size: folder.size, files: files, savings: files.reduce(0) { $0 + $1.savings })
             }
+            run.remember(.compress)
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled
@@ -576,7 +586,7 @@ struct FoldersView: View {
             Button("Compress") { model.compress() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every app opens them as before, and Archify checks that each one reads the same before it replaces the original. A file you change goes back to full size.")
+            Text("Every app opens them as before, though very large files open a little slower. Archify checks that each one reads the same before it replaces the original. A file you change goes back to full size. You can undo this on the Undo page.")
         }
     }
 
@@ -588,7 +598,7 @@ struct FoldersView: View {
             title: "macOS can keep files compressed on the disk",
             points: [
                 ("doc.text", "Files stay files", "This isn't a zip. macOS unpacks a file as an app reads it, the way it does for its own apps."),
-                ("clock", "Only files you left alone", "Archify picks files unchanged for 30 days. A file you change goes back to full size."),
+                ("clock", "Only files you left alone", "Archify picks files unchanged for 30 days, because compressed files open a little slower. A file you change goes back to full size."),
                 ("photo", "Photos, music, and videos stay out", "They are compressed already. Text, code, and data gain the most.")
             ],
             action: "Scan Your Home Folder",
@@ -748,7 +758,8 @@ private struct ShrinkResult: View {
                 summary.done > 0 ? "If you use Time Machine, macOS can hold on to the space for up to a day." : nil
             ].compactMap { $0 }.joined(separator: " "),
             kind: summary.failed == 0 ? .success : .warning,
-            onDismiss: onDismiss
+            onDismiss: onDismiss,
+            canUndo: summary.done > 0
         )
     }
 }

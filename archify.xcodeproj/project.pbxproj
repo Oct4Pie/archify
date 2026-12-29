@@ -68,6 +68,8 @@
 		F20000000000000000000026 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
 		F20000000000000000000028 /* SpaceMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002C /* SpaceMap.swift */; };
 		F20000000000000000000029 /* SpaceMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002C /* SpaceMap.swift */; };
+		F20000000000000000000D06 /* UndoHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000D05 /* UndoHistory.swift */; };
+		F20000000000000000000D03 /* AppCaches.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000D02 /* AppCaches.swift */; };
 		F20000000000000000000C07 /* SafetyCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B0E /* SafetyCheck.swift */; };
 		F20000000000000000000C06 /* SystemData.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B0C /* SystemData.swift */; };
 		F20000000000000000000C05 /* SpaceHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B0A /* SpaceHistory.swift */; };
@@ -76,6 +78,9 @@
 		F20000000000000000000C02 /* FileWalk.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B04 /* FileWalk.swift */; };
 		F20000000000000000000C01 /* FileSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B02 /* FileSwap.swift */; };
 		F2000000000000000000002A /* SpaceMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002D /* SpaceMapView.swift */; };
+		F20000000000000000000D07 /* UndoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000D08 /* UndoView.swift */; };
+		F20000000000000000000D04 /* UndoHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000D05 /* UndoHistory.swift */; };
+		F20000000000000000000D01 /* AppCaches.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000D02 /* AppCaches.swift */; };
 		F20000000000000000000B13 /* SafetyCheckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B14 /* SafetyCheckView.swift */; };
 		F20000000000000000000B11 /* SystemDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B12 /* SystemDataView.swift */; };
 		F20000000000000000000B0F /* ShrinkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B10 /* ShrinkView.swift */; };
@@ -207,6 +212,9 @@
 		F20000000000000000000027 /* DeveloperFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperFiles.swift; sourceTree = "<group>"; };
 		F2000000000000000000002C /* SpaceMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMap.swift; sourceTree = "<group>"; };
 		F2000000000000000000002D /* SpaceMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMapView.swift; sourceTree = "<group>"; };
+		F20000000000000000000D08 /* UndoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoView.swift; sourceTree = "<group>"; };
+		F20000000000000000000D05 /* UndoHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoHistory.swift; sourceTree = "<group>"; };
+		F20000000000000000000D02 /* AppCaches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCaches.swift; sourceTree = "<group>"; };
 		F20000000000000000000B14 /* SafetyCheckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetyCheckView.swift; sourceTree = "<group>"; };
 		F20000000000000000000B12 /* SystemDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemDataView.swift; sourceTree = "<group>"; };
 		F20000000000000000000B10 /* ShrinkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrinkView.swift; sourceTree = "<group>"; };
@@ -324,6 +332,9 @@
 				F20000000000000000000015 /* LeftoversView.swift */,
 				F2000000000000000000002C /* SpaceMap.swift */,
 				F2000000000000000000002D /* SpaceMapView.swift */,
+				F20000000000000000000D08 /* UndoView.swift */,
+				F20000000000000000000D05 /* UndoHistory.swift */,
+				F20000000000000000000D02 /* AppCaches.swift */,
 				F20000000000000000000B14 /* SafetyCheckView.swift */,
 				F20000000000000000000B12 /* SystemDataView.swift */,
 				F20000000000000000000B10 /* ShrinkView.swift */,
@@ -519,6 +530,8 @@
 				F2000000000000000000001E /* SpaceSaved.swift in Sources */,
 				F20000000000000000000020 /* SpaceSavedTests.swift in Sources */,
 				F20000000000000000000029 /* SpaceMap.swift in Sources */,
+				F20000000000000000000D06 /* UndoHistory.swift in Sources */,
+				F20000000000000000000D03 /* AppCaches.swift in Sources */,
 				F20000000000000000000C07 /* SafetyCheck.swift in Sources */,
 				F20000000000000000000C06 /* SystemData.swift in Sources */,
 				F20000000000000000000C05 /* SpaceHistory.swift in Sources */,
@@ -576,6 +589,9 @@
 				F20000000000000000000008 /* LeftoversView.swift in Sources */,
 				F20000000000000000000028 /* SpaceMap.swift in Sources */,
 				F2000000000000000000002A /* SpaceMapView.swift in Sources */,
+				F20000000000000000000D07 /* UndoView.swift in Sources */,
+				F20000000000000000000D04 /* UndoHistory.swift in Sources */,
+				F20000000000000000000D01 /* AppCaches.swift in Sources */,
 				F20000000000000000000B13 /* SafetyCheckView.swift in Sources */,
 				F20000000000000000000B11 /* SystemDataView.swift in Sources */,
 				F20000000000000000000B0F /* ShrinkView.swift in Sources */,

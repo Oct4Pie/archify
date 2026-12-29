@@ -66,6 +66,15 @@ final class SpaceSaved: ObservableObject {
         load()
     }
 
+    /// Takes back what an undo used again.
+    func takeBack(_ bytes: UInt64, from kind: Kind) {
+        var stored = storedTotals()
+        guard bytes > 0, let total = stored[kind.rawValue] else { return }
+        stored[kind.rawValue] = total - min(bytes, total)
+        defaults.set(stored.mapValues(String.init), forKey: Self.totalsKey)
+        load()
+    }
+
     func reset() {
         defaults.removeObject(forKey: Self.totalsKey)
         defaults.removeObject(forKey: Self.sinceKey)

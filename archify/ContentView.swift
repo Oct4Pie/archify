@@ -14,6 +14,7 @@ enum UtilityType: String, CaseIterable {
     case duplicates = "Merge Duplicates"
     case folders = "Compress Folders"
     case safetyCheck = "Safety Check"
+    case undo = "Undo"
 
     var icon: String {
         switch self {
@@ -29,6 +30,7 @@ enum UtilityType: String, CaseIterable {
         case .duplicates: return "square.on.square"
         case .folders: return "arrow.down.right.and.arrow.up.left"
         case .safetyCheck: return "checkmark.shield"
+        case .undo: return "arrow.uturn.backward"
         }
     }
 
@@ -47,7 +49,7 @@ enum UtilityType: String, CaseIterable {
         case .applications:
             return "See everything each app stores on your Mac"
         case .leftovers:
-            return "Remove leftovers, old installers, and developer caches"
+            return "Remove leftovers, old installers, caches, and logs"
         case .storage:
             return "See what fills your disk, what grew, and files you forgot about"
         case .systemData:
@@ -58,6 +60,8 @@ enum UtilityType: String, CaseIterable {
             return "Make files you rarely change take less space"
         case .safetyCheck:
             return "See what starts by itself and who made it"
+        case .undo:
+            return "Take back what Archify moved, merged, or compressed"
         }
     }
 
@@ -79,8 +83,7 @@ enum UtilityType: String, CaseIterable {
         .batchProcessor,
         .applications,
         .langCleaner,
-        .appProcessor,
-        .sizeCalculation
+        .appProcessor
     ]
 }
 
@@ -153,7 +156,7 @@ struct ContentView: View {
                 sidebarSection("Clean", UtilityType.cleanTools)
                 sidebarSection("Shrink", UtilityType.shrinkTools)
                 sidebarSection("Apps", UtilityType.appTools)
-                sidebarSection("Protect", [.safetyCheck])
+                sidebarSection("Safety", [.safetyCheck, .undo])
             }
             .listStyle(.sidebar)
             .archifyClearList()
@@ -170,7 +173,8 @@ struct ContentView: View {
     /// that is open stays open.
     private var sidebarSelection: Binding<UtilityType?> {
         Binding(
-            get: { selectedUtility },
+            // Space Savings belongs to Optimize Apps and has no row.
+            get: { selectedUtility == .sizeCalculation ? .batchProcessor : selectedUtility },
             set: { if let utility = $0 { selectedUtility = utility } }
         )
     }
@@ -213,6 +217,11 @@ struct ContentView: View {
             }
         }
         .onAppear { UpdatedAppsCheck.shared.runOnce() }
+        .onReceive(UndoViewModel.shared.$isRequested) { isRequested in
+            guard isRequested else { return }
+            selectedUtility = .undo
+            UndoViewModel.shared.isRequested = false
+        }
         .onReceive(FinderService.shared.$pendingApps) { _ in takeFinderApps() }
         .onReceive(UpdatedAppsCheck.shared.$paths) { _ in optimizeUpdatedAppsIfWanted() }
         .onChange(of: batchProcessing.isScanning) { isScanning in
@@ -258,11 +267,11 @@ struct ContentView: View {
         case .appProcessor:
             AppProcessingView()
         case .sizeCalculation:
-            SizeCalculationView()
+            SizeCalculationView { selectedUtility = .batchProcessor }
         case .langCleaner:
             LanguageCleanerView()
         case .batchProcessor:
-            BatchProcessingView()
+            BatchProcessingView { selectedUtility = .sizeCalculation }
         case .applications:
             ApplicationsView()
         case .leftovers:
@@ -277,6 +286,8 @@ struct ContentView: View {
             FoldersView()
         case .safetyCheck:
             SafetyCheckView()
+        case .undo:
+            UndoView()
         }
     }
 }

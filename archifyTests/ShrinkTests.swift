@@ -373,4 +373,211 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(ProgramSignature.read(try write("text", Self.text(100)), asksApple: false), .unsigned)
         XCTAssertEqual(ProgramSignature.developerName("Developer ID Application: Example (UK) Ltd (AB12CD34EF)"), "Example (UK) Ltd")
     }
+
+    // MARK: Undoing
+
+    private func store() -> UndoStore { UndoStore(folder: URL(fileURLWithPath: home + "/undo")) }
+
+    func testSeparatingAMergedFileKeepsItsContentsAndDetails() throws {
+        let contents = Self.random(3_000_000)
+        let first = try write("a", contents, daysOld: 5), second = try write("b", contents, daysOld: 50)
+        XCTAssertEqual(chmod(second, 0o640), 0)
+        XCTAssertEqual(setxattr(second, "local.tag", "x", 1, 0, 0), 0)
+        guard case .replaced = swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)) else { return XCTFail("not merged") }
+        let before = info(second)
+
+        guard case .replaced(let size) = swap.restore(second) else { return XCTFail("not restored") }
+
+        XCTAssertGreaterThan(size, 2_900_000)
+        XCTAssertGreaterThan(own(second), 2_900_000)
+        XCTAssertEqual(data(second), contents)
+        XCTAssertEqual(data(first), contents)
+        let after = info(second)
+        XCTAssertEqual(after.st_mode, before.st_mode)
+        XCTAssertEqual(after.st_mtimespec.tv_sec, before.st_mtimespec.tv_sec)
+        XCTAssertEqual(after.st_birthtimespec.tv_sec, before.st_birthtimespec.tv_sec)
+        XCTAssertEqual(getxattr(second, "local.tag", nil, 0, 0, 0), 1)
+        // Nothing left to undo.
+        XCTAssertEqual(swap.restore(second), .unchanged(.notWorthIt))
+    }
+
+    func testDecompressingKeepsContentsAndDetails() throws {
+        for (name, size) in [("small", 200_000), ("large", 40_000_000)] {
+            let contents = Self.text(size)
+            let path = try write(name, contents)
+            XCTAssertEqual(chmod(path, 0o444), 0)
+            guard case .replaced = swap.compress(path, expecting: try stamp(path)) else { return XCTFail("not compressed") }
+            let before = info(path)
+            XCTAssertNotEqual(before.st_flags & UInt32(UF_COMPRESSED), 0)
+
+            guard case .replaced = swap.restore(path) else { return XCTFail("not restored") }
+
+            let after = info(path)
+            XCTAssertEqual(after.st_flags & UInt32(UF_COMPRESSED), 0)
+            XCTAssertEqual(data(path), contents)
+            XCTAssertEqual(after.st_mode, before.st_mode)
+            XCTAssertEqual(after.st_mtimespec.tv_sec, before.st_mtimespec.tv_sec)
+            XCTAssertEqual(getxattr(path, "com.apple.decmpfs", nil, 0, 0, XATTR_SHOWCOMPRESSION), -1)
+        }
+    }
+
+    func testUndoingARunSkipsFilesChangedSince() throws {
+        let contents = Self.text(600_000)
+        let kept = try write("kept", contents), changed = try write("changed", contents), deleted = try write("deleted", contents)
+        for path in [kept, changed, deleted] {
+            guard case .replaced = swap.compress(path, expecting: try stamp(path)) else { return XCTFail("not compressed") }
+        }
+        try write("changed", Data("new".utf8))
+        try FileManager.default.removeItem(atPath: deleted)
+        let store = store()
+        let record = UndoRecord(kind: .compress, name: nil, count: 3, size: 1_000_000)
+        XCTAssertTrue(store.add(record, items: [kept, changed, deleted]))
+        XCTAssertEqual(store.records(), [record])
+
+        let summary = store.undo(record, control: RunControl())
+
+        XCTAssertEqual(summary.restored, 1)
+        XCTAssertEqual(summary.skipped, 2)
+        XCTAssertEqual(summary.problems, [])
+        XCTAssertEqual(data(kept), contents)
+        XCTAssertEqual(data(changed), Data("new".utf8))
+        XCTAssertEqual(store.records(), [])
+    }
+
+    func testCancelingAnUndoKeepsTheRestListed() throws {
+        let contents = Self.text(600_000)
+        let path = try write("a", contents)
+        guard case .replaced = swap.compress(path, expecting: try stamp(path)) else { return XCTFail("not compressed") }
+        let store = store()
+        let record = UndoRecord(kind: .compress, name: "a", count: 1, size: 500_000)
+        store.add(record, items: [path])
+        let control = RunControl()
+        control.begin()
+        control.cancel()
+        let summary = store.undo(record, control: control)
+        XCTAssertTrue(summary.wasCanceled)
+        XCTAssertEqual(summary.restored, 0)
+        let left = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(store.items(of: left.id, as: String.self), [path])
+        XCTAssertEqual(left.size, 500_000)
+    }
+
+    func testPutsItemsBackWithoutReplacingAnything() throws {
+        let trash = home + "/trash"
+        func moveToTrash(_ name: String, as trashedName: String) throws -> TrashedItem {
+            let path = try write(name, Data(name.utf8)), trashed = trash + "/" + trashedName
+            try FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(atPath: path, toPath: trashed)
+            return try XCTUnwrap(TrashedItem(original: path, trashed: trashed))
+        }
+        let back = try moveToTrash("Docs/back", as: "back")
+        let taken = try moveToTrash("Docs/taken", as: "taken")
+        let emptied = try moveToTrash("Docs/emptied", as: "emptied")
+        let swapped = try moveToTrash("Docs/swapped", as: "swapped")
+        try FileManager.default.removeItem(atPath: home + "/Docs")
+        try write("Docs/taken", Data("newer".utf8))
+        try FileManager.default.removeItem(atPath: emptied.trashed)
+        // Another item took its name in the Trash.
+        try write("trash/other", Data("other".utf8))
+        XCTAssertEqual(rename(trash + "/other", swapped.trashed), 0)
+
+        let store = store()
+        let record = UndoRecord(kind: .trash, name: nil, count: 4, size: 10)
+        store.add(record, items: [back, taken, emptied, swapped])
+        let summary = store.undo(record, control: RunControl())
+
+        XCTAssertEqual(summary.restored, 1)
+        XCTAssertEqual(summary.problems.count, 3)
+        XCTAssertEqual(data(back.original), Data("Docs/back".utf8))
+        XCTAssertEqual(data(taken.original), Data("newer".utf8))
+        XCTAssertEqual(data(taken.trashed), Data("Docs/taken".utf8))
+        XCTAssertNil(data(emptied.original))
+        XCTAssertNil(data(swapped.original))
+        XCTAssertEqual(data(swapped.trashed), Data("other".utf8))
+        // Only the one that is still in the Trash can be tried again.
+        let left = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(store.items(of: left.id, as: TrashedItem.self), [taken])
+
+        try FileManager.default.removeItem(atPath: taken.trashed)
+        store.removeEmptied()
+        XCTAssertEqual(store.records(), [])
+    }
+
+    func testUndoListKeepsTheNewestAndIsPrivate() throws {
+        let store = store()
+        for index in 0..<(UndoStore.maximumCount + 5) {
+            store.add(UndoRecord(kind: .merge, name: "\(index)", count: 1, size: 1, date: Date(timeIntervalSince1970: Double(index))), items: ["/x"])
+        }
+        let records = store.records()
+        XCTAssertEqual(records.count, UndoStore.maximumCount)
+        XCTAssertEqual(records.first?.name, "\(UndoStore.maximumCount + 4)")
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.folder.path)
+        XCTAssertEqual(files.count, UndoStore.maximumCount * 2)
+        XCTAssertEqual(info(store.folder.path).st_mode & 0o777, 0o700)
+        XCTAssertEqual(info(store.folder.path + "/" + files[0]).st_mode & 0o777, 0o600)
+    }
+
+    // MARK: Caches
+
+    func testFindsCachesAppByApp() throws {
+        let big = Self.random(1_200_000)
+        try write("Library/Caches/com.example.app/data", big)
+        try write("Library/Caches/com.example.app.ShipIt/update", big)
+        try write("Library/Logs/com.example.app/log", big)
+        try write("Library/Caches/com.example.running/data", big)
+        try write("Library/Caches/Unknown/data", big)
+        try write("Library/Caches/Google/Chrome/data", big)
+        try write("Library/Caches/com.example.tiny/data", Self.random(1000))
+        try write("Library/Caches/com.apple.Safari/data", big)
+        try write("Library/Caches/com.oct4pie.archify/data", big)
+        try write("Library/Caches/CloudKit/data", big)
+        try write("Library/Caches/Homebrew/data", big)
+        try write("Library/Logs/DiagnosticReports/data", big)
+        try write("Documents/notes", big)
+        XCTAssertEqual(symlink(home + "/Documents", home + "/Library/Caches/com.example.link"), 0)
+        try write("Library/Containers/com.example.boxed/Data/Library/Caches/data", big)
+        try write("Library/Containers/com.example.boxed/Data/Documents/notes", big)
+
+        let apps = ["com.example.app", "com.example.running", "com.example.boxed", "com.example.tiny", "com.example.link"]
+        var scanner = AppCacheScanner(
+            home: home,
+            appPath: { apps.contains($0) ? "/Applications/\($0.split(separator: ".").last!).app" : nil },
+            isRunning: { $0 == "/Applications/running.app" }
+        )
+        let found = Dictionary(uniqueKeysWithValues: scanner.caches().map { ($0.id, $0) })
+        XCTAssertEqual(Set(found.keys), ["com.example.app", "com.example.running", "com.google.Chrome", "Unknown"])
+        let app = try XCTUnwrap(found["com.example.app"])
+        XCTAssertEqual(app.name, "app")
+        XCTAssertEqual(app.paths.count, 3)
+        XCTAssertGreaterThan(app.caches, app.logs)
+        XCTAssertTrue(app.isRecommended)
+        XCTAssertEqual(found["com.example.running"]?.state, .open)
+        XCTAssertEqual(found["Unknown"]?.state, .unknown)
+        XCTAssertEqual(found["com.google.Chrome"]?.paths, [home + "/Library/Caches/Google/Chrome"])
+
+        scanner.includesContainers = true
+        let all = scanner.caches()
+        let boxed = try XCTUnwrap(all.first { $0.id == "com.example.boxed" })
+        XCTAssertEqual(boxed.paths, [home + "/Library/Containers/com.example.boxed/Data/Library/Caches/data"])
+        let policy = TrashPolicy(allowedDirectories: scanner.allowedDirectories(for: all))
+        for path in all.flatMap(\.paths) { XCTAssertNil(policy.refusal(for: path), path) }
+        XCTAssertNotNil(policy.refusal(for: home + "/Library/Containers/com.example.boxed/Data/Documents/notes"))
+        XCTAssertNotNil(policy.refusal(for: home + "/Library/Caches"))
+    }
+
+    func testACacheAnAppHasOpenIsNotRecommended() throws {
+        try write("Library/Caches/Tool/data", Self.random(1_200_000))
+        let reader = Process()
+        reader.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+        reader.arguments = ["-f", home + "/Library/Caches/Tool/data"]
+        reader.standardOutput = FileHandle.nullDevice
+        try reader.run()
+        defer { reader.terminate() }
+        Thread.sleep(forTimeInterval: 0.5)
+        let scanner = AppCacheScanner(home: home, appPath: { _ in "/Applications/Tool.app/Contents/Helper.app" }, isRunning: { _ in false })
+        let cache = try XCTUnwrap(scanner.caches().first)
+        XCTAssertEqual(cache.appPath, "/Applications/Tool.app")
+        XCTAssertEqual(cache.state, .inUse)
+        XCTAssertFalse(cache.canSelect)
+    }
 }

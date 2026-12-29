@@ -9,6 +9,7 @@ import SwiftUI
 
 struct SizeCalculationView: View {
     @EnvironmentObject var sizeCalculation: SizeCalculation
+    let goBack: () -> Void
 
     var body: some View {
         ArchifyPage(fillsHeight: !sizeCalculation.selectedAppPaths.isEmpty) {
@@ -50,6 +51,9 @@ struct SizeCalculationView: View {
                 subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
                 tone: UtilityType.sizeCalculation.tone
             )
+
+            Button("Back to Optimize Apps", action: goBack)
+                .buttonStyle(.bordered)
 
             if !sizeCalculation.selectedAppPaths.isEmpty {
                 Button {
@@ -317,7 +321,7 @@ private struct MeasuredApp: Identifiable {
 
 struct SizeCalculationView_Previews: PreviewProvider {
     static var previews: some View {
-        SizeCalculationView()
+        SizeCalculationView {}
             .environmentObject(SizeCalculation())
     }
 }

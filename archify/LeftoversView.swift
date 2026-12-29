@@ -29,7 +29,8 @@ struct LeftoversView: View {
                 ArchifyNotice(
                     title: summary.title,
                     message: summary.message,
-                    kind: summary.failed.isEmpty ? .success : .warning
+                    kind: summary.failed.isEmpty ? .success : .warning,
+                    canUndo: !summary.moved.isEmpty
                 )
             }
 
@@ -55,6 +56,7 @@ struct LeftoversView: View {
                     leftoversCard
                 case .installers: installersCard
                 case .developer: developerCard
+                case .caches: cachesCard
                 }
             }
         }
@@ -68,12 +70,16 @@ struct LeftoversView: View {
             isPresented: $showConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Move to Trash", role: .destructive) {
+            Button(viewModel.appsToQuit.isEmpty ? "Move to Trash" : "Quit and Move to Trash", role: .destructive) {
                 viewModel.moveSelectionToTrash()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("They take \(FootprintFormat.size(viewModel.selectedSize)). You can put them back from the Trash in Finder until you empty it.")
+            Text(
+                "They take \(FootprintFormat.size(viewModel.selectedSize)). "
+                    + (viewModel.appsToQuit.isEmpty ? "" : "\(ListFormatter.localizedString(byJoining: viewModel.appsToQuit)) will quit first. ")
+                    + "You can put them back on the Undo page until you empty the Trash."
+            )
         }
     }
 
@@ -85,6 +91,7 @@ struct LeftoversView: View {
         case .leftovers: return !viewModel.leftovers.isEmpty
         case .installers: return !viewModel.installers.isEmpty
         case .developer: return !viewModel.developerFiles.isEmpty
+        case .caches: return !viewModel.caches.isEmpty
         }
     }
 
@@ -92,7 +99,7 @@ struct LeftoversView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Cleanup",
-                subtitle: "Remove files you don't need: data from apps you removed, old installers, and files developer tools can make again.",
+                subtitle: "Remove files you don't need: data from apps you removed, old installers, and files your apps and tools can make again.",
                 tone: UtilityType.leftovers.tone
             )
 
@@ -369,6 +376,61 @@ struct LeftoversView: View {
         }
     }
 
+    private var cachesCard: some View {
+        let count = viewModel.caches.count
+        return ArchifyCard(
+            title: count == 1 ? "1 app keeps files it can make again" : "\(count) apps keep files they can make again",
+            subtitle: "\(FootprintFormat.size(viewModel.size(of: .caches))) in total. Your settings, documents, and sign-ins aren't part of it.",
+            systemImage: LeftoversViewModel.Kind.caches.systemImage
+        ) {
+            if viewModel.caches.isEmpty {
+                ArchifyEmptyState(title: "No caches found", message: "No app keeps 1 MB or more of files it can make again.", systemImage: "checkmark.circle")
+            } else {
+                ArchifyRowList(data: viewModel.caches, fills: true) { cacheRow($0) }
+            }
+        }
+    }
+
+    private func cacheRow(_ cache: AppCache) -> some View {
+        let parts = [("Cache", cache.caches), ("Logs", cache.logs)].filter { $0.1 > 0 }
+        return HStack(spacing: 10) {
+            selectionButton(cache.id, label: cache.name)
+                .disabled(!cache.canSelect)
+                .opacity(cache.canSelect ? 1 : 0.35)
+                .help(cache.canSelect ? "" : "Something that Archify can't quit is using these files.")
+            Image(nsImage: NSWorkspace.shared.icon(forFile: cache.appPath ?? cache.paths[0]))
+                .resizable()
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(cache.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(parts.count == 1 ? parts[0].0 : parts.map { "\($0.0) \(FootprintFormat.size($0.1))" }.joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .help(cache.paths.joined(separator: "\n"))
+            Spacer(minLength: 8)
+            if let caution = cache.caution {
+                ArchifyStatusPill(text: caution, systemImage: "exclamationmark.circle", color: .orange)
+            }
+            Text(FootprintFormat.size(cache.size))
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture { viewModel.setSelected(cache.id, !viewModel.selection.contains(cache.id)) }
+        .contextMenu {
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting(cache.paths.map { URL(fileURLWithPath: $0) })
+            }
+        }
+    }
+
     private func installerDetail(_ installer: InstallerFile) -> String {
         let folder = URL(fileURLWithPath: installer.path).deletingLastPathComponent().path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -397,12 +459,14 @@ final class LeftoversViewModel: ObservableObject {
         case leftovers
         case installers
         case developer
+        case caches
 
         var title: String {
             switch self {
             case .leftovers: return "Leftover Files"
             case .installers: return "Installers"
             case .developer: return "Developer Files"
+            case .caches: return "Caches and Logs"
             }
         }
 
@@ -411,6 +475,7 @@ final class LeftoversViewModel: ObservableObject {
             case .leftovers: return "Find files from apps you removed"
             case .installers: return "Find installers you no longer need"
             case .developer: return "Find files developer tools can make again"
+            case .caches: return "Find files your apps can make again"
             }
         }
 
@@ -419,6 +484,7 @@ final class LeftoversViewModel: ObservableObject {
             case .leftovers: return "Looking for leftover files…"
             case .installers: return "Looking for installers…"
             case .developer: return "Looking for developer files…"
+            case .caches: return "Looking for caches and logs…"
             }
         }
 
@@ -427,6 +493,7 @@ final class LeftoversViewModel: ObservableObject {
             case .leftovers: return "puzzlepiece.extension"
             case .installers: return "externaldrive"
             case .developer: return "hammer"
+            case .caches: return "arrow.triangle.2.circlepath"
             }
         }
 
@@ -438,6 +505,8 @@ final class LeftoversViewModel: ObservableObject {
                 return "Archify looks in Downloads and on the Desktop for disk images and installer packages. macOS may ask whether Archify can access these folders."
             case .developer:
                 return "Xcode, the simulator, and package managers such as Homebrew, npm, and pip keep build files and downloads they can make again. Archify lists the ones in your home folder. Nothing is changed until you choose."
+            case .caches:
+                return "Apps keep copies of what they downloaded or worked out, and notes about what they did. They make them again when needed, so an app may open a little slower once. Archify leaves out macOS and apps that are open."
             }
         }
     }
@@ -453,6 +522,7 @@ final class LeftoversViewModel: ObservableObject {
     @Published private(set) var leftovers: [LeftoverGroup] = []
     @Published private(set) var installers: [InstallerFile] = []
     @Published private(set) var developerFiles: [DeveloperFile] = []
+    @Published private(set) var caches: [AppCache] = []
     /// Each tab keeps its own selection, so switching tabs never changes
     /// what the person picked.
     @Published private var selections: [Kind: Set<String>] = [:]
@@ -533,8 +603,26 @@ final class LeftoversViewModel: ObservableObject {
                     self.developerFiles = files
                     self.finishScan(.developer)
                 }
+            case .caches:
+                let caches = Self.cacheScanner().caches()
+                DispatchQueue.main.async {
+                    self.caches = caches
+                    self.finishScan(.caches)
+                }
             }
         }
+    }
+
+    private static func cacheScanner() -> AppCacheScanner {
+        AppCacheScanner(
+            includesContainers: SpaceMapViewModel.checkFullDiskAccess(),
+            appPath: { name in
+                if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return app.path }
+                let path = "/Applications/\(name).app"
+                return !name.contains("/") && FileManager.default.fileExists(atPath: path) ? path : nil
+            },
+            isRunning: RunningApplications.isRunning
+        )
     }
 
     private func finishScan(_ kind: Kind) {
@@ -554,6 +642,8 @@ final class LeftoversViewModel: ObservableObject {
             return Set(installers.filter { $0.installedApp != nil }.map(\.id))
         case .developer:
             return Set(developerFiles.filter(\.isRecommended).map(\.id))
+        case .caches:
+            return Set(caches.filter(\.isRecommended).map(\.id))
         }
     }
 
@@ -562,11 +652,17 @@ final class LeftoversViewModel: ObservableObject {
         case .leftovers: return leftovers.map(\.id)
         case .installers: return installers.map(\.id)
         case .developer: return developerFiles.map(\.id)
+        case .caches: return caches.filter(\.canSelect).map(\.id)
         }
     }
 
     func setSelected(_ id: String, _ isSelected: Bool) {
-        if isSelected { selection.insert(id) } else { selection.remove(id) }
+        if isSelected, allIDs.contains(id) { selection.insert(id) } else { selection.remove(id) }
+    }
+
+    /// Selected apps that have to quit before their files move.
+    var appsToQuit: [String] {
+        kind == .caches ? caches.filter { selection.contains($0.id) && $0.state == .open }.map(\.name) : []
     }
 
     func selectAll() { selection = Set(allIDs) }
@@ -597,12 +693,13 @@ final class LeftoversViewModel: ObservableObject {
         case .leftovers: return leftovers.map { ($0.id, $0.size) }
         case .installers: return installers.map { ($0.id, $0.size) }
         case .developer: return developerFiles.map { ($0.id, $0.size ?? 0) }
+        case .caches: return caches.map { ($0.id, $0.size) }
         }
     }
 
     /// Everything listed, whether selected or not.
     var listedPaths: [String] {
-        leftovers.flatMap { $0.items.map(\.path) } + installers.map(\.path) + developerFiles.map(\.path)
+        leftovers.flatMap { $0.items.map(\.path) } + installers.map(\.path) + developerFiles.map(\.path) + caches.flatMap(\.paths)
     }
 
     /// An app with the group's identifier is installed or open now.
@@ -642,6 +739,7 @@ final class LeftoversViewModel: ObservableObject {
         let paths: [String]
         var sizes: [String: UInt64] = [:]
         let policy: TrashPolicy
+        var quitting: [String] = []
         switch kind {
         case .leftovers:
             // An app may have been installed or opened since the search.
@@ -672,11 +770,27 @@ final class LeftoversViewModel: ObservableObject {
             paths = files.map(\.path)
             files.forEach { sizes[$0.path] = $0.size ?? 0 }
             policy = TrashPolicy(allowedDirectories: DeveloperFileScanner().allowedDirectories)
+        case .caches:
+            // An app may have been opened since the search.
+            for index in caches.indices where caches[index].isRecommended && selection.contains(caches[index].id) {
+                guard let app = caches[index].appPath, RunningApplications.isRunning(app) else { continue }
+                caches[index].state = .open
+                selection.remove(caches[index].id)
+            }
+            let chosen = caches.filter { selection.contains($0.id) }
+            guard !chosen.isEmpty else {
+                completion?(nil)
+                return
+            }
+            paths = chosen.flatMap(\.paths)
+            chosen.flatMap(\.items).forEach { sizes[$0.path] = $0.size }
+            quitting = chosen.filter { $0.state == .open }.compactMap(\.appPath)
+            policy = TrashPolicy(allowedDirectories: Self.cacheScanner().allowedDirectories(for: chosen))
         }
 
         isRemoving = true
         lastSummary = nil
-        TrashAction.run(paths, sizes: sizes, policy: policy, quitting: []) { summary in
+        TrashAction.run(paths, sizes: sizes, policy: policy, quitting: quitting) { summary in
             let moved = Set(summary.moved.map(\.path))
             switch kind {
             case .leftovers:
@@ -699,6 +813,9 @@ final class LeftoversViewModel: ObservableObject {
             case .developer:
                 self.developerFiles.removeAll { moved.contains($0.path) }
                 self.selections[kind] = (self.selections[kind] ?? []).intersection(self.developerFiles.map(\.id))
+            case .caches:
+                self.caches.removeAll { $0.paths.allSatisfy(moved.contains) }
+                self.selections[kind] = (self.selections[kind] ?? []).intersection(self.caches.map(\.id))
             }
             self.lastSummary = summary
             self.isRemoving = false

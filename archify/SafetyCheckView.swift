@@ -90,7 +90,8 @@ struct SafetyCheckView: View {
                     title: summary.moved.isEmpty ? summary.title : "It won't start by itself anymore",
                     message: summary.moved.isEmpty ? summary.message : "If it is running now, it stops when you restart your Mac. " + summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
-                    onDismiss: model.dismissSummary
+                    onDismiss: model.dismissSummary,
+                    canUndo: !summary.moved.isEmpty
                 )
             }
             if model.isChecking {
@@ -208,7 +209,7 @@ struct SafetyCheckView: View {
                     Button("Stop It from Starting…") { model.reviewTrash(item) }
                 }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Label("Actions for \(item.name)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)

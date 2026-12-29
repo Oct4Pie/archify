@@ -230,7 +230,8 @@ struct SpaceMapView: View {
                     title: summary.title,
                     message: summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
-                    onDismiss: { viewModel.dismissSummary() }
+                    onDismiss: { viewModel.dismissSummary() },
+                    canUndo: !summary.moved.isEmpty
                 )
             }
 
@@ -1327,7 +1328,7 @@ final class SpaceMapViewModel: ObservableObject {
 
     /// Only an app with Full Disk Access can read this file, and trying
     /// never makes macOS ask.
-    private static func checkFullDiskAccess() -> Bool {
+    static func checkFullDiskAccess() -> Bool {
         let descriptor = Darwin.open(SpaceKind.home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return errno == ENOENT }
         Darwin.close(descriptor)

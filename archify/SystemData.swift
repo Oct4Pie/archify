@@ -15,6 +15,8 @@ struct SystemDataPart: Identifiable, Equatable {
         case look(String)
         /// Cleanup lists what of it can go.
         case cleanup
+        /// Cleanup lists it app by app.
+        case caches
         /// Opens a page of System Settings.
         case settings(String)
         case trash
@@ -122,8 +124,8 @@ struct SystemDataScanner {
         Place(id: "mail", title: "Mail", explanation: "Your email and its attachments, kept here so you can read them offline.", folders: ["Mail"], advice: .leave),
         Place(id: "developer", title: "Xcode and simulators", explanation: "Build files, debug symbols, and simulated devices. Cleanup lists what Xcode can make again.", folders: ["Developer"], advice: .cleanup),
         Place(id: "photos", title: "Photo analysis", explanation: "What your Mac works out about photos, such as who is in them.", folders: ["Containers/com.apple.mediaanalysisd", "Containers/com.apple.photoanalysisd"], advice: .leave),
-        Place(id: "caches", title: "Caches", explanation: "Copies apps keep so they don't have to download or work something out again. Apps make them again when needed.", folders: ["Caches"]),
-        Place(id: "logs", title: "Logs", explanation: "Notes apps write about what they did, for finding problems.", folders: ["Logs"]),
+        Place(id: "caches", title: "Caches", explanation: "Copies apps keep so they don't have to download or work something out again. Apps make them again when needed.", folders: ["Caches"], advice: .caches),
+        Place(id: "logs", title: "Logs", explanation: "Notes apps write about what they did, for finding problems.", folders: ["Logs"], advice: .caches),
         Place(id: "appData", title: "App data", explanation: "What your apps store: settings, downloads, and your work in some of them. To remove an app with its data, use Applications.", folders: ["Application Support", "Containers", "Group Containers"])
     ]
 

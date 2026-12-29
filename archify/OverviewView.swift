@@ -18,7 +18,7 @@ final class OverviewModel: ObservableObject {
             case .apps: return "Apps that can be smaller"
             case .duplicates: return "Identical files"
             case .files: return "Large files you don't open"
-            case .developer: return "Developer files"
+            case .developer: return "Caches and developer files"
             case .leftovers: return "Leftovers and installers"
             }
         }
@@ -98,7 +98,7 @@ final class OverviewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        leftovers.scan([.leftovers, .installers, .developer]) { [weak self] in
+        leftovers.scan([.leftovers, .installers, .developer, .caches]) { [weak self] in
             guard let self, self.phase == .scanning else { return }
             self.finish(.leftovers, batch, leftovers, duplicates)
             self.finish(.developer, batch, leftovers, duplicates)
@@ -169,7 +169,7 @@ final class OverviewModel: ObservableObject {
         case .apps: return batch.appSizes.reduce(0) { $0 + $1.2 }
         case .duplicates: return duplicates.savings - min(countedTwice, duplicates.savings)
         case .files: return fileSize
-        case .developer: return leftovers.size(of: .developer)
+        case .developer: return leftovers.size(of: .developer) + leftovers.size(of: .caches)
         case .leftovers: return leftovers.size(of: .leftovers) + leftovers.size(of: .installers)
         }
     }
@@ -198,7 +198,7 @@ final class OverviewModel: ObservableObject {
     private func freeRest(_ parts: Set<Part>, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel) {
         var kinds: [LeftoversViewModel.Kind] = []
         if parts.contains(.leftovers) { kinds += [.leftovers, .installers] }
-        if parts.contains(.developer) { kinds.append(.developer) }
+        if parts.contains(.developer) { kinds += [.developer, .caches] }
         leftovers.moveSelectionsToTrash(kinds) { [weak self] summaries in
             guard let self else { return }
             self.trash = summaries
@@ -325,7 +325,7 @@ struct OverviewView: View {
                 .font(.system(size: 40, weight: .bold))
                 .archifyWide()
                 .fixedSize()
-            text("One scan checks your apps, identical files, developer files, leftovers and large files. Nothing changes until you say so.")
+            text("One scan checks your apps, identical files, caches, leftovers and large files. Nothing changes until you say so.")
                 .padding(.top, 14)
             Button("Scan This Mac") { model.scan(batch, leftovers, storage, duplicates) }
                 .buttonStyle(ArchifyMainButtonStyle())
@@ -519,7 +519,9 @@ struct OverviewView: View {
         case .files:
             if model.skippedFiles { return "Needs Full Disk Access" }
             return model.fileCount == 0 ? "None untouched for \(storage.age.title)" : count(model.fileCount, "file", "files") + ", untouched for \(storage.age.title)"
-        case .developer: return leftovers.developerFiles.isEmpty ? "None" : count(leftovers.developerFiles.count, "folder", "folders") + " tools can make again"
+        case .developer:
+            let number = leftovers.developerFiles.count + leftovers.caches.count
+            return number == 0 ? "None" : "From \(count(number, "app or tool", "apps and tools")), made again when needed"
         case .leftovers:
             let parts = [
                 leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "removed app", "removed apps"),
@@ -537,7 +539,7 @@ struct OverviewView: View {
             storage.view = .forgotten
             open(.storage)
         case .developer:
-            leftovers.kind = .developer
+            leftovers.kind = leftovers.size(of: .caches) > leftovers.size(of: .developer) ? .caches : .developer
             open(.leftovers)
         case .leftovers:
             leftovers.kind = leftovers.leftovers.isEmpty ? .installers : .leftovers
@@ -571,7 +573,12 @@ struct OverviewView: View {
                 detail: "Every file stays where it is and opens as before. Only the storage behind them is shared.",
                 size: duplicates.selected.reduce(0) { $0 + $1.savings }
             ),
-            .init(part: .developer, title: "Move developer files to the Trash", detail: "Your tools download or build them again when they need them.", size: leftovers.selectedSize(of: .developer)),
+            .init(
+                part: .developer,
+                title: "Move caches and developer files to the Trash",
+                detail: "Your apps and tools make or download them again when they need them.",
+                size: leftovers.selectedSize(of: .developer) + leftovers.selectedSize(of: .caches)
+            ),
             .init(part: .leftovers, title: "Move leftovers and installers to the Trash", detail: "From apps you removed, and installers for apps you already have.", size: other)
         ].filter { $0.size > 0 }
     }

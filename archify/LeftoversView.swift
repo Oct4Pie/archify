@@ -93,7 +93,7 @@ struct LeftoversView: View {
             ArchifyPageHeader(
                 title: "Cleanup",
                 subtitle: "Remove files you don't need: data from apps you removed, old installers, and files developer tools can make again.",
-                systemImage: UtilityType.leftovers.icon
+                tone: UtilityType.leftovers.tone
             )
 
             if viewModel.hasScanned(viewModel.kind) || viewModel.problem != nil {
@@ -467,15 +467,26 @@ final class LeftoversViewModel: ObservableObject {
     /// The last search for leftovers ran without Spotlight.
     @Published private(set) var spotlightIsOff = false
     private var scanned: Set<Kind> = []
+    /// What to do when the scan that is running ends.
+    private var next: (() -> Void)?
     private var installerDirectories: [String] = []
 
     var isBusy: Bool { isScanning || isRemoving }
 
     func hasScanned(_ kind: Kind) -> Bool { scanned.contains(kind) }
 
-    func scan() {
-        guard !isBusy else { return }
-        let kind = self.kind
+    func scan() { scan([kind]) }
+
+    /// Scans one kind after another, then calls `completion`.
+    func scan(_ kinds: [Kind], completion: (() -> Void)? = nil) {
+        guard !isBusy, let kind = kinds.first else {
+            completion?()
+            return
+        }
+        next = { [weak self] in
+            self?.next = nil
+            self?.scan(Array(kinds.dropFirst()), completion: completion)
+        }
         isScanning = true
         problem = nil
         lastSummary = nil
@@ -530,6 +541,7 @@ final class LeftoversViewModel: ObservableObject {
         scanned.insert(kind)
         selections[kind] = recommended(for: kind)
         isScanning = false
+        next?()
     }
 
     private func recommended(for kind: Kind) -> Set<String> {
@@ -571,15 +583,26 @@ final class LeftoversViewModel: ObservableObject {
 
     var selectedCount: Int { selection.count }
 
-    var selectedSize: UInt64 {
+    var selectedSize: UInt64 { selectedSize(of: kind) }
+
+    func selectedSize(of kind: Kind) -> UInt64 {
+        let selection = selections[kind] ?? []
+        return sizes(of: kind).filter { selection.contains($0.id) }.reduce(0) { $0 + $1.size }
+    }
+
+    func size(of kind: Kind) -> UInt64 { sizes(of: kind).reduce(0) { $0 + $1.size } }
+
+    private func sizes(of kind: Kind) -> [(id: String, size: UInt64)] {
         switch kind {
-        case .leftovers:
-            return leftovers.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.size }
-        case .installers:
-            return installers.filter { selection.contains($0.id) }.reduce(0) { $0 + $1.size }
-        case .developer:
-            return developerFiles.filter { selection.contains($0.id) }.reduce(0) { $0 + ($1.size ?? 0) }
+        case .leftovers: return leftovers.map { ($0.id, $0.size) }
+        case .installers: return installers.map { ($0.id, $0.size) }
+        case .developer: return developerFiles.map { ($0.id, $0.size ?? 0) }
         }
+    }
+
+    /// Everything listed, whether selected or not.
+    var listedPaths: [String] {
+        leftovers.flatMap { $0.items.map(\.path) } + installers.map(\.path) + developerFiles.map(\.path)
     }
 
     /// An app with the group's identifier is installed or open now.
@@ -593,8 +616,28 @@ final class LeftoversViewModel: ObservableObject {
         return LeftoverScanner.isKnown(group.identifier, known: running)
     }
 
-    func moveSelectionToTrash() {
-        guard !isBusy, !selection.isEmpty else { return }
+    /// Moves what is selected in each kind to the Trash, one kind after
+    /// another, and leaves the open tab as it was.
+    func moveSelectionsToTrash(_ kinds: [Kind], completion: @escaping ([TrashSummary]) -> Void) {
+        let open = kind
+        func move(_ rest: ArraySlice<Kind>, _ summaries: [TrashSummary]) {
+            guard let first = rest.first else {
+                kind = open
+                completion(summaries)
+                return
+            }
+            kind = first
+            moveSelectionToTrash { move(rest.dropFirst(), summaries + ($0.map { [$0] } ?? [])) }
+        }
+        move(kinds[...], [])
+    }
+
+    /// `completion` gets nothing when there was nothing to move.
+    func moveSelectionToTrash(completion: ((TrashSummary?) -> Void)? = nil) {
+        guard !isBusy, !selection.isEmpty else {
+            completion?(nil)
+            return
+        }
         let kind = self.kind
         let paths: [String]
         var sizes: [String: UInt64] = [:]
@@ -607,7 +650,10 @@ final class LeftoversViewModel: ObservableObject {
                 let ids = Set(reinstalled.map(\.id))
                 leftovers.removeAll { ids.contains($0.id) }
                 selection.subtract(ids)
-                guard !selection.isEmpty else { return }
+                guard !selection.isEmpty else {
+                    completion?(nil)
+                    return
+                }
             }
             let items = leftovers.filter { selection.contains($0.id) }.flatMap(\.items)
             paths = items.map(\.path)
@@ -656,6 +702,7 @@ final class LeftoversViewModel: ObservableObject {
             }
             self.lastSummary = summary
             self.isRemoving = false
+            completion?(summary)
         }
     }
 }

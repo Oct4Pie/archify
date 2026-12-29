@@ -112,8 +112,7 @@ struct UpdateSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Updates",
-                    subtitle: "Keep Archify current while staying in control of what gets installed.",
-                    systemImage: "arrow.triangle.2.circlepath"
+                    subtitle: "Keep Archify current while staying in control of what gets installed."
                 )
 
                 ArchifyCard(
@@ -210,8 +209,7 @@ struct HelperSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Archify Helper",
-                    subtitle: "A small administrator component handles only the protected app changes that macOS does not allow Archify to make directly.",
-                    systemImage: "lock.shield"
+                    subtitle: "A small administrator component handles only the protected app changes that macOS does not allow Archify to make directly."
                 )
 
                 ArchifyCard(

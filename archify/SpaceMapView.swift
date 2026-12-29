@@ -128,7 +128,7 @@ struct SpaceMapView: View {
         ArchifyPageHeader(
             title: "Storage",
             subtitle: "See what fills your disk, down to the file, and find big files you forgot about.",
-            systemImage: UtilityType.storage.icon
+            tone: UtilityType.storage.tone
         )
     }
 
@@ -267,7 +267,6 @@ struct SpaceMapView: View {
         .padding(.top, 28)
         .padding(.bottom, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
         .disabled(viewModel.isBusy)
         .overlay {
             if let activity = viewModel.activity {
@@ -764,7 +763,7 @@ private struct SpaceSideList: View {
         }
         .id(folder.id)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
         )
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -922,6 +921,9 @@ private struct SpaceTable: View {
         VStack(alignment: .leading, spacing: 8) {
             table(rows)
                 // So the arrow keys work right away, in every folder.
+                .tableStyle(.inset(alternatesRowBackgrounds: false))
+                .archifyClearList()
+                .background(Color.primary.opacity(0.03))
                 .background(TableFocus())
                 .id(tableID(rows.count))
             if folder.smallerSize > 0 {
@@ -1135,7 +1137,7 @@ private struct ForgottenFilesView: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
             )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .frame(maxHeight: .infinity)

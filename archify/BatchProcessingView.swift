@@ -146,7 +146,7 @@ struct BatchProcessingView: View {
             ArchifyPageHeader(
                 title: "Optimize Apps",
                 subtitle: "Make your apps take less space on this Mac.",
-                systemImage: UtilityType.batchProcessor.icon
+                tone: UtilityType.batchProcessor.tone
             )
 
             if batchProcessing.hasScanned {
@@ -164,10 +164,8 @@ struct BatchProcessingView: View {
     private var introCard: some View {
         ArchifyCard {
             VStack(spacing: 14) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
+                ArchifyPyramid(tone: .blue)
+                    .frame(width: 96, height: 96)
                 Text("Find apps that can be smaller")
                     .font(.headline)
                 Text("Archify checks the apps in your Applications folders and shows how much each one can save. Nothing changes until you choose apps and click Optimize.")
@@ -265,6 +263,7 @@ struct BatchProcessingView: View {
                         systemImage: "magnifyingglass"
                     )
                 } else {
+                    AppSizeLegend()
                     ArchifyRowList(data: filteredAndSortedApps.map(ListedApp.init), fills: true) { listed in
                         let app = listed.path
                         BatchAppRow(
@@ -272,6 +271,7 @@ struct BatchProcessingView: View {
                             totalSize: listed.totalSize,
                             savableSize: listed.savableSize,
                             breakdown: breakdown(for: app),
+                            parts: parts(of: listed),
                             update: batchProcessing.updatedApps.first { $0.path == app },
                             isSelected: batchProcessing.selectedApps.contains(app)
                         ) {
@@ -297,6 +297,14 @@ struct BatchProcessingView: View {
                 ExcludedAppsHint()
             }
         }
+    }
+
+    private func parts(of app: ListedApp) -> [Double] {
+        let biggest = Double(max(batchProcessing.appSizes.map(\.1).max() ?? 1, 1))
+        let scanned = batchProcessing.scanned(app.path)
+        let code = batchProcessing.removesOtherArchitectures ? scanned?.thinSize ?? 0 : 0
+        let compressing = app.savableSize - min(code, app.savableSize)
+        return [app.totalSize - min(app.savableSize, app.totalSize), min(code, app.savableSize), compressing].map { Double($0) / biggest }
     }
 
     private var allSelected: Bool {
@@ -635,6 +643,9 @@ private struct BatchAppRow: View {
     let totalSize: UInt64
     let savableSize: UInt64
     var breakdown: String?
+    /// What stays, the code for other Macs, and what compressing saves,
+    /// as shares of the biggest app listed.
+    let parts: [Double]
     var update: OptimizationHistory.Update?
     let isSelected: Bool
     let action: () -> Void
@@ -665,27 +676,34 @@ private struct BatchAppRow: View {
                                 )
                         }
                     }
-                    if let breakdown {
-                        Text(breakdown)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    GeometryReader { geometry in
+                        HStack(spacing: 2) {
+                            ForEach(parts.indices, id: \.self) { index in
+                                if parts[index] > 0 {
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(AppSizeLegend.colors[index])
+                                        .frame(width: max(geometry.size.width * parts[index] - 2, 3))
+                                }
+                            }
+                        }
                     }
+                    .frame(height: 7)
+                    .padding(.top, 3)
                 }
-                .help(app)
+                .help(breakdown.map { "\($0)\n\(app)" } ?? app)
 
-                Spacer()
+                Spacer(minLength: 20)
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(savableSize.humanReadableSize())
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.green)
                         .monospacedDigit()
                     Text("of \(totalSize.humanReadableSize())")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
+                .frame(width: 84, alignment: .trailing)
             }
             .contentShape(Rectangle())
             .padding(.vertical, 4)
@@ -709,6 +727,27 @@ private struct BatchAppRow: View {
             return "Updated since optimizing"
         }
         return "Updated \(previous) → \(current)"
+    }
+}
+
+/// What the colors of an app's bar mean.
+private struct AppSizeLegend: View {
+    static let colors = [Color(hex: 0x64748F), ArchifyTone.blue.left, Color(hex: 0x6CCBFA)]
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ForEach(Array(["Stays", "Code for other Macs", "Saved by compressing"].enumerated()), id: \.offset) { index, title in
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Self.colors[index])
+                        .frame(width: 10, height: 10)
+                    Text(title)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 

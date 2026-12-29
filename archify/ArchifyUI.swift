@@ -39,7 +39,6 @@ struct ArchifyPage<Content: View>: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var stack: some View {
@@ -68,19 +67,18 @@ extension EnvironmentValues {
 struct ArchifyPageHeader: View {
     let title: String
     let subtitle: String
-    let systemImage: String
+    var tone = ArchifyTone.blue
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: systemImage)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 34, height: 34)
-                .accessibilityHidden(true)
+            ArchifyPyramid(tone: tone)
+                .frame(width: 46, height: 46)
+                .padding(.top, -2)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.title2.weight(.semibold))
+                    .font(.title.weight(.bold))
+                    .archifyWide()
                 Text(subtitle)
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -144,7 +142,7 @@ struct ArchifyCard<Content: View>: View {
         .padding(18)
         .background(
             RoundedRectangle(cornerRadius: ArchifyUI.cardRadius, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.primary.opacity(0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: ArchifyUI.cardRadius, style: .continuous)
@@ -480,7 +478,7 @@ struct ArchifyLogView: View {
         .frame(minHeight: 110, maxHeight: 210)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(Color.primary.opacity(0.06))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -523,7 +521,7 @@ struct ArchifySearchField: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(Color.primary.opacity(0.06))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -704,7 +702,7 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                        .fill(Color.primary.opacity(0.03))
                 )
             }
         }
@@ -724,6 +722,8 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
             }
         }
         .listStyle(.inset)
+        .archifyClearList()
+        .background(Color.primary.opacity(0.03))
     }
 }
 
@@ -741,7 +741,7 @@ extension View {
                         .padding(.vertical, 12)
                         .frame(maxWidth: .infinity)
                 }
-                .background(.bar)
+                .background(ArchifyBarBackground())
             }
         }
     }

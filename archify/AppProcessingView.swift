@@ -31,7 +31,7 @@ struct AppProcessingView: View {
             ArchifyPageHeader(
                 title: "Optimize a Copy",
                 subtitle: "Create a smaller copy. The original stays untouched.",
-                systemImage: UtilityType.appProcessor.icon
+                tone: UtilityType.appProcessor.tone
             )
 
             sourceCard

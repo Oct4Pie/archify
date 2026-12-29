@@ -16,8 +16,7 @@ struct ExclusionsSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Exclusions",
-                    subtitle: "Apps Archify leaves unchanged, and leftovers it no longer lists.",
-                    systemImage: "hand.raised"
+                    subtitle: "Apps Archify leaves unchanged, and leftovers it no longer lists."
                 )
 
                 ArchifyCard(

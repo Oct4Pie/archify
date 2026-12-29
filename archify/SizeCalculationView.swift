@@ -48,7 +48,7 @@ struct SizeCalculationView: View {
             ArchifyPageHeader(
                 title: "Space Savings",
                 subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
-                systemImage: UtilityType.sizeCalculation.icon
+                tone: UtilityType.sizeCalculation.tone
             )
 
             if !sizeCalculation.selectedAppPaths.isEmpty {

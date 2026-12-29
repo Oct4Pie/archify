@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum UtilityType: String, CaseIterable {
+    case overview = "Overview"
     case appProcessor = "Optimize a Copy"
     case sizeCalculation = "Space Savings"
     case langCleaner = "Languages"
@@ -12,6 +13,7 @@ enum UtilityType: String, CaseIterable {
 
     var icon: String {
         switch self {
+        case .overview: return "pyramid"
         case .appProcessor: return "doc.on.doc"
         case .sizeCalculation: return "ruler"
         case .langCleaner: return "globe"
@@ -24,6 +26,8 @@ enum UtilityType: String, CaseIterable {
 
     var summary: String {
         switch self {
+        case .overview:
+            return "Scan everything at once"
         case .appProcessor:
             return "Create a smaller copy of one app"
         case .sizeCalculation:
@@ -41,20 +45,23 @@ enum UtilityType: String, CaseIterable {
         }
     }
 
-    static let optimizeTools: [UtilityType] = [
+    /// The color of what the page is about.
+    var tone: ArchifyTone {
+        switch self {
+        case .storage: return .amber
+        case .leftovers: return .rose
+        default: return .blue
+        }
+    }
+
+    static let cleanTools: [UtilityType] = [.leftovers, .storage]
+
+    static let appTools: [UtilityType] = [
         .batchProcessor,
-        .appProcessor
-    ]
-
-    static let manageTools: [UtilityType] = [
-        .storage,
         .applications,
-        .leftovers
-    ]
-
-    static let utilityTools: [UtilityType] = [
-        .sizeCalculation,
-        .langCleaner
+        .langCleaner,
+        .appProcessor,
+        .sizeCalculation
     ]
 }
 
@@ -62,7 +69,7 @@ struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var batchProcessing: BatchProcessing
     @ObservedObject private var helperAccess = HelperAccess.shared
-    @State private var selectedUtility: UtilityType? = .batchProcessor
+    @State private var selectedUtility = UtilityType.overview
 
     var body: some View {
         NavigationView {
@@ -123,17 +130,19 @@ struct ContentView: View {
             .padding(.bottom, 10)
 
             List(selection: sidebarSelection) {
-                sidebarSection("Optimize", UtilityType.optimizeTools)
-                sidebarSection("Manage", UtilityType.manageTools)
-                sidebarSection("Tools", UtilityType.utilityTools)
+                sidebarRow(.overview)
+                sidebarSection("Clean", UtilityType.cleanTools)
+                sidebarSection("Apps", UtilityType.appTools)
             }
             .listStyle(.sidebar)
+            .archifyClearList()
 
             Divider()
 
             SpaceSavedFooter()
         }
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
+        .background(Color.primary.opacity(0.04).background(ArchifyBackdrop()).ignoresSafeArea())
     }
 
     /// Clicking below the last row clears a list's selection. The page
@@ -147,32 +156,33 @@ struct ContentView: View {
 
     private func sidebarSection(_ title: String, _ utilities: [UtilityType]) -> some View {
         Section(title) {
-            ForEach(utilities, id: \.self) { utility in
-                // Not a Label: macOS makes the open row's label bold, and
-                // leaves the first one bold after another row is opened.
-                HStack(spacing: 8) {
-                    Image(systemName: utility.icon)
-                        .foregroundStyle(.tint)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    Text(utility.rawValue)
-                        .font(.body.weight(.regular))
-                }
-                .help(utility.summary)
-            }
+            ForEach(utilities, id: \.self) { sidebarRow($0) }
         }
+    }
+
+    private func sidebarRow(_ utility: UtilityType) -> some View {
+        // Not a Label: macOS makes the open row's label bold, and leaves
+        // the first one bold after another row is opened.
+        HStack(spacing: 8) {
+            Image(systemName: utility.icon)
+                .foregroundStyle(.tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(utility.rawValue)
+                .font(.body.weight(.regular))
+        }
+        .padding(.vertical, 2)
+        .help(utility.summary)
+        .tag(utility)
     }
 
     private var mainContent: some View {
         Group {
-            if let selectedUtility {
-                destinationView(for: selectedUtility)
-                    .id(selectedUtility)
-            } else {
-                welcomeView
-            }
+            destinationView(for: selectedUtility)
+                .id(selectedUtility)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ArchifyBackdrop())
         .safeAreaInset(edge: .top, spacing: 0) {
             if selectedUtility != .batchProcessor {
                 UpdatedAppsBanner {
@@ -219,25 +229,11 @@ struct ContentView: View {
         }
     }
 
-    private var welcomeView: some View {
-        ArchifyPage {
-            ArchifyPageHeader(
-                title: "Welcome to Archify",
-                subtitle: "Choose a tool from the sidebar to inspect or optimize your macOS applications.",
-                systemImage: "shippingbox"
-            )
-
-            ArchifyNotice(
-                title: "Built around safe defaults",
-                message: "Archify previews what it can save, preserves signatures when possible, and uses Archify Helper only for protected changes inside /Applications.",
-                kind: .info
-            )
-        }
-    }
-
     @ViewBuilder
     private func destinationView(for utility: UtilityType) -> some View {
         switch utility {
+        case .overview:
+            OverviewView { selectedUtility = $0 }
         case .appProcessor:
             AppProcessingView()
         case .sizeCalculation:
@@ -311,5 +307,7 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(SizeCalculation())
             .environmentObject(ApplicationsViewModel())
             .environmentObject(LeftoversViewModel())
+            .environmentObject(SpaceMapViewModel())
+            .environmentObject(OverviewModel())
     }
 }

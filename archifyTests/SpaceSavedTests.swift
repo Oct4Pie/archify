@@ -22,12 +22,14 @@ final class SpaceSavedTests: XCTestCase {
         spaceSaved.record(40_000, as: .languages)
         spaceSaved.record(9_000_000, as: .movedToTrash)
         spaceSaved.record(0, as: .languages)
+        spaceSaved.record(700, as: .mergedDuplicates)
+        spaceSaved.record(30, as: .compressedFolders)
 
         let reloaded = SpaceSaved(defaults: defaults)
         XCTAssertEqual(reloaded.total(.optimizedApps), 5_000_000_000)
         XCTAssertEqual(reloaded.total(.languages), 40_000)
         XCTAssertEqual(reloaded.total(.movedToTrash), 9_000_000)
-        XCTAssertEqual(reloaded.saved, 5_000_040_000)
+        XCTAssertEqual(reloaded.saved, 5_000_040_730)
         XCTAssertNotNil(reloaded.since)
     }
 

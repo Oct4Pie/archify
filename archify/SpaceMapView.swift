@@ -138,7 +138,7 @@ struct SpaceMapView: View {
         VStack(alignment: .leading, spacing: ArchifyUI.sectionSpacing) {
             ArchifyCard(
                 title: "Choose what to scan",
-                subtitle: "Scanning reads names, sizes, and dates. They stay on your Mac, and nothing is changed."
+                subtitle: "Scanning reads names, sizes, and dates. They stay on your Mac, and nothing is changed. Archify notes the sizes of large folders to show what grew."
             ) {
                 VStack(spacing: 0) {
                     ForEach(viewModel.sources) { source in
@@ -261,6 +261,8 @@ struct SpaceMapView: View {
                 }
             case .forgotten:
                 ForgottenFilesView(viewModel: viewModel)
+            case .grew:
+                WhatGrewView(viewModel: viewModel)
             }
         }
         .padding(.horizontal, 20)
@@ -1208,13 +1210,14 @@ private struct ForgottenFilesView: View {
 
 final class SpaceMapViewModel: ObservableObject {
     enum ViewKind: CaseIterable {
-        case map, list, forgotten
+        case map, list, forgotten, grew
 
         var title: String {
             switch self {
             case .map: return "Map"
             case .list: return "List"
             case .forgotten: return "Forgotten Files"
+            case .grew: return "What Grew"
             }
         }
     }
@@ -1389,6 +1392,62 @@ final class SpaceMapViewModel: ObservableObject {
         }
         open(place)
         findForgottenFiles(in: root)
+        remember(root)
+    }
+
+    // MARK: What grew
+
+    /// Earlier scans of the same folder that saw as much, newest first.
+    @Published private(set) var earlier: [SpaceRecord] = []
+    @Published private(set) var comparedDate: Date?
+    @Published private(set) var changes: [GrownFolder] = []
+    @Published private(set) var isComparing = false
+    private var latest: SpaceRecord?
+
+    private func remember(_ root: SpaceNode) {
+        let record = SpaceRecord(root, hasFullDiskAccess: Self.checkFullDiskAccess())
+        latest = record
+        isComparing = true
+        DispatchQueue.global(qos: .utility).async {
+            let history = SpaceHistory()
+            let earlier = history.records(of: record.root).filter { $0.hasFullDiskAccess == record.hasFullDiskAccess }
+            history.add(record)
+            DispatchQueue.main.async {
+                guard self.latest == record else { return }
+                self.isComparing = false
+                self.earlier = earlier
+                // A scan from a moment ago has little to compare with.
+                let old = earlier.first { record.date.timeIntervalSince($0.date) > 12 * 60 * 60 } ?? earlier.first
+                if let old { self.compare(with: old.date) }
+            }
+        }
+    }
+
+    func compare(with date: Date) {
+        guard let latest, let old = earlier.first(where: { $0.date == date }) else { return }
+        comparedDate = date
+        isComparing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let changes = SpaceChange.between(old, latest).map { GrownFolder($0, root: latest.root) }
+            DispatchQueue.main.async {
+                guard self.latest == latest, self.comparedDate == date else { return }
+                self.changes = changes
+                self.isComparing = false
+            }
+        }
+    }
+
+    /// The folder on the map, unless it is gone by now.
+    func node(for change: GrownFolder) -> SpaceNode? {
+        root.flatMap { SystemDataScanner.node(change.change.path, in: $0) }
+    }
+
+    func forgetHistory() {
+        SpaceHistory().removeAll()
+        earlier = []
+        changes = []
+        comparedDate = nil
+        if let latest { SpaceHistory().add(latest) }
     }
 
     private func endScan() {
@@ -1415,6 +1474,11 @@ final class SpaceMapViewModel: ObservableObject {
         icons = [:]
         bigFiles = []
         picked = []
+        latest = nil
+        earlier = []
+        changes = []
+        comparedDate = nil
+        isComparing = false
     }
 
     // MARK: Moving around
@@ -1713,6 +1777,144 @@ final class SpaceMapViewModel: ObservableObject {
             )
             self.isRemoving = false
             self.activity = nil
+        }
+    }
+}
+
+/// A folder that changed, with the app it belongs to.
+struct GrownFolder: Identifiable {
+    var id: String { change.path }
+    let change: SpaceChange
+    let path: String
+    let owner: String?
+
+    init(_ change: SpaceChange, root: String) {
+        self.change = change
+        path = (root == "/" ? "" : root) + "/" + change.path
+        let home = SpaceKind.home + "/"
+        owner = path.hasPrefix(home) ? FolderOwner.name(of: String(path.dropFirst(home.count)), appName: Self.appName) : nil
+    }
+
+    private static func appName(_ identifier: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier).map { $0.deletingPathExtension().lastPathComponent }
+    }
+}
+
+/// The folders behind the difference between two scans.
+struct WhatGrewView: View {
+    @ObservedObject var viewModel: SpaceMapViewModel
+
+    var body: some View {
+        if viewModel.earlier.isEmpty {
+            empty(
+                viewModel.isComparing ? "One moment" : "This is the first scan to compare with",
+                viewModel.isComparing
+                    ? "Reading earlier scans."
+                    : "Archify noted how large each folder is. Scan again in a few days to see what grew and which app is behind it.",
+                "clock"
+            )
+        } else {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text("Folders that changed by 50 MB or more. Click one to see it on the map.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("Since", selection: Binding(get: { viewModel.comparedDate ?? .distantPast }, set: viewModel.compare)) {
+                    ForEach(viewModel.earlier) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.date) }
+                }
+                .fixedSize()
+                Menu {
+                    Button("Forget Earlier Scans") { viewModel.forgetHistory() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More")
+            }
+            if viewModel.changes.isEmpty {
+                empty(
+                    viewModel.isComparing ? "One moment" : "Nothing large changed",
+                    viewModel.isComparing ? "Comparing the two scans." : "No folder grew or shrank by 50 MB or more since then.",
+                    viewModel.isComparing ? "clock" : "checkmark.circle"
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(viewModel.changes) { folder in
+                            row(folder)
+                            Divider().padding(.leading, 48)
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var title: String {
+        let total = viewModel.changes.reduce(0) { $0 + $1.change.grown }
+        guard !viewModel.changes.isEmpty else { return "What grew" }
+        return total >= 0
+            ? "\(FootprintFormat.size(UInt64(total))) more than before"
+            : "\(FootprintFormat.size(UInt64(-total))) less than before"
+    }
+
+    private func empty(_ title: String, _ message: String, _ image: String) -> some View {
+        ArchifyEmptyState(title: title, message: message, systemImage: image)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func row(_ folder: GrownFolder) -> some View {
+        let change = folder.change
+        let node = viewModel.node(for: folder)
+        return Button {
+            guard let node else { return }
+            viewModel.view = .map
+            viewModel.choose(node)
+        } label: {
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path))
+                    .resizable()
+                    .frame(width: 26, height: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(node?.finderName ?? (folder.path as NSString).lastPathComponent)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let owner = folder.owner {
+                            Text("from \(owner)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Text(SpaceFormat.location(folder.path))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Text(node == nil ? "Gone" : change.isNew ? "New, or under 10 MB before" : "\(FootprintFormat.size(change.before)) before")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Text((change.grown > 0 ? "+" : "−") + FootprintFormat.size(change.grown.magnitude))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .frame(width: 88, alignment: .trailing)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(folder.path)
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)]) }
         }
     }
 }

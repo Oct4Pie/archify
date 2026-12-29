@@ -18,6 +18,10 @@ struct archifyApp: App {
     @StateObject var leftovers = LeftoversViewModel()
     @StateObject var spaceMap = SpaceMapViewModel()
     @StateObject var overview = OverviewModel()
+    @StateObject var duplicates = DuplicatesViewModel()
+    @StateObject var folders = FoldersViewModel()
+    @StateObject var systemData = SystemDataViewModel()
+    @StateObject var safetyCheck = SafetyCheckViewModel()
     @StateObject var updateManager = UpdateManager()
 
     var body: some Scene {
@@ -31,6 +35,10 @@ struct archifyApp: App {
                 .environmentObject(leftovers)
                 .environmentObject(spaceMap)
                 .environmentObject(overview)
+                .environmentObject(duplicates)
+                .environmentObject(folders)
+                .environmentObject(systemData)
+                .environmentObject(safetyCheck)
         }
         .windowStyle(HiddenTitleBarWindowStyle())
         .commands {

@@ -10,6 +10,10 @@ enum UtilityType: String, CaseIterable {
     case applications = "Applications"
     case leftovers = "Cleanup"
     case storage = "Storage"
+    case systemData = "System Data"
+    case duplicates = "Merge Duplicates"
+    case folders = "Compress Folders"
+    case safetyCheck = "Safety Check"
 
     var icon: String {
         switch self {
@@ -21,6 +25,10 @@ enum UtilityType: String, CaseIterable {
         case .applications: return "square.grid.2x2"
         case .leftovers: return "trash"
         case .storage: return "chart.pie"
+        case .systemData: return "gearshape.2"
+        case .duplicates: return "square.on.square"
+        case .folders: return "arrow.down.right.and.arrow.up.left"
+        case .safetyCheck: return "checkmark.shield"
         }
     }
 
@@ -41,20 +49,31 @@ enum UtilityType: String, CaseIterable {
         case .leftovers:
             return "Remove leftovers, old installers, and developer caches"
         case .storage:
-            return "See what fills your disk and find files you forgot about"
+            return "See what fills your disk, what grew, and files you forgot about"
+        case .systemData:
+            return "See what macOS counts as System Data, in plain words"
+        case .duplicates:
+            return "Free the space identical files take without deleting any"
+        case .folders:
+            return "Make files you rarely change take less space"
+        case .safetyCheck:
+            return "See what starts by itself and who made it"
         }
     }
 
     /// The color of what the page is about.
     var tone: ArchifyTone {
         switch self {
-        case .storage: return .amber
+        case .storage, .systemData: return .amber
+        case .duplicates, .folders: return .teal
         case .leftovers: return .rose
         default: return .blue
         }
     }
 
-    static let cleanTools: [UtilityType] = [.leftovers, .storage]
+    static let cleanTools: [UtilityType] = [.leftovers, .storage, .systemData]
+
+    static let shrinkTools: [UtilityType] = [.duplicates, .folders]
 
     static let appTools: [UtilityType] = [
         .batchProcessor,
@@ -132,7 +151,9 @@ struct ContentView: View {
             List(selection: sidebarSelection) {
                 sidebarRow(.overview)
                 sidebarSection("Clean", UtilityType.cleanTools)
+                sidebarSection("Shrink", UtilityType.shrinkTools)
                 sidebarSection("Apps", UtilityType.appTools)
+                sidebarSection("Protect", [.safetyCheck])
             }
             .listStyle(.sidebar)
             .archifyClearList()
@@ -248,6 +269,14 @@ struct ContentView: View {
             LeftoversView()
         case .storage:
             SpaceMapView()
+        case .systemData:
+            SystemDataView { selectedUtility = $0 }
+        case .duplicates:
+            DuplicatesView()
+        case .folders:
+            FoldersView()
+        case .safetyCheck:
+            SafetyCheckView()
         }
     }
 }
@@ -309,5 +338,9 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(LeftoversViewModel())
             .environmentObject(SpaceMapViewModel())
             .environmentObject(OverviewModel())
+            .environmentObject(DuplicatesViewModel())
+            .environmentObject(FoldersViewModel())
+            .environmentObject(SystemDataViewModel())
+            .environmentObject(SafetyCheckViewModel())
     }
 }

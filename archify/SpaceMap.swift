@@ -238,7 +238,7 @@ final class SpaceScanner {
         }
     }
 
-    private struct Entry {
+    struct Entry {
         var name = ""
         var type: UInt32 = 0
         var flags: UInt32 = 0
@@ -246,7 +246,9 @@ final class SpaceScanner {
         var links: UInt32 = 1
         var cloneID: UInt64 = 0
         var clones: UInt32 = 1
+        /// What it uses on the disk.
         var size: UInt64 = 0
+        var length: UInt64 = 0
         var modified: Date?
         var added: Date?
     }
@@ -541,7 +543,7 @@ final class SpaceScanner {
 
     /// Calls `body` for each item in the open folder. Returns false when
     /// some of it could not be read.
-    private static func entries(
+    static func entries(
         of descriptor: Int32,
         buffer: UnsafeMutableRawPointer,
         capacity: Int,
@@ -557,13 +559,14 @@ final class SpaceScanner {
         let returnedBit = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
         let linksBit = attrgroup_t(ATTR_FILE_LINKCOUNT)
         let sizeBit = attrgroup_t(ATTR_FILE_ALLOCSIZE)
+        let lengthBit = attrgroup_t(ATTR_FILE_DATALENGTH)
         let cloneIDBit = attrgroup_t(ATTR_CMNEXT_CLONEID)
         let clonesBit = attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
 
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = returnedBit | errorBit | nameBit | typeBit | modifiedBit | flagsBit | fileIDBit | addedBit
-        request.fileattr = linksBit | sizeBit
+        request.fileattr = linksBit | sizeBit | lengthBit
         request.forkattr = cloneIDBit | clonesBit
         let options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
 
@@ -612,6 +615,7 @@ final class SpaceScanner {
                 }
                 if returned.fileattr & linksBit != 0 { entry.links = next(UInt32.self) }
                 if returned.fileattr & sizeBit != 0 { entry.size = UInt64(max(next(off_t.self), 0)) }
+                if returned.fileattr & lengthBit != 0 { entry.length = UInt64(max(next(off_t.self), 0)) }
                 if returned.forkattr & cloneIDBit != 0 { entry.cloneID = next(UInt64.self) }
                 if returned.forkattr & clonesBit != 0 { entry.clones = next(UInt32.self) }
                 guard !entry.name.isEmpty else { continue }
@@ -620,6 +624,7 @@ final class SpaceScanner {
                 if entry.type == VREG.rawValue, returned.fileattr & sizeBit == 0,
                    fstatat(descriptor, entry.name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
                     entry.size = UInt64(max(info.st_blocks, 0)) * 512
+                    entry.length = UInt64(max(info.st_size, 0))
                     if entry.fileID == 0 { entry.fileID = UInt64(info.st_ino) }
                 }
                 body(entry)

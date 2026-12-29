@@ -30,6 +30,8 @@ struct ArchifyTone: Equatable {
     static let amber = ArchifyTone(top: Color(hex: 0xFFDDA6), left: Color(hex: 0xFFA347), right: Color(hex: 0xD06A1B))
     /// What developer tools make.
     static let violet = ArchifyTone(top: Color(hex: 0xCFC4FF), left: Color(hex: 0x8E7BFF), right: Color(hex: 0x5743CC))
+    /// The person's files, made smaller without deleting any.
+    static let teal = ArchifyTone(top: Color(hex: 0xA4F2DC), left: Color(hex: 0x35C7A6), right: Color(hex: 0x14856F))
     /// What removed apps leave behind.
     static let rose = ArchifyTone(top: Color(hex: 0xFFC9D2), left: Color(hex: 0xF7748D), right: Color(hex: 0xBE3F5E))
 }

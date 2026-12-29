@@ -2490,6 +2490,30 @@ enum TransparentCompression {
         return total
     }
 
+    /// How small a few chunks spread over the file get. Quick also for a
+    /// large file. Nothing is written. Nil if the file can't be read.
+    static func sample(ofFileAtPath path: String) -> (read: UInt64, compressed: UInt64)? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { return nil }
+        let chunks = (Int(info.st_size) + chunkSize - 1) / chunkSize
+        var read: UInt64 = 0
+        var compressed: UInt64 = 0
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        var encoded = [UInt8](repeating: 0, count: chunkSize + 1024)
+        for index in Set((0..<4).map { $0 * (chunks - 1) / 3 }) {
+            let count = pread(fd, &chunk, chunkSize, off_t(index * chunkSize))
+            guard count > 0 else { return nil }
+            let length = compression_encode_buffer(&encoded, encoded.count, &chunk, count, nil, COMPRESSION_LZFSE)
+            guard length > 0 else { return nil }
+            read += UInt64(count)
+            compressed += UInt64(length)
+        }
+        return (read, compressed)
+    }
+
     /// Anything but a clear "no such attribute" counts as present.
     private static func hasAttribute(_ fd: Int32, _ name: String) -> Bool {
         fgetxattr(fd, name, nil, 0, 0, XATTR_SHOWCOMPRESSION) >= 0

@@ -1,0 +1,754 @@
+//
+//  ShrinkView.swift
+//  archify
+//
+
+import AppKit
+import SwiftUI
+
+/// How a run over many files went.
+struct ShrinkSummary: Equatable {
+    var done = 0
+    var freed: UInt64 = 0
+    var unchanged: [FileSwap.Reason: Int] = [:]
+    var failed = 0
+    var firstError: String?
+    var wasCanceled = false
+
+    mutating func add(_ outcome: FileSwap.Outcome) {
+        switch outcome {
+        case .replaced(let bytes):
+            done += 1
+            freed += bytes
+        case .unchanged(let reason): unchanged[reason, default: 0] += 1
+        case .failed(let message):
+            failed += 1
+            if firstError == nil { firstError = message }
+        }
+    }
+
+    /// Why some files are as they were, in one or two sentences.
+    var leftAlone: String? {
+        func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count.formatted()) files" }
+        var parts: [String] = []
+        if let count = unchanged[.open] { parts.append("\(files(count)) \(count == 1 ? "is" : "are") open in an app") }
+        if let count = unchanged[.changed] { parts.append("\(files(count)) changed or moved since the scan") }
+        if let count = unchanged[.unsupported] { parts.append("\(files(count)) can't be replaced safely") }
+        var text = parts.isEmpty ? nil : "Left as they were: " + parts.joined(separator: ", ") + "."
+        if failed > 0 {
+            let message = "\(files(failed)) couldn't be changed and \(failed == 1 ? "is" : "are") as before\(firstError.map { ": \($0)" } ?? ".")"
+            text = [text, message].compactMap { $0 }.joined(separator: " ")
+        }
+        return text
+    }
+}
+
+/// Runs `FileSwap` over many files and counts what happened, telling the
+/// main thread a few times a second.
+private final class ShrinkRun {
+    private let lock = NSLock()
+    private var summary = ShrinkSummary()
+    private var finished: UInt64 = 0
+    private var lastReport = Date.distantPast
+    private let total: UInt64
+    private let report: (Double, ShrinkSummary) -> Void
+
+    init(total: UInt64, report: @escaping (Double, ShrinkSummary) -> Void) {
+        self.total = max(total, 1)
+        self.report = report
+    }
+
+    func add(_ outcome: FileSwap.Outcome, size: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        summary.add(outcome)
+        finished += size
+        guard Date().timeIntervalSince(lastReport) > 0.15 else { return }
+        lastReport = Date()
+        let fraction = min(Double(finished) / Double(total), 1), current = summary
+        DispatchQueue.main.async { self.report(fraction, current) }
+    }
+
+    var result: ShrinkSummary {
+        lock.lock()
+        defer { lock.unlock() }
+        return summary
+    }
+}
+
+private enum ShrinkDisk {
+    /// Why the disk `path` is on can't do this, or nil.
+    static func refusal(for path: String, sharing: Bool) -> String? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return "Archify can't read it." }
+        let type = withUnsafeBytes(of: info.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        if type == "apfs" || (!sharing && type == "hfs") { return nil }
+        return sharing
+            ? "Files can share storage only on disks that use APFS, the format Macs use."
+            : "This disk's format can't keep files compressed."
+    }
+
+    static func choose(_ prompt: String, sharing: Bool, rules: ShrinkRules, completion: @escaping (Result<String, Refusal>) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = prompt
+        panel.begin { response in
+            guard response == .OK, let chosen = panel.url?.path else { return }
+            let path = TrashPolicy.realPath(chosen) ?? chosen
+            if let reason = rules.refusal(for: path) ?? refusal(for: path, sharing: sharing) {
+                completion(.failure(Refusal(name: (path as NSString).lastPathComponent, reason: reason)))
+            } else {
+                completion(.success(path))
+            }
+        }
+    }
+
+    struct Refusal: Error, Equatable {
+        let name: String
+        let reason: String
+    }
+}
+
+// MARK: - Duplicates
+
+final class DuplicatesViewModel: ObservableObject {
+    enum Phase { case idle, scanning, found, merging }
+
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var groups: [DuplicateGroup] = []
+    @Published private(set) var selection: Set<String> = []
+    @Published private(set) var step = DuplicateScanner.Step.listing(files: 0)
+    @Published private(set) var progress = 0.0
+    @Published private(set) var running = ShrinkSummary()
+    @Published private(set) var summary: ShrinkSummary?
+    @Published private(set) var problem: (title: String, message: String)?
+    @Published private(set) var root = SpaceKind.home
+    let control = RunControl()
+    private let rules = ShrinkRules()
+
+    var isBusy: Bool { phase == .scanning || phase == .merging }
+    var savings: UInt64 { groups.reduce(0) { $0 + $1.savings } }
+    var selected: [DuplicateGroup] { groups.filter { selection.contains($0.id) } }
+
+    func chooseFolder() {
+        ShrinkDisk.choose("Scan", sharing: true, rules: rules) { [weak self] result in
+            switch result {
+            case .success(let path): self?.scan(path)
+            case .failure(let refusal): self?.problem = ("“\(refusal.name)” can't be scanned", refusal.reason)
+            }
+        }
+    }
+
+    func scan(_ path: String? = nil, completion: (() -> Void)? = nil) {
+        guard !isBusy else { return }
+        root = path ?? root
+        let root = root
+        let previous = phase
+        problem = nil
+        summary = nil
+        step = .listing(files: 0)
+        phase = .scanning
+        control.begin()
+        var lastReport = Date.distantPast
+        DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
+            // The scanner reports one step at a time.
+            let groups = DuplicateScanner(rules: rules).groups(in: [root], control: control) { step in
+                if case .comparing(let done, let total) = step, done < total, done > 0, Date().timeIntervalSince(lastReport) < 0.1 { return }
+                lastReport = Date()
+                DispatchQueue.main.async { self.step = step }
+            }
+            DispatchQueue.main.async {
+                control.finish()
+                if let groups {
+                    self.groups = groups
+                    self.selection = Set(groups.map(\.id))
+                    self.phase = .found
+                } else {
+                    // What an earlier scan found is still listed.
+                    self.phase = previous
+                }
+                completion?()
+            }
+        }
+    }
+
+    func setSelected(_ id: String, _ isSelected: Bool) {
+        if isSelected { selection.insert(id) } else { selection.remove(id) }
+    }
+
+    func selectAll() { selection = Set(groups.map(\.id)) }
+    func selectNone() { selection = [] }
+    func dismissSummary() { summary = nil }
+
+    func merge(completion: (() -> Void)? = nil) {
+        let chosen = selected
+        guard phase == .found, !chosen.isEmpty else {
+            completion?()
+            return
+        }
+        phase = .merging
+        summary = nil
+        progress = 0
+        running = ShrinkSummary()
+        control.begin()
+        DispatchQueue.global(qos: .userInitiated).async { [control] in
+            let run = ShrinkRun(total: chosen.reduce(0) { $0 + $1.length * UInt64($1.copies.count) }) { fraction, summary in
+                guard self.phase == .merging else { return }
+                self.progress = fraction
+                self.running = summary
+            }
+            let swap = FileSwap()
+            let lock = NSLock()
+            var finished: Set<String> = []
+            FileWalk.each(chosen, cores: 3, control: control) { group in
+                for copy in group.copies {
+                    guard control.checkpoint() else { return }
+                    run.add(swap.merge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp), size: group.length)
+                }
+                lock.lock()
+                finished.insert(group.id)
+                lock.unlock()
+            }
+            DispatchQueue.main.async {
+                var result = run.result
+                result.wasCanceled = control.isCanceled
+                control.finish()
+                self.groups.removeAll { finished.contains($0.id) }
+                self.selection.subtract(finished)
+                self.summary = result
+                SpaceSaved.shared.record(result.freed, as: .mergedDuplicates)
+                self.phase = .found
+                completion?()
+            }
+        }
+    }
+}
+
+struct DuplicatesView: View {
+    @EnvironmentObject private var model: DuplicatesViewModel
+    @State private var expanded: Set<String> = []
+    @State private var isConfirming = false
+
+    private var showsActionBar: Bool { model.phase == .found && !model.groups.isEmpty }
+
+    var body: some View {
+        ArchifyPage(fillsHeight: showsActionBar) {
+            HStack(alignment: .top, spacing: 14) {
+                ArchifyPageHeader(
+                    title: "Merge Duplicates",
+                    subtitle: "Free the space identical files take, without deleting any of them.",
+                    tone: .teal
+                )
+                if model.phase == .found {
+                    Button { model.scan() } label: { Label("Scan Again", systemImage: "arrow.clockwise") }
+                    Button("Other Folder…") { model.chooseFolder() }
+                }
+            }
+            if let problem = model.problem {
+                ArchifyNotice(title: problem.title, message: problem.message, kind: .warning)
+            }
+            if let summary = model.summary { ShrinkResult(summary: summary, verb: "Merged", onDismiss: model.dismissSummary) }
+            switch model.phase {
+            case .idle: intro
+            case .scanning: scanning
+            case .merging:
+                ShrinkProgress(title: "Merging identical files", summary: model.running, fraction: model.progress, control: model.control)
+            case .found: found
+            }
+        }
+        .archifyActionBar(isShown: showsActionBar) { actionBar }
+        .confirmationDialog(
+            "Merge \(copies.formatted()) \(copies == 1 ? "copy" : "copies")?",
+            isPresented: $isConfirming,
+            titleVisibility: .visible
+        ) {
+            Button("Merge") { model.merge() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every file stays where it is and opens as before. Archify compares each pair byte by byte first. If you change one later, the others stay the same.")
+        }
+    }
+
+    private var copies: Int { model.selected.reduce(0) { $0 + $1.copies.count } }
+
+    private var intro: some View {
+        ShrinkIntro(
+            tone: .teal,
+            title: "Identical files can share one place on your disk",
+            points: [
+                ("doc.on.doc", "All files stay", "Each one keeps its name, folder, dates, and tags. Only the storage behind them is shared."),
+                ("pencil", "Each one stays separate", "Change one file, and the others don't change. macOS does the same when you duplicate a file in Finder."),
+                ("externaldrive", "Copies on other disks are full size", "Backups and files you send to someone take as much space as before.")
+            ],
+            action: "Scan Your Home Folder",
+            start: { model.scan(SpaceKind.home) },
+            other: "Choose a Folder…",
+            startOther: model.chooseFolder
+        )
+    }
+
+    private var scanning: some View {
+        var title = "Listing files…", detail = "", fraction: Double?
+        switch model.step {
+        case .listing(let files): detail = files == 0 ? "" : "\(files.formatted()) files so far"
+        case .comparing(let done, let total):
+            title = "Comparing files of the same size…"
+            detail = "\(FootprintFormat.size(done)) of \(FootprintFormat.size(total)) read"
+            fraction = total == 0 ? 1 : Double(done) / Double(total)
+        }
+        return ArchifyProgressCard(title: title, detail: detail, progress: fraction, control: model.control)
+    }
+
+    @ViewBuilder private var found: some View {
+        if model.groups.isEmpty {
+            if model.summary == nil {
+                ArchifyCard {
+                    ArchifyEmptyState(
+                        title: "No duplicates to merge",
+                        message: "No files of 1 MB or more in \(SpaceFormat.location(model.root + "/x")) are identical, or they share their storage already.",
+                        systemImage: "checkmark.circle"
+                    )
+                }
+            }
+        } else {
+            ArchifyCard(
+                title: "\(FootprintFormat.size(model.savings)) in identical files",
+                subtitle: "\(model.groups.count.formatted()) \(model.groups.count == 1 ? "file has" : "files have") copies. Your Library, apps, and synced folders aren't included."
+            ) {
+                ArchifyRowList(data: model.groups, fills: true) { row($0) }
+            }
+        }
+    }
+
+    private func row(_ group: DuplicateGroup) -> some View {
+        let isSelected = model.selection.contains(group.id)
+        return HStack(alignment: .top, spacing: 10) {
+            Button { model.setSelected(group.id, !isSelected) } label: { ArchifySelectionMark(isSelected: isSelected) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(group.name)
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .padding(.top, 13)
+            ArchifyDisclosure(isExpanded: Binding(
+                get: { expanded.contains(group.id) },
+                set: { if $0 { expanded.insert(group.id) } else { expanded.remove(group.id) } }
+            )) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(group.files.prefix(50), id: \.path) { file in
+                        HStack(spacing: 8) {
+                            Text(SpaceFormat.location(file.path) + "/" + (file.path as NSString).lastPathComponent)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(file.path)
+                            Spacer(minLength: 8)
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)])
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+                    }
+                    if group.files.count > 50 {
+                        Text("And \((group.files.count - 50).formatted()) more.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 18)
+                .padding(.bottom, 10)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: group.source.path))
+                        .resizable()
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.name)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(group.files.count.formatted()) files of \(FootprintFormat.size(group.length))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(FootprintFormat.size(group.savings))
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private var actionBar: some View {
+        let selected = model.selected
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(selected.isEmpty ? "Nothing selected" : "Frees \(FootprintFormat.size(selected.reduce(0) { $0 + $1.savings }))")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(selected.isEmpty ? "Select the files you want to merge." : "No file is deleted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Menu("Select") {
+                Button("All") { model.selectAll() }
+                Button("None") { model.selectNone() }
+            }
+            .fixedSize()
+            Button("Merge…") { isConfirming = true }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(selected.isEmpty)
+        }
+    }
+}
+
+// MARK: - Folders
+
+final class FoldersViewModel: ObservableObject {
+    enum Phase { case idle, scanning, found, compressing }
+
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var folders: [CompressibleFolder] = []
+    @Published private(set) var selection: Set<String> = []
+    @Published private(set) var current = ""
+    @Published private(set) var progress = 0.0
+    @Published private(set) var running = ShrinkSummary()
+    @Published private(set) var summary: ShrinkSummary?
+    @Published private(set) var problem: (title: String, message: String)?
+    let control = RunControl()
+    private let rules = ShrinkRules(includesHidden: true)
+
+    var isBusy: Bool { phase == .scanning || phase == .compressing }
+    var savings: UInt64 { folders.reduce(0) { $0 + $1.savings } }
+    var selected: [CompressibleFolder] { folders.filter { selection.contains($0.id) } }
+
+    func scan() {
+        scan(FolderCompressionScanner.suggestions(rules: rules)) { self.folders = $0 }
+    }
+
+    func addFolder() {
+        ShrinkDisk.choose("Check", sharing: false, rules: rules) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let refusal): self.problem = ("“\(refusal.name)” can't be compressed", refusal.reason)
+            case .success(let path):
+                self.scan([path]) { found in
+                    guard let folder = found.first else {
+                        self.problem = (
+                            "“\((path as NSString).lastPathComponent)” has nothing to gain",
+                            "Its files are compressed already, or changed in the last 30 days."
+                        )
+                        return
+                    }
+                    // A folder inside another one would count twice.
+                    self.folders.removeAll { $0.path == path || $0.path.hasPrefix(path + "/") || path.hasPrefix($0.path + "/") }
+                    self.folders = (self.folders + [folder]).sorted { $0.savings > $1.savings }
+                }
+            }
+        }
+    }
+
+    private func scan(_ paths: [String], add: @escaping ([CompressibleFolder]) -> Void) {
+        guard !isBusy else { return }
+        let previous = phase
+        problem = nil
+        summary = nil
+        current = ""
+        progress = 0
+        phase = .scanning
+        control.begin()
+        DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
+            var started = 0
+            let found = FolderCompressionScanner(rules: rules).folders(paths, control: control) { path in
+                let fraction = Double(started) / Double(paths.count)
+                started += 1
+                DispatchQueue.main.async {
+                    self.current = (path as NSString).lastPathComponent
+                    self.progress = fraction
+                }
+            }
+            DispatchQueue.main.async {
+                control.finish()
+                guard let found else {
+                    self.phase = previous
+                    return
+                }
+                add(found)
+                self.selection = Set(self.folders.map(\.id))
+                self.phase = previous == .idle && self.folders.isEmpty && self.problem != nil ? .idle : .found
+            }
+        }
+    }
+
+    func setSelected(_ id: String, _ isSelected: Bool) {
+        if isSelected { selection.insert(id) } else { selection.remove(id) }
+    }
+
+    func dismissSummary() { summary = nil }
+
+    func compress() {
+        let chosen = selected
+        guard phase == .found, !chosen.isEmpty else { return }
+        phase = .compressing
+        summary = nil
+        progress = 0
+        running = ShrinkSummary()
+        control.begin()
+        DispatchQueue.global(qos: .userInitiated).async { [control] in
+            let files = chosen.flatMap(\.files)
+            let run = ShrinkRun(total: files.reduce(0) { $0 + UInt64($1.stamp.length) }) { fraction, summary in
+                guard self.phase == .compressing else { return }
+                self.progress = fraction
+                self.running = summary
+            }
+            let swap = FileSwap()
+            let lock = NSLock()
+            var finished: Set<String> = []
+            // The same share of the Mac that optimizing apps may use.
+            FileWalk.each(files, cores: ApplicationThinner.defaultParallelFiles, control: control) { file in
+                run.add(swap.compress(file.path, expecting: file.stamp), size: UInt64(file.stamp.length))
+                lock.lock()
+                finished.insert(file.path)
+                lock.unlock()
+            }
+            // After a cancel, what is left can go on later.
+            let left = chosen.compactMap { folder -> CompressibleFolder? in
+                let files = folder.files.filter { !finished.contains($0.path) }
+                return files.isEmpty ? nil : CompressibleFolder(path: folder.path, size: folder.size, files: files, savings: files.reduce(0) { $0 + $1.savings })
+            }
+            DispatchQueue.main.async {
+                var result = run.result
+                result.wasCanceled = control.isCanceled
+                control.finish()
+                let ids = Set(chosen.map(\.id))
+                self.folders = (self.folders.filter { !ids.contains($0.id) } + left).sorted { $0.savings > $1.savings }
+                self.selection.formIntersection(self.folders.map(\.id))
+                self.summary = result
+                SpaceSaved.shared.record(result.freed, as: .compressedFolders)
+                self.phase = .found
+            }
+        }
+    }
+}
+
+struct FoldersView: View {
+    @EnvironmentObject private var model: FoldersViewModel
+    @State private var isConfirming = false
+
+    private var showsActionBar: Bool { model.phase == .found && !model.folders.isEmpty }
+
+    var body: some View {
+        ArchifyPage(fillsHeight: showsActionBar) {
+            HStack(alignment: .top, spacing: 14) {
+                ArchifyPageHeader(
+                    title: "Compress Folders",
+                    subtitle: "Make files you rarely change take less space. They open as usual.",
+                    tone: .teal
+                )
+                if model.phase == .found {
+                    Button { model.scan() } label: { Label("Scan Again", systemImage: "arrow.clockwise") }
+                    Button("Add Folder…") { model.addFolder() }
+                }
+            }
+            if let problem = model.problem {
+                ArchifyNotice(title: problem.title, message: problem.message, kind: .warning)
+            }
+            if let summary = model.summary { ShrinkResult(summary: summary, verb: "Compressed", onDismiss: model.dismissSummary) }
+            switch model.phase {
+            case .idle: intro
+            case .scanning:
+                ArchifyProgressCard(title: "Trying out what compresses…", detail: model.current, progress: model.progress, control: model.control)
+            case .compressing:
+                ShrinkProgress(title: "Compressing files", summary: model.running, fraction: model.progress, control: model.control)
+            case .found: found
+            }
+        }
+        .archifyActionBar(isShown: showsActionBar) { actionBar }
+        .confirmationDialog(
+            "Compress \(fileCount.formatted()) \(fileCount == 1 ? "file" : "files")?",
+            isPresented: $isConfirming,
+            titleVisibility: .visible
+        ) {
+            Button("Compress") { model.compress() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every app opens them as before, and Archify checks that each one reads the same before it replaces the original. A file you change goes back to full size.")
+        }
+    }
+
+    private var fileCount: Int { model.selected.reduce(0) { $0 + $1.files.count } }
+
+    private var intro: some View {
+        ShrinkIntro(
+            tone: .teal,
+            title: "macOS can keep files compressed on the disk",
+            points: [
+                ("doc.text", "Files stay files", "This isn't a zip. macOS unpacks a file as an app reads it, the way it does for its own apps."),
+                ("clock", "Only files you left alone", "Archify picks files unchanged for 30 days. A file you change goes back to full size."),
+                ("photo", "Photos, music, and videos stay out", "They are compressed already. Text, code, and data gain the most.")
+            ],
+            action: "Scan Your Home Folder",
+            start: { model.scan() },
+            other: "Choose a Folder…",
+            startOther: model.addFolder
+        )
+    }
+
+    @ViewBuilder private var found: some View {
+        if model.folders.isEmpty {
+            if model.summary == nil {
+                ArchifyCard {
+                    ArchifyEmptyState(title: "Nothing to compress", message: "The files here are compressed already, or changed in the last 30 days.", systemImage: "checkmark.circle")
+                }
+            }
+        } else {
+            ArchifyCard(
+                title: "About \(FootprintFormat.size(model.savings)) to gain",
+                subtitle: "Measured on some files of every kind, so the result can differ a little. Your Library, apps, and synced folders aren't included."
+            ) {
+                ArchifyRowList(data: model.folders, fills: true) { row($0) }
+            }
+        }
+    }
+
+    private func row(_ folder: CompressibleFolder) -> some View {
+        let isSelected = model.selection.contains(folder.id)
+        let name = FileManager.default.displayName(atPath: folder.path)
+        return Button { model.setSelected(folder.id, !isSelected) } label: {
+            HStack(spacing: 10) {
+                ArchifySelectionMark(isSelected: isSelected)
+                Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path))
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                    Text("\(SpaceFormat.files(folder.files.count)) to compress, of \(FootprintFormat.size(folder.size)) in the folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text("about \(FootprintFormat.size(folder.savings))")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(folder.path)
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)]) }
+        }
+    }
+
+    private var actionBar: some View {
+        let selected = model.selected
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(selected.isEmpty ? "Nothing selected" : "Frees about \(FootprintFormat.size(selected.reduce(0) { $0 + $1.savings }))")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(selected.isEmpty ? "Select the folders you want to compress." : "No file is deleted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Compress…") { isConfirming = true }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(selected.isEmpty)
+        }
+    }
+}
+
+// MARK: - Shared
+
+/// What a page does and the button that starts it, before the first scan.
+struct ShrinkIntro: View {
+    let tone: ArchifyTone
+    let title: String
+    let points: [(icon: String, title: String, text: String)]
+    let action: String
+    let start: () -> Void
+    var other: String?
+    var startOther: () -> Void = {}
+
+    var body: some View {
+        ArchifyCard {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(title).font(.title3.weight(.semibold))
+                ForEach(points, id: \.title) { point in
+                    HStack(alignment: .firstTextBaseline, spacing: 14) {
+                        Image(systemName: point.icon)
+                            .font(.system(size: 17))
+                            .foregroundStyle(tone.left)
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(point.title).font(.body.weight(.medium))
+                            Text(point.text)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                HStack(spacing: 10) {
+                    Button(action, action: start)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                    if let other { Button(other, action: startOther) }
+                }
+                .controlSize(.large)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+private struct ShrinkProgress: View {
+    let title: String
+    let summary: ShrinkSummary
+    let fraction: Double
+    let control: RunControl
+
+    var body: some View {
+        ArchifyProgressCard(
+            title: title,
+            detail: "\(FootprintFormat.size(summary.freed)) freed, \(SpaceFormat.files(summary.done)) done",
+            progress: fraction,
+            control: control
+        )
+    }
+}
+
+private struct ShrinkResult: View {
+    let summary: ShrinkSummary
+    let verb: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ArchifyNotice(
+            title: summary.done == 0
+                ? "Nothing changed"
+                : "\(verb) \(SpaceFormat.files(summary.done)) and freed \(FootprintFormat.size(summary.freed))",
+            message: [
+                summary.wasCanceled ? "You stopped before the end. The rest is still listed." : nil,
+                summary.leftAlone,
+                summary.done > 0 ? "If you use Time Machine, macOS can hold on to the space for up to a day." : nil
+            ].compactMap { $0 }.joined(separator: " "),
+            kind: summary.failed == 0 ? .success : .warning,
+            onDismiss: onDismiss
+        )
+    }
+}

@@ -1,0 +1,161 @@
+//
+//  SpaceHistory.swift
+//  archify
+//
+
+import Foundation
+
+/// The size of every large folder at the time of a scan, so a later scan
+/// can show what grew. Only folder names and sizes, kept only on this Mac.
+struct SpaceRecord: Codable, Equatable, Identifiable {
+    var id: Date { date }
+    let date: Date
+    /// The folder that was scanned.
+    let root: String
+    /// A scan that macOS lets see more finds more, which isn't growth.
+    let hasFullDiskAccess: Bool
+    let size: UInt64
+    /// Relative to the root. Folders that aren't listed were smaller than
+    /// `smallestFolder`.
+    let folders: [String: UInt64]
+
+    static let smallestFolder: UInt64 = 10_000_000
+
+    init(date: Date, root: String, hasFullDiskAccess: Bool, size: UInt64, folders: [String: UInt64]) {
+        self.date = date
+        self.root = root
+        self.hasFullDiskAccess = hasFullDiskAccess
+        self.size = size
+        self.folders = folders
+    }
+
+    init(_ root: SpaceNode, hasFullDiskAccess: Bool, date: Date = Date()) {
+        var folders: [String: UInt64] = [:]
+        func visit(_ node: SpaceNode, path: String) {
+            for child in node.children {
+                guard child.size >= Self.smallestFolder else { break }
+                guard child.isDirectory else { continue }
+                let childPath = path.isEmpty ? child.name : path + "/" + child.name
+                folders[childPath] = child.size
+                visit(child, path: childPath)
+            }
+        }
+        visit(root, path: "")
+        self.init(date: date, root: root.name, hasFullDiskAccess: hasFullDiskAccess, size: root.size, folders: folders)
+    }
+}
+
+/// A folder that uses more, or less, than it did.
+struct SpaceChange: Identifiable, Equatable {
+    var id: String { path }
+    let path: String
+    let before: UInt64
+    let now: UInt64
+    /// Wasn't there before, or was too small to be noted.
+    var isNew: Bool { before == 0 }
+    var grown: Int64 { Int64(now) - Int64(before) }
+
+    /// The folders that explain the difference, largest growth first. A
+    /// folder is listed instead of those above it when most of their growth
+    /// is in it.
+    static func between(_ old: SpaceRecord, _ new: SpaceRecord, smallest: Int64 = 50_000_000) -> [SpaceChange] {
+        var children: [String: [String]] = [:]
+        for path in Set(old.folders.keys).union(new.folders.keys) {
+            children[(path as NSString).deletingLastPathComponent, default: []].append(path)
+        }
+        func change(_ path: String) -> SpaceChange {
+            SpaceChange(path: path, before: old.folders[path] ?? 0, now: new.folders[path] ?? 0)
+        }
+        var result: [SpaceChange] = []
+        /// Returns how much of the change in `path` is listed.
+        func visit(_ path: String) -> Int64 {
+            var explained: Int64 = 0
+            for child in children[path] ?? [] {
+                let own = change(child)
+                // Something in it may have grown while something else shrank.
+                let inside = visit(child)
+                let rest = own.grown - inside
+                if abs(rest) >= smallest, inside == 0 || abs(rest) * 2 > abs(own.grown) {
+                    // What it holds is part of it, so it is listed only once.
+                    result.removeAll { $0.path.hasPrefix(child + "/") }
+                    result.append(own)
+                    explained += own.grown
+                } else {
+                    explained += inside
+                }
+            }
+            return explained
+        }
+        _ = visit("")
+        return result.sorted { ($0.grown, $1.path) > ($1.grown, $0.path) }
+    }
+}
+
+/// Keeps the records in Archify's own folder.
+struct SpaceHistory {
+    static let maximumCount = 24
+    let folder: URL
+
+    init(folder: URL? = nil) {
+        self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Archify/Space History", isDirectory: true)
+    }
+
+    /// Newest first, for scans of the same folder.
+    func records(of root: String) -> [SpaceRecord] {
+        all().filter { $0.record.root == root }.map(\.record)
+    }
+
+    private func all() -> [(url: URL, record: SpaceRecord)] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { url in
+            guard let data = try? Data(contentsOf: url), let record = try? JSONDecoder().decode(SpaceRecord.self, from: data) else { return nil }
+            return (url, record)
+        }.sorted { $0.record.date > $1.record.date }
+    }
+
+    /// Of several scans on one day, the first and the last are kept.
+    func add(_ record: SpaceRecord, calendar: Calendar = .current) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = folder.appendingPathComponent(UUID().uuidString + ".json")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        chmod(url.path, 0o600)
+        let same = all().filter { $0.record.root == record.root }
+        let today = same.filter { calendar.isDate($0.record.date, inSameDayAs: record.date) }
+        for old in today.dropFirst().dropLast() + same.dropFirst(Self.maximumCount) {
+            try? FileManager.default.removeItem(at: old.url)
+        }
+    }
+
+    func removeAll() {
+        for (url, _) in all() { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// Says which app a folder belongs to, for folders that apps keep in Library.
+enum FolderOwner {
+    private static let places = [
+        "Library/Application Support/", "Library/Caches/", "Library/Containers/", "Library/Group Containers/", "Library/HTTPStorages/",
+        "Library/WebKit/", "Library/Logs/", "Library/Saved Application State/"
+    ]
+
+    /// - Parameter path: Relative to the home folder.
+    static func name(of path: String, appName: (String) -> String?) -> String? {
+        if path.hasPrefix("Library/Developer/") { return "Xcode" }
+        guard let place = places.first(where: path.hasPrefix),
+              let folder = path.dropFirst(place.count).split(separator: "/").first.map(String.init)
+        else { return nil }
+        // A group's name starts with the developer's team, or "group.".
+        var identifier = folder
+        for _ in 0..<2 {
+            let parts = identifier.split(separator: ".", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { break }
+            let isTeam = parts[0].count == 10 && parts[0].allSatisfy { $0.isNumber || ($0.isLetter && $0.isUppercase) }
+            guard isTeam || parts[0] == "group" else { break }
+            identifier = parts[1]
+        }
+        if let name = appName(identifier) { return name }
+        return identifier.contains(".") ? nil : folder
+    }
+}

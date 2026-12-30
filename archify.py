@@ -51,10 +51,13 @@ class Log:
 
     @staticmethod
     def append(message):
-        print(message)
-        if Log.log_file:
-            Log.log_file.write(message + "\n")
-            Log.log_file.flush()
+        try:
+            print(message)
+        finally:
+            # Closing Terminal can leave the log as the only way to find a copy.
+            if Log.log_file:
+                Log.log_file.write(message + "\n")
+                Log.log_file.flush()
 
     @staticmethod
     def open_file(path):
@@ -2204,6 +2207,8 @@ def main():
         if args.dry_run:
             return report_dry_run(app_dirs, args)
         return process_apps(app_dirs, args)
+    except KeyboardInterrupt as interruption:
+        return report_stop(interruption)
     finally:
         Log.close_file()
 
@@ -2297,16 +2302,20 @@ def run():
     try:
         return main()
     except KeyboardInterrupt as interruption:
-        message = "Stopped."
-        if isinstance(interruption, StoppedWhileOpen):
-            message = (
-                "Stopped. The unfinished copy may still be open. "
-                + unfinished_copy_advice(interruption.folder)
-            )
-        # The window it would show in may be gone.
-        with contextlib.suppress(OSError):
-            Log.append(message)
-        return 128 + (interruption.args or (signal.SIGINT,))[0]
+        return report_stop(interruption)
+
+
+def report_stop(interruption):
+    message = "Stopped."
+    if isinstance(interruption, StoppedWhileOpen):
+        message = (
+            "Stopped. The unfinished copy may still be open. "
+            + unfinished_copy_advice(interruption.folder)
+        )
+    # The window it would show in may be gone.
+    with contextlib.suppress(OSError):
+        Log.append(message)
+    return 128 + (interruption.args or (signal.SIGINT,))[0]
 
 
 if __name__ == "__main__":

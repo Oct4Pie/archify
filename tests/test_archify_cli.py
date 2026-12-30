@@ -624,6 +624,24 @@ class ArchifyCLITests(unittest.TestCase):
                 archify.open_and_quit_app(str(app), 0.5, 1)
         self.assertIsNone(other.poll())
 
+    def test_stop_records_the_unfinished_folder_in_the_log(self):
+        app = self.make_app()
+        output = self.make_output()
+        log = self.root / "stop.log"
+        args = [
+            "archify.py", "-app", str(app), "-o", str(output),
+            "-Ns", "--launch", "-L", str(log),
+        ]
+        stopped = archify.StoppedWhileOpen(signal.SIGTERM)
+        messages = io.StringIO()
+        with mock.patch("sys.argv", args), mock.patch.object(signal, "signal"), \
+             mock.patch.object(archify, "open_and_quit_app", side_effect=stopped), \
+             contextlib.redirect_stdout(messages):
+            self.assertEqual(archify.run(), 128 + signal.SIGTERM)
+        (folder,) = output.iterdir()
+        self.assertIn(str(folder.resolve()), log.read_text())
+        self.assertEqual(log.read_text(), messages.getvalue())
+
     def test_stopping_while_the_copy_is_open(self):
         app = self.make_app()
         runner = app / "Contents" / "MacOS" / "Runner"

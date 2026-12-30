@@ -194,7 +194,8 @@ final class CopyOptimizerTests: XCTestCase {
         let input = Pipe()
         var child: Process?
         defer {
-            input.fileHandleForWriting.closeFile()
+            // One that macOS is still checking never reads its input.
+            child?.terminate()
             child?.waitUntilExit()
         }
         var staged = ""
@@ -214,7 +215,8 @@ final class CopyOptimizerTests: XCTestCase {
         let input = Pipe()
         var child: Process?
         defer {
-            input.fileHandleForWriting.closeFile()
+            // One that macOS is still checking never reads its input.
+            child?.terminate()
             child?.waitUntilExit()
         }
         var moved: [String] = []

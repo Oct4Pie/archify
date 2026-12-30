@@ -425,7 +425,7 @@ struct AppProcessingView: View {
             return "Done. Choose Keep Both to make another copy."
         }
         if destinationConflict, !destinationIsLatestCopy {
-            return "Choose Keep Both or Replace above."
+            return destinationHoldsOriginal ? "Choose Keep Both or another folder." : "Choose Keep Both or Replace above."
         }
         if appState.isProcessing {
             return "Archify is processing the copied app."
@@ -506,7 +506,7 @@ struct AppProcessingView: View {
                 title: destinationIsOriginal
                     ? "This folder already contains the original app"
                     : "“\(destinationURL?.lastPathComponent ?? "")” already exists here",
-                message: destinationIsOriginal
+                message: destinationHoldsOriginal
                     ? "Keep both to save the optimized copy under a new name, or choose another folder."
                     : "Keep both to save under a new name, or replace it. It moves to the Trash once the new copy is finished.",
                 kind: .warning

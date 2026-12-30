@@ -457,6 +457,18 @@ final class InstallerScannerTests: XCTestCase {
         XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Arc-1.2.3-universal.dmg", appNames: ["Arc"]), "Arc")
     }
 
+    func testFoldersWithDiskImageAndArchiveNamesAreNotInstallers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for folder in ["Project.dmg", "Notes.xip"] {
+            let directory = root.appendingPathComponent(folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("Draft".utf8).write(to: directory.appendingPathComponent("draft.txt"))
+        }
+        try Data().write(to: root.appendingPathComponent("Installer.dmg"))
+        XCTAssertEqual(InstallerScanner(roots: [root]).installers(installedAppNames: []).map(\.name), ["Installer.dmg"])
+    }
+
     func testAnInstallerWithAnotherLinkDoesNotPromiseFreeSpace() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

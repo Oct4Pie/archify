@@ -601,7 +601,7 @@ struct FootprintItemRow: View {
 
     private var sizeText: String {
         guard let size = item.size else { return "No access" }
-        if size == 0 { return "Empty" }
+        if size == 0 { return item.isComplete ? "Empty" : "No access" }
         return (item.isComplete ? "" : "≥ ") + FootprintFormat.size(size)
     }
 }

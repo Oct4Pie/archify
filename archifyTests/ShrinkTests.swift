@@ -678,6 +678,15 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(SpaceChange.between(record(["x": 90_000_000]), record([:], unread: [""])), [])
     }
 
+    func testAnUnreadableSiblingDoesNotHideGrowthInAReadableFolder() {
+        let old = SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: 100_000_000,
+                              folders: ["A": 100_000_000, "A/B": 100_000_000], volume: "A", unread: ["A/C"])
+        let new = SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: 450_000_000,
+                              folders: ["A": 450_000_000, "A/B": 200_000_000, "A/C": 40_000_000], volume: "A", unread: [])
+        XCTAssertEqual(SpaceChange.between(old, new), [SpaceChange(path: "A/B", before: 100_000_000, now: 200_000_000)])
+        XCTAssertEqual(SpaceChange.between(new, old), [SpaceChange(path: "A/B", before: 200_000_000, now: 100_000_000)])
+    }
+
     func testForgettingOneFolderKeepsTheOthers() {
         let history = SpaceHistory(folder: URL(fileURLWithPath: home + "/Forget"))
         for root in ["/a", "/b"] {

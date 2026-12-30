@@ -95,6 +95,12 @@ struct SpaceChange: Identifiable, Equatable {
         func change(_ path: String) -> SpaceChange {
             SpaceChange(path: path, before: old.folders[path] ?? 0, now: new.folders[path] ?? 0)
         }
+        // A parent that only one scan could read fully must not replace
+        // changes in the subfolders that both scans could read.
+        let differing = old.readDifferently(from: new)
+        func isComparable(_ path: String) -> Bool {
+            !differing.contains { $0.isEmpty || ($0 + "/").hasPrefix(path + "/") || path.hasPrefix($0 + "/") }
+        }
         /// What to list for `path`, and how much of its change that is.
         func visit(_ path: String) -> (listed: [SpaceChange], explained: Int64) {
             var listed: [SpaceChange] = []
@@ -104,7 +110,7 @@ struct SpaceChange: Identifiable, Equatable {
                 // Something in it may have grown while something else shrank.
                 let inside = visit(child)
                 let rest = own.grown - inside.explained
-                guard abs(rest) >= smallest, abs(own.grown) >= smallest else {
+                guard abs(rest) >= smallest, abs(own.grown) >= smallest, isComparable(child) else {
                     listed += inside.listed
                     explained += inside.explained
                     continue
@@ -124,13 +130,7 @@ struct SpaceChange: Identifiable, Equatable {
             }
             return (listed, explained)
         }
-        var result = visit("").listed
-        // Being able to read a folder, or not, isn't growth.
-        let differing = old.readDifferently(from: new)
-        result.removeAll { change in
-            differing.contains { $0.isEmpty || ($0 + "/").hasPrefix(change.path + "/") || change.path.hasPrefix($0 + "/") }
-        }
-        return result.sorted { ($0.grown, $1.path) > ($1.grown, $0.path) }
+        return visit("").listed.sorted { ($0.grown, $1.path) > ($1.grown, $0.path) }
     }
 }
 

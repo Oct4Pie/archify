@@ -76,6 +76,7 @@ final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
     private func recover(_ unfinished: [String]) {
         recovery.async {
             FileSwap.recover()
+            UndoStore().recoverMoves()
             let left = Set(TransactionRegistry.shared.paths)
             let paths = unfinished.filter(left.contains)
             guard !paths.isEmpty else { return }

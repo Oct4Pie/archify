@@ -109,14 +109,17 @@ struct CopyOptimizer {
         guard !OpenFiles.isRunning(in: path, patience: 0) else {
             throw Failure(message: ApplicationCopier.destinationOpenMessage)
         }
+        let pending = PendingMove(path, size: size, store: undo)
         let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path])[0]
         guard let trashed = outcome.trashedPath else {
+            pending?.finish()
             throw Failure(message: "The app that is there now couldn't be moved to the Trash, so it was kept. \(outcome.error ?? "")")
         }
         let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: size)
         // Replace doesn't add to the Trash counter, so Undo mustn't subtract from it.
         let item = TrashedItem(original: path, trashed: trashed)
         if let item, undo.add(record, items: [item]) {
+            pending?.finish()
             log("Moved the app that was there to the Trash.")
         } else {
             log("Moved the app that was there to the Trash. The Undo page doesn't list it, so use Put Back in Finder to get it back.")

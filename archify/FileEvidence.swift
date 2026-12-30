@@ -58,6 +58,36 @@ struct FileIdentity: Codable, Hashable {
         return volume(holding: folder.isEmpty ? "." : folder)
     }
 
+    enum Place: Equatable {
+        case at(String)
+        /// Deleted, for example by emptying the Trash.
+        case gone
+        /// Its disk isn't connected, or macOS doesn't let Archify look.
+        case unknown
+    }
+
+    /// Where the item is now, if it was at `path` before.
+    func place(from path: String) -> Place {
+        // The folder it was in can be gone too.
+        var folder = (path as NSString).deletingLastPathComponent
+        var info = stat()
+        while stat(folder, &info) != 0 {
+            guard errno == ENOENT || errno == ENOTDIR, folder.count > 1 else { return .unknown }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        guard Self.isVolumeID(volume), Self.volume(holding: folder) == volume else { return .unknown }
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = attrgroup_t(ATTR_CMN_FULLPATH)
+        var buffer = [UInt8](repeating: 0, count: 12 + 4 * Int(MAXPATHLEN))
+        guard getattrlist("/.vol/\(info.st_dev)/\(file)", &request, &buffer, buffer.count, UInt32(FSOPT_NOFOLLOW)) == 0 else {
+            return errno == ENOENT ? .gone : .unknown
+        }
+        let start = 4 + Int(buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int32.self) })
+        guard buffer.indices.contains(start) else { return .unknown }
+        return .at(String(decoding: buffer[start...].prefix { $0 != 0 }, as: UTF8.self))
+    }
+
     /// Some disks report no UUID, or one made up entirely of zeros.
     static func isVolumeID(_ value: String) -> Bool {
         UUID(uuidString: value) != nil && value != "00000000-0000-0000-0000-000000000000"

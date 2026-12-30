@@ -899,6 +899,108 @@ final class ShrinkTests: XCTestCase {
 
     private func store() -> UndoStore { UndoStore(folder: URL(fileURLWithPath: home + "/undo")) }
 
+    func testAFileIsListedBeforeItsOriginalGoes() throws {
+        let contents = Self.random(1_500_000)
+        let first = try write("a", contents), second = try write("b", contents)
+        let original = try stamp(second)
+        var listed: [FileSwap.Finished] = []
+        swap.remember = { files in
+            listed += files
+            XCTAssertEqual(try? self.waiting(), original)
+        }
+        guard case .replaced(let freed) = swap.merge(second, expecting: original, with: first, expecting: try stamp(first)) else { return XCTFail("not merged") }
+        XCTAssertEqual(listed.map(\.path), [second])
+        XCTAssertEqual(listed.map(\.new), [try stamp(second)])
+        XCTAssertEqual(listed.map(\.freed), [freed])
+        // Taking it back isn't something to undo.
+        guard case .replaced = swap.restore(second, .merge) else { return XCTFail("not restored") }
+        XCTAssertEqual(listed.count, 1)
+    }
+
+    func testAMergeCutShortBeforeItWasListedCanBeUndone() throws {
+        let contents = Self.random(1_500_000)
+        for isListed in [false, true] {
+            let name = "\(isListed)"
+            let first = try write("a" + name, contents), second = try write("b" + name, contents)
+            let store = UndoStore(folder: URL(fileURLWithPath: home + "/undo" + name))
+            stopAfterTheExchange(second, first)
+            if isListed {
+                let journal = UndoJournal(.merge, store: store)
+                XCTAssertTrue(journal.add([try XCTUnwrap(ShrunkFile(path: second, stamp: try stamp(second)))], size: 1, name: "b"))
+            }
+
+            FileSwap.recover(writers: { [] }, undo: store)
+            FileSwap.recover(writers: { [] }, undo: store)
+
+            let record = try XCTUnwrap(store.records().first)
+            XCTAssertEqual(store.records().count, 1)
+            XCTAssertEqual(record.kind, .merge)
+            XCTAssertEqual(record.count, 1)
+            if !isListed { XCTAssertGreaterThan(record.size, 1_400_000) }
+            XCTAssertLessThan(own(second), 100_000)
+            XCTAssertEqual(store.undo(record, control: RunControl()).restored, 1)
+            XCTAssertGreaterThan(own(second), 1_400_000)
+            XCTAssertEqual(data(second), contents)
+            XCTAssertEqual(store.records(), [])
+        }
+    }
+
+    func testAMergeThatWasTakenBackIsNotListed() throws {
+        let contents = Self.random(1_500_000)
+        let first = try write("a", contents), second = try write("b", contents)
+        stopAfterTheExchange(second, first)
+        let original = try waiting()
+        FileSwap.recover(writers: { [OpenFiles.Identity(original)] }, undo: store())
+        XCTAssertEqual(try stamp(second).file, original.file)
+        XCTAssertEqual(store().records(), [])
+    }
+
+    func testAMoveCutShortBeforeItWasListedCanBeUndone() throws {
+        let store = store(), trash = home + "/.Trash"
+        try FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)
+        func notes() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)) ?? []).filter { $0.hasSuffix(".move") } }
+        /// Leaves the note, as when Archify stops.
+        func note(_ path: String) throws { _ = try XCTUnwrap(PendingMove(path, size: 7, store: store)) }
+
+        let moved = try write("Folder/moved.txt", Data("moved".utf8))
+        var running = PendingMove(moved, size: 7, store: store)
+        XCTAssertNotNil(running)
+        XCTAssertEqual(rename(moved, trash + "/moved 2.txt"), 0)
+        // A running Archify lists it itself.
+        store.recoverMoves()
+        XCTAssertEqual(store.records(), [])
+        running = nil
+        // The folder it was in can be gone by then.
+        try FileManager.default.removeItem(atPath: home + "/Folder")
+        store.recoverMoves()
+        store.recoverMoves()
+        let record = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(store.records().count, 1)
+        XCTAssertEqual(record.name, "moved.txt")
+        XCTAssertEqual(record.size, 7)
+        XCTAssertEqual(notes(), [])
+        XCTAssertEqual(store.undo(record, control: RunControl()).restored, 1)
+        XCTAssertEqual(data(moved), Data("moved".utf8))
+
+        // On the list already, and stopped before the note went.
+        try note(moved)
+        XCTAssertEqual(rename(moved, trash + "/again"), 0)
+        store.add(UndoRecord(kind: .trash, name: "moved.txt", count: 1, size: 7), items: [try XCTUnwrap(TrashedItem(original: moved, trashed: trash + "/again"))])
+        store.recoverMoves()
+        XCTAssertEqual(store.records().count, 1)
+        XCTAssertEqual(notes(), [])
+
+        // Never moved, moved by someone else, and emptied from the Trash.
+        let stayed = try write("stayed", Data()), elsewhere = try write("elsewhere", Data()), emptied = try write("emptied", Data())
+        for path in [stayed, elsewhere, emptied] { try note(path) }
+        XCTAssertEqual(rename(elsewhere, home + "/new place"), 0)
+        XCTAssertEqual(unlink(emptied), 0)
+        FileManager.default.createFile(atPath: store.folder.path + "/cut off.move", contents: Data("{".utf8))
+        store.recoverMoves()
+        XCTAssertEqual(store.records().count, 1)
+        XCTAssertEqual(notes(), [])
+    }
+
     func testSeparatingAMergedFileKeepsItsContentsAndDetails() throws {
         let contents = Self.random(3_000_000)
         let first = try write("a", contents, daysOld: 5), second = try write("b", contents, daysOld: 50)

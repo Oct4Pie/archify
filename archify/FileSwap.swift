@@ -97,6 +97,10 @@ final class SwapFolder {
         let new: FileStamp
         /// What both held when they traded places.
         let contents: FileFingerprint
+        /// What it is on the Undo list, and what it frees. Not set when
+        /// Archify is taking such a change back.
+        var kind: UndoRecord.Kind?
+        var freed: UInt64?
     }
 
     private static let lockName = "lock"
@@ -254,6 +258,14 @@ final class FileSwap {
     /// Gets the outcome and, for a replaced file, what is there now.
     typealias Completion = (Outcome, FileStamp?) -> Void
 
+    /// A new file that stays, before its original is removed.
+    struct Finished {
+        let path: String
+        let new: FileStamp
+        let kind: UndoRecord.Kind
+        let freed: UInt64
+    }
+
     /// A file that took the original's place, until the original is gone.
     private struct Swapped {
         let folder: Int32
@@ -265,6 +277,7 @@ final class FileSwap {
         /// What both held when they traded places.
         let contents: FileFingerprint
         let new: FileStamp
+        let kind: UndoRecord.Kind?
         let freed: UInt64
         let done: Completion
 
@@ -277,6 +290,9 @@ final class FileSwap {
 
     private let openFiles: OpenFiles
     private let recheck: ShrinkRecheck?
+    /// Puts the files on the Undo list. The originals are still there, so if
+    /// Archify stops before or during this, `recover` does it.
+    var remember: (([Finished]) -> Void)?
     /// Tests replace these two.
     var writers: () -> Set<OpenFiles.Identity> = OpenFiles.writers
     /// Where a version goes whose own folder can't be used anymore.
@@ -310,10 +326,10 @@ final class FileSwap {
     /// Like `replace`, but `done` may be called later and on another thread,
     /// at the latest by the next `settle`.
     func begin(
-        _ path: String, expecting stamp: FileStamp, restoring: Bool = false,
+        _ path: String, expecting stamp: FileStamp, restoring: Bool = false, kind: UndoRecord.Kind? = nil,
         prepare: (Int32, String) -> Preparation, done: @escaping Completion
     ) {
-        if let outcome = trade(path, expecting: stamp, restoring: restoring, prepare: prepare, done: done) {
+        if let outcome = trade(path, expecting: stamp, restoring: restoring, kind: kind, prepare: prepare, done: done) {
             done(outcome, nil)
             return
         }
@@ -330,7 +346,7 @@ final class FileSwap {
 
     /// Nil once the new file is in place; `settle` then says how it went.
     private func trade(
-        _ path: String, expecting stamp: FileStamp, restoring: Bool,
+        _ path: String, expecting stamp: FileStamp, restoring: Bool, kind: UndoRecord.Kind?,
         prepare: (Int32, String) -> Preparation, done: @escaping Completion
     ) -> Outcome? {
         let url = URL(fileURLWithPath: path)
@@ -382,7 +398,10 @@ final class FileSwap {
         guard fstat(new, &newInfo) == 0 else { return .failed("The new file can't be read.") }
         // From here on, someone's change could end up in the original while
         // that has no name of its own.
-        let entry = SwapFolder.Entry(path: path, mount: mount, original: stamp, new: FileStamp(newInfo), contents: old)
+        let freed = max(before.own, after.own) - min(before.own, after.own)
+        let entry = SwapFolder.Entry(
+            path: path, mount: mount, original: stamp, new: FileStamp(newInfo), contents: old, kind: kind, freed: freed
+        )
         guard workFolder.write(entry, for: waiting) else { return .failed("Archify couldn't write down what it was about to change.") }
 
         // One at a time, so the folder can keep the date it was changed.
@@ -404,7 +423,7 @@ final class FileSwap {
             lock.lock()
             swapped.append(Swapped(
                 folder: folder, path: path, place: workFolder, waiting: waiting, stamp: stamp, contents: old, new: entry.new,
-                freed: max(before.own, after.own) - min(before.own, after.own), done: done
+                kind: kind, freed: freed, done: done
             ))
             lock.unlock()
             return nil
@@ -429,10 +448,16 @@ final class FileSwap {
         // Whoever isn't listed now is done writing, and what the file holds
         // after that shows what they wrote.
         let writers = writers()
+        let finished = batch.map { file in
+            !writers.contains(OpenFiles.Identity(file.stamp)) && holdsTheSame(file.original, at: AT_FDCWD, file, as: file.stamp)
+        }
+        let listed = zip(batch, finished).compactMap { file, isFinished in
+            isFinished ? file.kind.map { Finished(path: file.path, new: file.new, kind: $0, freed: file.freed) } : nil
+        }
+        if !listed.isEmpty { remember?(listed) }
         var returned: [Swapped] = []
-        for file in batch {
-            let isOpen = writers.contains(OpenFiles.Identity(file.stamp))
-            if !isOpen, holdsTheSame(file.original, at: AT_FDCWD, file, as: file.stamp) {
+        for (file, isFinished) in zip(batch, finished) {
+            if isFinished {
                 // Whatever is at the path now has all of it, and any change
                 // someone made since.
                 file.place.remove(file.waiting)
@@ -524,9 +549,12 @@ final class FileSwap {
     /// Finishes what was cut short when Archify or the Mac stopped, the same
     /// way it would have ended then. Call before anything new starts, and
     /// when a disk is connected.
-    static func recover(writers: @escaping () -> Set<OpenFiles.Identity> = OpenFiles.writers, lastResort: String = NSHomeDirectory()) {
+    static func recover(
+        writers: @escaping () -> Set<OpenFiles.Identity> = OpenFiles.writers, lastResort: String = NSHomeDirectory(), undo: UndoStore = UndoStore()
+    ) {
         for place in SwapFolder.abandoned() {
             let swap = FileSwap()
+            swap.remember = undo.addUnlisted
             swap.writers = writers
             swap.lastResort = lastResort
             swap.recover(place)
@@ -558,7 +586,7 @@ final class FileSwap {
             guard folder >= 0 || [ENOENT, ENOTDIR, ELOOP].contains(errno) else { continue }
             let file = Swapped(
                 folder: folder, path: path, place: place, waiting: name, stamp: current(entry.original), contents: entry.contents,
-                new: current(entry.new), freed: 0, done: { _, _ in }
+                new: current(entry.new), kind: entry.kind, freed: entry.freed ?? 0, done: { _, _ in }
             )
             if UInt64(info.st_ino) == entry.original.file {
                 batch.append(file)
@@ -653,7 +681,7 @@ extension FileSwap {
     func beginMerge(
         _ path: String, expecting stamp: FileStamp, with source: String, expecting sourceStamp: FileStamp, done: @escaping Completion
     ) {
-        begin(path, expecting: stamp, prepare: { original, prepared in
+        begin(path, expecting: stamp, kind: .merge, prepare: { original, prepared in
             let descriptor = open(source, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
             guard descriptor >= 0 else { return .unsupported }
             defer { close(descriptor) }
@@ -669,7 +697,7 @@ extension FileSwap {
     /// Compresses the file the way macOS compresses its own. Apps read it
     /// as before, and it goes back to its full size when one changes it.
     func beginCompressing(_ path: String, expecting stamp: FileStamp, done: @escaping Completion) {
-        begin(path, expecting: stamp, prepare: { original, prepared in
+        begin(path, expecting: stamp, kind: .compress, prepare: { original, prepared in
             guard fclonefileat(original, AT_FDCWD, prepared, 0) == 0 else {
                 return errno == ENOTSUP || errno == EXDEV ? .unsupported : .failed(String(cString: strerror(errno)))
             }

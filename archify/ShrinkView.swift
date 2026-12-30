@@ -61,8 +61,9 @@ private final class ShrinkRun {
     private var finished: UInt64 = 0
     /// Changed, and not in the journal yet.
     private var changed: [ShrunkFile] = []
+    /// What those and the ones in the journal freed.
+    private var freed: UInt64 = 0
     private let journal: UndoJournal
-    private var savedAt = Date()
     private var lastReport = Date.distantPast
     private let total: UInt64
     private let report: (Double, ShrinkSummary) -> Void
@@ -73,15 +74,21 @@ private final class ShrinkRun {
         self.report = report
     }
 
-    func add(_ outcome: FileSwap.Outcome, _ stamp: FileStamp?, path: String, size: UInt64) {
+    /// So they can be undone, also if Archify or the Mac stops right after.
+    func remember(_ files: [FileSwap.Finished]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for file in files {
+            freed += file.freed
+            if let file = ShrunkFile(path: file.path, stamp: file.new) { changed.append(file) } else { journal.noteMissing() }
+        }
+        save()
+    }
+
+    func add(_ outcome: FileSwap.Outcome, size: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         summary.add(outcome)
-        if let stamp {
-            if let file = ShrunkFile(path: path, stamp: stamp) { changed.append(file) } else { journal.noteMissing() }
-        }
-        // A long run stays undoable if the Mac turns off before its end.
-        if Date().timeIntervalSince(savedAt) > 30 { save() }
         finished += size
         guard Date().timeIntervalSince(lastReport) > 0.15 else { return }
         lastReport = Date()
@@ -89,19 +96,18 @@ private final class ShrinkRun {
         DispatchQueue.main.async { self.report(fraction, current) }
     }
 
-    /// So it can be undone. Called once the run is over.
-    func remember() {
+    /// Called once the run is over.
+    func finish() {
         lock.lock()
         defer { lock.unlock() }
         save()
-        journal.finish(size: summary.freed)
+        journal.finish(size: freed)
     }
 
     private func save() {
         // What couldn't be written is tried again the next time.
-        if journal.add(changed, size: summary.freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent, isRetried: true) { changed = [] }
+        if journal.add(changed, size: freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent, isRetried: true) { changed = [] }
         summary.isMissingFromUndo = journal.isMissingItems || !changed.isEmpty
-        savedAt = Date()
     }
 
     var result: ShrinkSummary {
@@ -246,17 +252,18 @@ final class DuplicatesViewModel: ObservableObject {
             }
             let recheck = ShrinkRecheck(rules)
             let swap = FileSwap(recheck: recheck)
+            swap.remember = run.remember
             let lock = NSLock()
             var finished: Set<String> = []
             FileWalk.each(chosen, cores: 3, control: control) { group in
                 for copy in group.copies {
                     guard control.checkpoint() else { return }
                     guard recheck.allows(copy.path), recheck.allows(group.source.path) else {
-                        run.add(.unchanged(.changed), nil, path: copy.path, size: group.length)
+                        run.add(.unchanged(.changed), size: group.length)
                         continue
                     }
-                    swap.beginMerge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp) {
-                        run.add($0, $1, path: copy.path, size: group.length)
+                    swap.beginMerge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp) { outcome, _ in
+                        run.add(outcome, size: group.length)
                     }
                 }
                 lock.lock()
@@ -264,7 +271,7 @@ final class DuplicatesViewModel: ObservableObject {
                 lock.unlock()
             }
             swap.settle()
-            run.remember()
+            run.finish()
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled
@@ -588,14 +595,15 @@ final class FoldersViewModel: ObservableObject {
             }
             let recheck = ShrinkRecheck(rules)
             let swap = FileSwap(recheck: recheck)
+            swap.remember = run.remember
             let lock = NSLock()
             var finished: Set<String> = []
             // The same share of the Mac that optimizing apps may use.
             FileWalk.each(files, cores: ApplicationThinner.defaultParallelFiles, control: control) { file in
                 if recheck.allows(file.path) {
-                    swap.beginCompressing(file.path, expecting: file.stamp) { run.add($0, $1, path: file.path, size: UInt64(file.stamp.length)) }
+                    swap.beginCompressing(file.path, expecting: file.stamp) { outcome, _ in run.add(outcome, size: UInt64(file.stamp.length)) }
                 } else {
-                    run.add(.unchanged(.changed), nil, path: file.path, size: UInt64(file.stamp.length))
+                    run.add(.unchanged(.changed), size: UInt64(file.stamp.length))
                 }
                 lock.lock()
                 finished.insert(file.path)
@@ -607,7 +615,7 @@ final class FoldersViewModel: ObservableObject {
                 let files = folder.files.filter { !finished.contains($0.path) }
                 return files.isEmpty ? nil : CompressibleFolder(path: folder.path, size: folder.size, files: files, savings: files.reduce(0) { $0 + $1.savings })
             }
-            run.remember()
+            run.finish()
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled

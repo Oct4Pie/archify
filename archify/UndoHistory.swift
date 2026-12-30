@@ -260,6 +260,38 @@ struct UndoStore {
         unlink(url(id).path) == 0 || errno == ENOENT
     }
 
+    /// Files a run had finished when Archify stopped. It may have listed them.
+    func addUnlisted(_ files: [FileSwap.Finished]) {
+        for (kind, files) in Dictionary(grouping: files, by: \.kind) {
+            let listed = Set(records().filter { $0.kind == kind }.flatMap { items(of: $0.id, as: ShrunkFile.self) ?? [] }.map(\.identity))
+            let missing = files.compactMap { file in ShrunkFile(path: file.path, stamp: file.new).map { (file: $0, freed: file.freed) } }
+                .filter { !listed.contains($0.file.identity) }
+            let name = missing.count == 1 ? (missing[0].file.path as NSString).lastPathComponent : nil
+            add(UndoRecord(kind: kind, name: name, count: missing.count, size: missing.reduce(0) { $0 + $1.freed }), items: missing.map(\.file))
+        }
+    }
+
+    /// Lists what had just moved to the Trash when Archify stopped.
+    func recoverMoves() {
+        for note in PendingMove.abandoned(in: folder) {
+            switch note.identity.place(from: note.original) {
+            case .unknown: continue
+            case .at(let place) where place != note.original && place.contains("/.Trash"):
+                guard let item = TrashedItem(original: note.original, trashed: place), item.identity == note.identity else { continue }
+                let isListed = records().contains { record in
+                    record.kind == .trash && items(of: record.id, as: TrashedItem.self)?.contains {
+                        $0.identity == item.identity && $0.original == item.original && $0.trashed == item.trashed
+                    } == true
+                }
+                let name = (note.original as NSString).lastPathComponent
+                guard isListed || add(UndoRecord(kind: .trash, name: name, count: 1, size: note.size, date: note.date), items: [item]) else { continue }
+            // It never moved, someone took it out, or it is gone.
+            case .at, .gone: break
+            }
+            note.finish()
+        }
+    }
+
     /// Forgets what went to the Trash once none of it is there anymore.
     func removeEmptied() {
         for record in records() where record.kind == .trash {
@@ -427,6 +459,72 @@ struct UndoStore {
         }
         return summary
     }
+}
+
+/// Written down before an item goes to the Trash, whose place there isn't
+/// known yet. It stays until the item is on the Undo list, so if Archify
+/// stops in between, `UndoStore.recoverMoves` can still find it.
+final class PendingMove {
+    private struct Note: Codable {
+        let original: String
+        let identity: FileIdentity
+        let size: UInt64
+        let date: Date
+    }
+
+    private static let type = "move"
+    private let file: String
+    /// Its lock tells that Archify is still at it.
+    private let descriptor: Int32
+    private let note: Note
+    var original: String { note.original }
+    var identity: FileIdentity { note.identity }
+    var size: UInt64 { note.size }
+    var date: Date { note.date }
+
+    /// Nil when it can't be saved. The item can move anyway, as the Trash is
+    /// how someone makes space on a full disk.
+    init?(_ path: String, size: UInt64, store: UndoStore = UndoStore()) {
+        guard let identity = FileIdentity(path: path), (try? store.prepare()) != nil else { return nil }
+        note = Note(original: path, identity: identity, size: size, date: Date())
+        file = store.folder.appendingPathComponent(UUID().uuidString + "." + Self.type).path
+        guard let data = try? JSONEncoder().encode(note) else { return nil }
+        descriptor = open(file, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return nil }
+        guard data.withUnsafeBytes({ write(descriptor, $0.baseAddress, data.count) }) == data.count, fsync(descriptor) == 0 else {
+            finish()
+            return nil
+        }
+    }
+
+    private init?(abandoned file: String) {
+        let descriptor = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            return nil
+        }
+        guard let note = FileManager.default.contents(atPath: file).flatMap({ try? JSONDecoder().decode(Note.self, from: $0) }) else {
+            // Cut off while it was written, so nothing had moved yet.
+            unlink(file)
+            close(descriptor)
+            return nil
+        }
+        self.file = file
+        self.descriptor = descriptor
+        self.note = note
+    }
+
+    deinit { if descriptor >= 0 { close(descriptor) } }
+
+    /// Those no running Archify uses.
+    fileprivate static func abandoned(in folder: URL) -> [PendingMove] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix("." + type) }.sorted()
+            .compactMap { PendingMove(abandoned: folder.appendingPathComponent($0).path) }
+    }
+
+    /// The item is on the list, or it stayed where it was.
+    func finish() { unlink(file) }
 }
 
 /// Writes a record while the work goes on, so everything done so far can be

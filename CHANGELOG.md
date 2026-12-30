@@ -15,7 +15,7 @@
 
 ### See and undo
 
-- Undo can put back items still in the Trash and reverse merging and compression. It skips changed files. If Archify stops suddenly, the last changes may be missing from Undo.
+- Undo puts back what you moved to the Trash, and reverses merging and compressing, even if Archify or your Mac stopped in the middle. It leaves files alone that changed since.
 - What Grew, in Storage, compares a scan with an earlier one and names the app a folder belongs to.
 - System Data explains what macOS counts as System Data, and what to leave alone.
 - Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.

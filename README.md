@@ -63,20 +63,20 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 ### Safety
 
 - **Safety Check** lists startup items, running apps, their signatures and the status of macOS protections. It doesn't scan for malware.
-- **Undo** lists saved changes. It can restore items from the Trash and make merged or compressed files full size again.
+- **Undo** puts back what you moved to the Trash, and makes merged or compressed files full size again.
 
 You can exclude apps from optimizing, or select apps in Finder and choose **Services → Optimize with Archify**.
 
 ## Is it safe?
 
-- **Archify checks changes in stages.** It prepares and checks new files before swapping them in. Removing code and compressing are separate steps. If a step stops halfway through, Archify tries to put the app back when you open Archify again. Check Optimize Apps for warnings.
-- **Archify checks signatures.** With Preserve Signature, it checks the copy against the original's signature checks. If the original has a missing or damaged signature, the copy may also fail to open.
+- **Each step finishes or is taken back.** Removing code and compressing are separate steps. New files are prepared and checked first, then swapped in. If a step fails, or your Mac turns off in the middle, Archify puts the app back, at the latest the next time it opens. If it can't, Optimize Apps tells you.
+- **Signatures are checked again.** If an app's signature was valid before a change and isn't after it, the change is undone. An app that was unsigned or damaged before stays that way.
 - **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon, or for another kind of Apple silicon code. Archify compresses those apps and removes no code.
 - **Open apps are left alone.** Archify offers to quit an app first, or skips it. It also skips an app with a program running in the background.
 - **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
 - **Removing means moving to the Trash**, so you can put things back until you empty it. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
 
-Undo keeps up to 60 saved changes. If Archify stops before it saves a change, it can be missing from Undo. Check the Trash in Finder before emptying it. Undo also needs to recognize the disk. To restore code, languages or uncompressed files inside an app, reinstall the app.
+Undo remembers your last 60 changes, and can only put back what is still in the Trash. The disk has to be connected. What Optimize Apps and Languages change can't be undone there: to get back a language, the code for other Macs, or uncompressed app files, reinstall the app.
 
 Some apps check their own files, use copy protection, or have their own updaters, and may object to being changed even though macOS accepts them. If you're unsure, try **Optimize a Copy** first, which works on a copy.
 
@@ -109,7 +109,7 @@ The helper notes what it did in the Mac's own log, which can include the path of
 
 Universal binaries hold one slice of code per architecture, and each slice carries its own signature. Archify keeps the slice your Mac needs, byte for byte, so that signature still matches.
 
-Archify uses macOS compression where it saves space. Apps read the same contents. Sizes are estimates. Shared storage and files macOS won't let Archify read can affect the result.
+The files that remain are stored with macOS's own compression where that saves space. Apps read the same contents. Sizes shown before a change are estimates.
 
 Merged files are APFS clones, the same thing Finder makes when you duplicate a file. Both files use the same blocks on disk until one of them changes. A copy on another disk takes its full size.
 

@@ -183,12 +183,15 @@ enum TrashAction {
                         } else if let app = owners[path]?.first(where: stuckApps.contains), app != path {
                             leave([path], "Left alone, because \((app as NSString).lastPathComponent) couldn't be moved.")
                         } else {
+                            let pending = PendingMove(path, size: sizes[path] ?? 0)
                             let outcome = privileged.contains(path)
-                                ? moveWithHelper(path, reviewed[path])
+                                ? moveWithHelper(path, reviewed[path], pending)
                                 : trasher.moveToTrash([path])[0]
                             outcomes.append(outcome)
                             if !outcome.succeeded {
                                 stuckApps.insert(path)
+                                // Without an answer, it may still move.
+                                if outcome.error != HelperToolManager.moveNotAnsweredMessage { pending?.finish() }
                                 if let error = outcome.error,
                                    [HelperToolManager.authorizationCanceledMessage, HelperToolManager.moveNotAnsweredMessage].contains(error) {
                                     stopped = error
@@ -197,7 +200,7 @@ enum TrashAction {
                                 freed += sizes[path] ?? 0
                                 if var item = TrashedItem(original: path, trashed: place, size: sizes[path] ?? 0) {
                                     if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
-                                    journal.add([item], size: freed, name: (path as NSString).lastPathComponent)
+                                    if journal.add([item], size: freed, name: (path as NSString).lastPathComponent) { pending?.finish() }
                                 } else {
                                     journal.noteMissing()
                                 }
@@ -237,7 +240,7 @@ enum TrashAction {
 
     /// Asks Archify Helper to move the item. The administrator password is
     /// asked once and reused for five minutes. Runs off the main thread.
-    private static func moveWithHelper(_ path: String, _ reviewed: ReviewedItem?) -> TrashOutcome {
+    private static func moveWithHelper(_ path: String, _ reviewed: ReviewedItem?, _ pending: PendingMove?) -> TrashOutcome {
         guard let reviewed, reviewed.matches(path), let token = ItemToken.of(path) else {
             return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
         }
@@ -246,7 +249,8 @@ enum TrashAction {
             return place
         }, lateMove: { trashed in
             guard let item = TrashedItem(original: path, trashed: trashed) else { return }
-            UndoStore().add(UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0), items: [item])
+            let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0)
+            if UndoStore().add(record, items: [item]) { pending?.finish() }
         })
         // The helper ends a job once its file has moved.
         let folder = (path as NSString).deletingLastPathComponent

@@ -2653,7 +2653,11 @@ final class ApplicationThinner {
                 var info = stat()
                 if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
                     // Still open since last time. It stays until it isn't.
-                    guard !OpenFiles.isRunning(in: realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } ?? path) else { continue }
+                    let realPath = realpath(path, nil).map { resolved -> String in
+                        defer { free(resolved) }
+                        return String(cString: resolved)
+                    } ?? path
+                    guard !OpenFiles.isRunning(in: realPath) else { continue }
                     ApplicationCopier.removeStagingFolder(at: url)
                 }
                 registry.remove(url)

@@ -34,7 +34,7 @@ struct SystemDataView: View {
             HStack(alignment: .top, spacing: 14) {
                 ArchifyPageHeader(
                     title: "System Data",
-                    subtitle: "What macOS counts as “System Data” and “macOS” in its storage settings, in plain words.",
+                    subtitle: "See how much space macOS, app data and other files use.",
                     tone: .amber
                 )
                 if model.report != nil {
@@ -43,16 +43,16 @@ struct SystemDataView: View {
                 }
             }
             if model.isScanning {
-                ArchifyProgressCard(title: "Adding up what macOS keeps…", detail: "This only reads sizes. Nothing changes.")
+                ArchifyProgressCard(title: "Adding up what macOS keeps…", detail: "Archify checks sizes and local snapshots. Nothing changes.")
             } else if let report = model.report {
                 results(report)
             } else {
                 ShrinkIntro(
                     tone: .amber,
-                    title: "See what is behind the largest number in your storage settings",
+                    title: "See what takes up space on your Mac",
                     points: [
                         ("list.bullet", "Every part has a name", "Startup files, memory kept on disk, app data, caches, backups, and more."),
-                        ("hand.raised", "You learn what to leave alone", "Most of it belongs to macOS and shrinks by itself. Archify says so, and only points to what you can clear.")
+                        ("hand.raised", "You learn what to leave alone", "Archify shows what macOS manages and where you can review your own files.")
                     ],
                     action: "Scan System Data",
                     start: model.scan
@@ -94,7 +94,7 @@ struct SystemDataView: View {
             ArchifyNotice(title: "Time Machine keeps snapshots", message: snapshots(report).trimmingCharacters(in: .whitespaces), kind: .info)
         }
         ArchifyCard(
-            title: (report.isIncomplete || !report.hasVolumes ? "At least " : "") + "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) parts",
+            title: (report.isIncomplete || !report.hasVolumes ? "At least " : "") + "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) \(report.parts.count == 1 ? "part" : "parts")",
             subtitle: "System Settings groups some of this under Applications, Developer, or Mail, so its numbers differ."
         ) {
             ArchifyRowList(data: report.parts) { row($0, largest: report.parts.first?.size ?? 1) }
@@ -105,7 +105,7 @@ struct SystemDataView: View {
     private func snapshots(_ report: SystemDataReport) -> String {
         guard let count = report.snapshotCount, count > 0 else { return "" }
         let snapshots = count == 1 ? "is 1 Time Machine snapshot" : "are \(count) Time Machine snapshots"
-        return " There \(snapshots) on the startup disk. macOS removes each after a day, or sooner when space runs low."
+        return " There \(snapshots) on the startup disk. macOS can remove snapshots when space runs low."
     }
 
     private func row(_ part: SystemDataPart, largest: UInt64) -> some View {

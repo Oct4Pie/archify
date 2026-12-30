@@ -95,10 +95,10 @@ struct SystemDataScanner {
             return SystemDataPart(id: id, title: title, explanation: explanation, size: roles.reduce(0) { $0 + (sizes[$1] ?? 0) }, advice: .leave)
         }
         return [
-            part("macos", "macOS", "The system itself. It is locked, so nothing can change or remove it.", ["System"]),
+            part("macos", "macOS", "The operating system. Let Software Update manage these files.", ["System"]),
             part("startup", "Startup files", "What your Mac needs to start, and parts of macOS it loads, such as Safari and Apple Intelligence. macOS updates can leave this larger for a while.", ["Preboot"]),
             part("recovery", "Recovery and updates", "Repairs or reinstalls macOS when it can't start, and gets updates ready.", ["Recovery", "Update"]),
-            part("memory", "Memory kept on disk", "Your Mac moves memory here when apps need more than it has, and when it sleeps. It shrinks after a restart.", ["VM"])
+            part("memory", "Memory kept on disk", "macOS uses disk space when apps need more memory than your Mac has. Restarting can reduce it.", ["VM"])
         ].compactMap { $0 }
     }
 
@@ -137,12 +137,12 @@ struct SystemDataScanner {
     /// folder it is in, so nothing counts twice.
     private static let places: [Place] = [
         Place(id: "backups", title: "iPhone and iPad backups", explanation: "Made when a device is backed up to this Mac. Delete old ones in Finder: select your device, then Manage Backups.", folders: ["Application Support/MobileSync/Backup"]),
-        Place(id: "docker", title: "Docker", explanation: "One large file with all of Docker's images and containers. Remove what you don't use in Docker, and it shrinks.", folders: ["Containers/com.docker.docker"], advice: .leave),
-        Place(id: "messages", title: "Messages", explanation: "Your conversations, with every photo and video in them.", folders: ["Messages"], advice: .settings("x-apple.systempreferences:com.apple.settings.Storage")),
+        Place(id: "docker", title: "Docker", explanation: "Docker stores images and containers here. Review them in Docker.", folders: ["Containers/com.docker.docker"], advice: .leave),
+        Place(id: "messages", title: "Messages", explanation: "Conversations and attachments stored on this Mac.", folders: ["Messages"], advice: .settings("x-apple.systempreferences:com.apple.settings.Storage")),
         Place(id: "mail", title: "Mail", explanation: "Your email and its attachments, kept here so you can read them offline.", folders: ["Mail"], advice: .leave),
-        Place(id: "developer", title: "Xcode and simulators", explanation: "Build files, debug symbols, and simulated devices. Cleanup lists what Xcode can make again.", folders: ["Developer"], advice: .cleanup),
+        Place(id: "developer", title: "Xcode and simulators", explanation: "Build files, debug symbols and simulated devices. Review archives carefully in Cleanup. Some can’t be replaced.", folders: ["Developer"], advice: .cleanup),
         Place(id: "photos", title: "Photo analysis", explanation: "What your Mac works out about photos, such as who is in them.", folders: ["Containers/com.apple.mediaanalysisd", "Containers/com.apple.photoanalysisd"], advice: .leave),
-        Place(id: "caches", title: "Caches", explanation: "Copies apps keep so they don't have to download or work something out again. Apps make them again when needed.", folders: ["Caches"], advice: .caches),
+        Place(id: "caches", title: "Caches", explanation: "Apps keep files here to save time. Most can be made again.", folders: ["Caches"], advice: .caches),
         Place(id: "logs", title: "Logs", explanation: "Notes apps write about what they did, for finding problems.", folders: ["Logs"], advice: .caches),
         Place(id: "appData", title: "App data", explanation: "What your apps store: settings, downloads, and your work in some of them. To remove an app with its data, use Applications.", folders: ["Application Support", "Containers", "Group Containers"])
     ]

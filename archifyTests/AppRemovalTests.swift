@@ -170,10 +170,7 @@ final class TrashPolicyTests: XCTestCase {
         child.executableURL = program
         child.standardInput = pipe
         try child.run()
-        defer {
-            pipe.fileHandleForWriting.closeFile()
-            child.waitUntilExit()
-        }
+        defer { child.endTestProgram(input: pipe) }
         XCTAssertTrue(OpenFiles.isRunning(in: app.path))
         let manager = RecordingFileManager()
         let result = Trasher(policy: policy, fileManager: manager).moveToTrash([app.path])
@@ -571,5 +568,16 @@ final class DeveloperFileScannerTests: XCTestCase {
         )
 
         XCTAssertTrue(DeveloperFileScanner(home: home).files().isEmpty)
+    }
+}
+
+extension Process {
+    /// A program still being checked by macOS may never read EOF.
+    func endTestProgram(input: Pipe, file: StaticString = #filePath, line: UInt = #line) {
+        input.fileHandleForWriting.closeFile()
+        if isRunning { terminate() }
+        let deadline = DispatchTime.now() + 5
+        while isRunning && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(isRunning, "Test program did not exit", file: file, line: line)
     }
 }

@@ -193,11 +193,7 @@ final class CopyOptimizerTests: XCTestCase {
     func testFailedPreparationKeepsTheCopyWhileItsBackgroundProgramRuns() throws {
         let input = Pipe()
         var child: Process?
-        defer {
-            // One that macOS is still checking never reads its input.
-            child?.terminate()
-            child?.waitUntilExit()
-        }
+        defer { child?.endTestProgram(input: input) }
         var staged = ""
         XCTAssertThrowsError(try ApplicationCopier().copyApplication(
             from: app.path, toDirectory: output.path, prepare: { copy in
@@ -214,11 +210,7 @@ final class CopyOptimizerTests: XCTestCase {
         try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
         let input = Pipe()
         var child: Process?
-        defer {
-            // One that macOS is still checking never reads its input.
-            child?.terminate()
-            child?.waitUntilExit()
-        }
+        defer { child?.endTestProgram(input: input) }
         var moved: [String] = []
         XCTAssertThrowsError(try ApplicationCopier().copyApplication(
             from: app.path, toDirectory: output.path, replacing: { moved.append($0); return { nil } },

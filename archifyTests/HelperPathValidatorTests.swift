@@ -305,6 +305,19 @@ final class HelperPathValidatorTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), [])
     }
 
+    func testANewLanguageFolderDoesNotEraseTheInterruptedOne() throws {
+        let (app, remover, place) = try interruptedRemoval()
+        let folder = URL(fileURLWithPath: app + "/Contents/Resources/de.lproj")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("new".utf8).write(to: folder.appendingPathComponent("a.strings"))
+        XCTAssertFalse(SecureDirectoryRemover.recover(at: place))
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("a.strings"), encoding: .utf8), "new")
+        XCTAssertEqual(try String(contentsOf: place.appendingPathComponent("0/a.strings"), encoding: .utf8), "de")
+        try FileManager.default.removeItem(at: folder)
+        remover.recoverLeftovers()
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("a.strings"), encoding: .utf8), "de")
+    }
+
     func testAnInterruptedRemovalIsPutBackInARenamedApp() throws {
         let (app, remover, _) = try interruptedRemoval()
         XCTAssertEqual(rename(app, app + "-2"), 0)

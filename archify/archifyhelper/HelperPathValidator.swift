@@ -237,14 +237,22 @@ struct SecureDirectoryRemover {
 
         var isComplete = true
         for folder in found.folders.reversed() {
-            // Never moved, or back already.
-            guard FileSystemUtilities.identity(atDirectoryFD: placeFD, name: folder.staged, requireDirectory: true)?.inode == folder.inode else { continue }
+            var info = stat()
+            guard fstatat(placeFD, folder.staged, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                // Never moved, or back already.
+                if errno != ENOENT { isComplete = false }
+                continue
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR, UInt64(info.st_ino) == folder.inode else {
+                isComplete = false
+                continue
+            }
             guard let parent = openParentDirectory(rootFD: application, components: folder.path) else {
                 isComplete = false
                 continue
             }
-            // One that is there again came with an update.
-            if renameatx_np(placeFD, folder.staged, parent.fd, parent.leaf, UInt32(RENAME_EXCL)) != 0, errno != EEXIST { isComplete = false }
+            // A new folder with the same name may have different contents.
+            if renameatx_np(placeFD, folder.staged, parent.fd, parent.leaf, UInt32(RENAME_EXCL)) != 0 { isComplete = false }
             close(parent.fd)
         }
         guard isComplete, unlinkat(placeFD, recordName, 0) == 0 else {

@@ -314,6 +314,16 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(chosen.freed, try XCTUnwrap(SpaceContents.read(other.path)).size)
     }
 
+    func testPartialOffsetDoesNotHideTheFolderThatGrewMost() {
+        func record(_ total: UInt64, _ child: UInt64) -> SpaceRecord {
+            SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: total, folders: ["A": total, "A/B": child])
+        }
+        let old = record(500_000_000, 100_000_000)
+        let new = record(600_000_000, 400_000_000)
+        XCTAssertEqual(SpaceChange.between(old, new).map(\.path), ["A/B"])
+        XCTAssertEqual(SpaceChange.between(new, old).map(\.path), ["A/B"])
+    }
+
     func testOtherDisksWithAMacOnThem() {
         func kind(_ path: String) -> SpaceKind { SpaceKind.ofRoot("/Volumes/Old Mac" + path) }
         XCTAssertEqual(kind("/System/Library"), .system)

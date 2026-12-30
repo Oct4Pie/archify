@@ -111,7 +111,9 @@ struct SpaceChange: Identifiable, Equatable {
                 }
                 if inside.listed.allSatisfy({ ($0.grown > 0) == (own.grown > 0) }) {
                     // What it holds is part of it, so it is listed only once.
-                    let isMostlyInside = !inside.listed.isEmpty && abs(rest) * 2 <= abs(own.grown)
+                    // A smaller net change can hide how much the child grew.
+                    let isMostlyInside = !inside.listed.isEmpty
+                        && ((rest > 0) != (own.grown > 0) || abs(rest) <= abs(own.grown) / 2)
                     listed += isMostlyInside ? inside.listed : [own]
                     explained += isMostlyInside ? inside.explained : own.grown
                 } else {

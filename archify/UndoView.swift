@@ -22,14 +22,19 @@ final class UndoViewModel: ObservableObject {
     /// Another page asked to see the Undo page.
     @Published var isRequested = false
     let control = RunControl()
+    private var loading: UUID?
 
     func load() {
         guard undoing == nil else { return }
+        let request = UUID()
+        loading = request
         DispatchQueue.global(qos: .userInitiated).async {
             let store = UndoStore()
             store.removeEmptied()
             let records = store.records()
             DispatchQueue.main.async {
+                guard self.loading == request else { return }
+                self.loading = nil
                 self.records = records
                 self.isLoaded = true
             }
@@ -43,13 +48,14 @@ final class UndoViewModel: ObservableObject {
             let space = UndoStore().neededSpace(for: record)
             DispatchQueue.main.async {
                 self.isAsking = false
-                self.asked = (record, space.used, space.free)
+                if self.records.contains(record) { self.asked = (record, space.used, space.free) }
             }
         }
     }
 
     func undo(_ record: UndoRecord) {
         guard undoing == nil else { return }
+        loading = nil
         result = nil
         problem = nil
         undoing = record
@@ -89,6 +95,7 @@ final class UndoViewModel: ObservableObject {
     /// Leaves the files and the Trash as they are.
     func forget(_ forgotten: [UndoRecord]) {
         guard undoing == nil else { return }
+        loading = nil
         let store = UndoStore()
         let removed = Set(forgotten.filter { store.remove($0.id) }.map(\.id))
         records.removeAll { removed.contains($0.id) }

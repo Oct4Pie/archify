@@ -241,10 +241,13 @@ enum TrashAction {
         guard let reviewed, reviewed.matches(path), let token = ItemToken.of(path) else {
             return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
         }
-        HelperToolManager.shared.onLateMove = { path, trashed in
+        let reply = TrashMoveReply(findMove: {
+            guard let place = reviewed.currentPath, place != path, place.contains("/.Trash") else { return nil }
+            return place
+        }, lateMove: { trashed in
             guard let item = TrashedItem(original: path, trashed: trashed) else { return }
             UndoStore().add(UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0), items: [item])
-        }
+        })
         // The helper ends a job once its file has moved.
         let folder = (path as NSString).deletingLastPathComponent
         let isDaemon = folder == "/Library/LaunchDaemons"
@@ -252,7 +255,7 @@ enum TrashAction {
         let wasLoaded = label.flatMap { LaunchControl.isLoaded($0, isDaemon: isDaemon) }
         let done = DispatchSemaphore(value: 0)
         var outcome = TrashOutcome(path: path, trashedPath: nil, error: nil)
-        HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: token)) { success, message in
+        HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: token, reply: reply)) { success, message in
             outcome = success
                 ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
                 : TrashOutcome(path: path, trashedPath: nil, error: message ?? "Archify Helper couldn't move it.")
@@ -260,10 +263,6 @@ enum TrashAction {
         }
         // The helper has a deadline of its own, once the password is in.
         done.wait()
-        // Without an answer, look where the item is instead of trying again.
-        if !outcome.succeeded, let place = reviewed.currentPath, place != path, place.contains("/.Trash") {
-            outcome = TrashOutcome(path: path, trashedPath: place, error: nil)
-        }
         if outcome.succeeded, let label {
             if let wasLoaded {
                 outcome.job = !wasLoaded ? .wasNotLoaded : LaunchControl.isGone(label, isDaemon: isDaemon) ? .stopped : .stillLoaded

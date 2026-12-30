@@ -35,6 +35,31 @@ final class TrashPolicyTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testALateReplyRecordsTheMoveOnlyOnce() {
+        for found in [true, false] {
+            var answers = 0, moves: [String] = []
+            let reply = TrashMoveReply(findMove: { found ? "moved" : nil }, lateMove: { moves.append($0) })
+            func report(_ success: Bool, _ message: String?) {
+                answers += 1
+                XCTAssertEqual(success, found)
+                if success, let message { moves.append(message) }
+            }
+            reply.receive(false, "timeout", report: report)
+            reply.receive(true, "moved", report: report)
+            XCTAssertEqual(answers, 1)
+            XCTAssertEqual(moves, ["moved"])
+        }
+
+        var answers = 0
+        let reply = TrashMoveReply(findMove: { XCTFail(); return nil }, lateMove: { _ in XCTFail() })
+        reply.receive(true, "moved") { success, _ in
+            XCTAssertTrue(success)
+            answers += 1
+        }
+        reply.receive(false, "timeout") { _, _ in XCTFail() }
+        XCTAssertEqual(answers, 1)
+    }
+
     func testImportantFoldersNeverMove() throws {
         let home = root.appendingPathComponent("home")
         let elsewhere = root.appendingPathComponent("disk/My Documents")

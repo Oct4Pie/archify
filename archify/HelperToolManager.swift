@@ -322,10 +322,7 @@ final class HelperToolManager {
             && fileManager.fileExists(atPath: launchDaemonPlistPath)
     }
 
-    static let moveNotAnsweredMessage = "Archify Helper didn't answer in time. If the item moves after all, it shows up on the Undo page."
-
-    /// Told when an item moved after its caller stopped waiting.
-    var onLateMove: ((_ path: String, _ trashed: String) -> Void)?
+    static let moveNotAnsweredMessage = "Archify Helper didn't answer in time. Check Undo and the Trash before trying again."
 
     /// Asks for the administrator password now, and checks that the helper
     /// answers, so that work with several steps doesn't stop at a later one.
@@ -590,6 +587,10 @@ final class HelperToolManager {
         let lock = NSLock()
         var hasReported = false
         let completion = { (success: Bool, message: String?) in
+            if case .moveItemToTrash(_, _, let reply) = command {
+                reply.receive(success, message, report: report)
+                return
+            }
             lock.lock()
             let isFirst = !hasReported
             hasReported = true
@@ -648,7 +649,7 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 
-        case .moveItemToTrash(let path, let token):
+        case .moveItemToTrash(let path, let token, _):
             // A move on one disk takes a moment, however large the item is.
             // The connection stays, in case the answer still comes.
             DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
@@ -659,10 +660,6 @@ final class HelperToolManager {
                 token: token,
                 authorization: authorization
             ) { success, message in
-                lock.lock()
-                let isLate = hasReported
-                lock.unlock()
-                if isLate, success, let message { self.onLateMove?(path, message) }
                 completion(success, message)
                 connection.invalidate()
             }
@@ -704,7 +701,7 @@ enum HelperCommand {
     case thinApplication(path: String, targetArchitecture: String, compress: Bool, parallelFiles: Int, revision: String)
     case compressApplication(path: String, parallelFiles: Int, revision: String)
     /// On success the message is the item's path in the Trash.
-    case moveItemToTrash(path: String, token: String)
+    case moveItemToTrash(path: String, token: String, reply: TrashMoveReply)
     /// Internal: issued by HelperToolManager during migration.
     case retireLegacyHelper
 }

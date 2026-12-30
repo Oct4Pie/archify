@@ -168,6 +168,37 @@ struct TrashOutcome {
     var succeeded: Bool { trashedPath != nil }
 }
 
+/// A helper reply can arrive after the caller has already found the item.
+final class TrashMoveReply {
+    private let lock = NSLock()
+    private var answered = false
+    private var moved = false
+    private let findMove: () -> String?
+    private let lateMove: (String) -> Void
+
+    init(findMove: @escaping () -> String?, lateMove: @escaping (String) -> Void) {
+        self.findMove = findMove
+        self.lateMove = lateMove
+    }
+
+    func receive(_ success: Bool, _ message: String?, report: (Bool, String?) -> Void) {
+        lock.lock()
+        let isFirst = !answered
+        answered = true
+        // Don't let a late answer race the lookup after a timeout.
+        let found = isFirst && !success ? findMove() : nil
+        let needsRecord = !moved && success
+        if success || found != nil { moved = true }
+        lock.unlock()
+
+        if isFirst {
+            report(success || found != nil, found ?? message)
+        } else if needsRecord, let message {
+            lateMove(message)
+        }
+    }
+}
+
 /// Starts and stops jobs of the person who is logged in.
 enum LaunchControl {
     enum Result { case wasNotLoaded, stopped, stillLoaded, unknown }

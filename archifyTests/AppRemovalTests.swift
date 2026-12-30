@@ -374,6 +374,22 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(groups.map(\.identifier), ["com.registered.Other"])
     }
 
+    func testAnInstalledAppsXPCServiceKeepsItsOwnContainer() throws {
+        let app = library.deletingLastPathComponent().appendingPathComponent("Example.app")
+        let service = app.appendingPathComponent("Contents/XPCServices/Worker.xpc")
+        for (bundle, identifier) in [(app, "com.example.App"), (service, "org.engine.Worker")] {
+            let contents = bundle.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier], format: .xml, options: 0
+            ).write(to: contents.appendingPathComponent("Info.plist"))
+        }
+        try make("Containers/org.engine.Worker", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
+
+        let known = KnownApplications.find(including: [app.path], spotlightPaths: [app.path])
+        XCTAssertTrue(LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: known.identifiers).isEmpty)
+    }
+
     func testFindsIdentifiersOfWrappedIPhoneApps() throws {
         let app = library.deletingLastPathComponent().appendingPathComponent("Phone.app")
         let inner = app.appendingPathComponent("Wrapper/Runner.app")

@@ -643,7 +643,7 @@ enum KnownApplications {
         }
         add(path)
         for folder in ["Contents/PlugIns", "Contents/Library/LoginItems", "Contents/Library/LaunchServices",
-                       "Contents/Library/SystemExtensions", "Contents/Helpers", "Contents/Frameworks",
+                       "Contents/Library/SystemExtensions", "Contents/Helpers", "Contents/Frameworks", "Contents/XPCServices",
                        "WrappedBundle/PlugIns", "WrappedBundle/Extensions"] {
             let directory = (path as NSString).appendingPathComponent(folder)
             for entry in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {

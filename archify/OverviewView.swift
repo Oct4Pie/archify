@@ -633,6 +633,7 @@ struct OverviewView: View {
 
     private var done: some View {
         let moved = model.trash.reduce(0) { $0 + $1.freed }
+        let trashed = model.trash.flatMap(\.moved)
         let stuck = model.trash.flatMap(\.failed)
         // This run's own numbers. Optimize Apps may do more meanwhile.
         let apps = model.optimized ?? .init()
@@ -656,13 +657,16 @@ struct OverviewView: View {
                         .padding(.top, 8)
                 }
             } else {
-                Text(moved > 0 ? "Moved to the Trash" : kept.isEmpty ? "Nothing changed" : "Both versions were kept")
+                Text(!trashed.isEmpty ? "Moved to the Trash" : kept.isEmpty ? "Nothing changed" : "Both versions were kept")
                     .font(.system(size: 17))
                     .foregroundStyle(.secondary)
                 if moved > 0 { ArchifyBigSize(moved) }
             }
             if moved > 0 {
                 text("\(FootprintFormat.size(moved)) is in the Trash. It still uses space until you empty the Trash.")
+                    .padding(.top, 8)
+            } else if !trashed.isEmpty {
+                text(trashed.count == 1 ? "1 item is in the Trash." : "\(trashed.count) items are in the Trash.")
                     .padding(.top, 8)
             }
             if !kept.isEmpty { text(kept.joined(separator: " ")).padding(.top, 8) }
@@ -682,7 +686,7 @@ struct OverviewView: View {
                     .keyboardShortcut(.defaultAction)
                 if apps.failed + apps.partial > 0 {
                     Button("Show Details") { open(.batchProcessor) }.controlSize(.large)
-                } else if moved > 0 {
+                } else if !trashed.isEmpty {
                     Button("Open Trash") { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
                         .controlSize(.large)
                 }

@@ -704,11 +704,12 @@ final class ApplicationsViewModel: ObservableObject {
         control.begin()
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let (footprints, otherUsers) = self.measureApplications()
+            let (footprints, otherUsers, appStamps) = self.measureApplications()
             let directories = Set(footprints.map {
                 URL(fileURLWithPath: $0.app.path).deletingLastPathComponent().path
             })
-            let measured = ReviewedItem.all(footprints.flatMap { $0.items.map(\.path) })
+            let data = footprints.flatMap { $0.items.filter { $0.category != .application }.map(\.path) }
+            let measured = appStamps.merging(ReviewedItem.all(data), uniquingKeysWith: { app, _ in app })
             DispatchQueue.main.async {
                 self.footprints = footprints
                 self.measured = measured
@@ -732,11 +733,13 @@ final class ApplicationsViewModel: ObservableObject {
     }
 
     /// The apps, and for each item the copies elsewhere that use it too.
-    private func measureApplications() -> ([AppFootprint], [String: [String]]) {
+    private func measureApplications() -> ([AppFootprint], [String: [String]], [String: ReviewedItem]) {
         let scanner = AppFootprintScanner()
-        let apps = ApplicationDiscovery()
+        let appPaths = ApplicationDiscovery()
             .discoverApplicationPaths(in: ApplicationDiscovery.defaultRoots())
-            .map { scanner.application(atPath: $0) }
+        // An updater may replace an older copy while the scan measures its files.
+        let appStamps = ReviewedItem.all(appPaths)
+        let apps = appPaths.map { scanner.application(atPath: $0) }
         let others = OtherCopies.find(of: apps).map { scanner.application(atPath: $0) }
         let claims = scanner.relatedItems(for: apps + others)
         let listed = Set(apps.map(\.path))
@@ -799,7 +802,7 @@ final class ApplicationsViewModel: ObservableObject {
             var footprint = footprint
             footprint.isOptimized = optimized.contains(footprint.app.path)
             return footprint
-        }, otherUsers)
+        }, otherUsers, appStamps)
     }
 
     /// Which apps are there more than once, and which of those are older.
@@ -1062,14 +1065,25 @@ final class ApplicationsViewModel: ObservableObject {
             for item in footprint.items where items[item.path] != nil { apps[item.path, default: []].append(footprint.app) }
         }
         let known = Set(footprints.map(\.app.path) + otherUsers.values.joined())
+        let bundles = Dictionary(footprints.map { ($0.app.path, $0.app) }, uniquingKeysWith: { first, _ in first })
         return { paths in
             let scanner = AppFootprintScanner()
+            var refused: [String: String] = [:]
+            // Some updaters replace the contents of the same bundle.
+            for path in paths {
+                guard let app = bundles[path] else { continue }
+                let info = ApplicationBundleInfo.infoDictionary(ofApplication: path)
+                if (info?["CFBundleIdentifier"] as? String ?? "") != (app.bundleIdentifier ?? "")
+                    || (info?["CFBundleShortVersionString"] as? String) != app.version
+                    || (info?["CFBundleVersion"] as? String) != app.build {
+                    refused[path] = ReviewedItem.changedMessage
+                }
+            }
             let paths = paths.filter { items[$0] != nil }
             let using = Dictionary(paths.flatMap { apps[$0] ?? [] }.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first }).values
             let found = Set(OtherCopies.find(of: Array(using), besides: known).compactMap {
                 ApplicationBundleInfo.infoDictionary(ofApplication: $0)?["CFBundleIdentifier"] as? String
             }.map { $0.lowercased() })
-            var refused: [String: String] = [:]
             for path in paths {
                 guard let item = items[path] else { continue }
                 if let app = apps[path]?.first(where: { found.contains($0.bundleIdentifier?.lowercased() ?? "") }) {

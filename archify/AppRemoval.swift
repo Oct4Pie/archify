@@ -558,8 +558,7 @@ enum KnownApplications {
     /// may be off, or miss some apps, such as those in ~/Applications,
     /// which it often doesn't index, so the scanner also asks Launch
     /// Services about each leftover.
-    static func find(including discoveredPaths: [String]) -> Result {
-        let spotlightPaths = spotlightApplicationPaths() ?? []
+    static func find(including discoveredPaths: [String], spotlightPaths: [String] = spotlightApplicationPaths() ?? []) -> Result {
         let paths = Set(spotlightPaths).union(discoveredPaths)
         var identifiers = Set<String>()
         for path in paths {

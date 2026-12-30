@@ -371,7 +371,9 @@ final class LeftoverScannerTests: XCTestCase {
         )
         try info.write(to: app.appendingPathComponent("Info.plist"))
 
-        let known = KnownApplications.find(including: [app.deletingLastPathComponent().path])
+        let known = KnownApplications.find(including: [app.deletingLastPathComponent().path], spotlightPaths: [])
+
+        XCTAssertFalse(known.includesSpotlight)
 
         XCTAssertTrue(known.identifiers.contains("com.example.found"))
     }

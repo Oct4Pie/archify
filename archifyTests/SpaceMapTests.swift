@@ -275,6 +275,15 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertNotNil(try warning("Plain", isInCloud: true))
     }
 
+    func testRecognizedSyncFoldersWarnBelowDocuments() {
+        for folder in ["Dropbox", "ownCloud", "OneDrive - Work"] {
+            let warning = SpaceTrashRules.warning(
+                path: "/Users/me/Documents/" + folder + "/Work", isDirectory: true, contents: SpaceContents(), home: "/Users/me"
+            )
+            XCTAssertNotNil(warning, folder)
+        }
+    }
+
     func testFoldersItCannotFullyListStay() throws {
         try write("folder/locked/a.bin", 10_000)
         let locked = root.appendingPathComponent("folder/locked").path

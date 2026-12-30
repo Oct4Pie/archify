@@ -478,6 +478,9 @@ final class SpaceScanner {
                     if entry.type == VDIR.rawValue {
                         let path = folder.path == "/" ? "/" + entry.name : folder.path + "/" + entry.name
                         found.folders += 1
+                        if readsContents, ShrinkRules.syncService(for: entry.name, atHome: folder.path == SpaceKind.home) != nil {
+                            found.hasSyncedFolders = true
+                        }
                         if SpaceTrashRules.isLibrary(entry.name) { found.libraries.insert(path) }
                         if node.kind != .apps, entry.name.lowercased().hasSuffix(".app") { found.applications.insert(path) }
                         guard entry.flags & UInt32(SF_DATALESS) == 0 else {
@@ -915,8 +918,6 @@ enum SpaceTrashRules {
         "anaconda3", "bin", "flutter", "go", "google-cloud-sdk", "homebrew", "mambaforge", "miniconda3", "miniforge3", "opt"
     ]
     private static let machineFolders: Set<String> = ["parallels", "virtual machines.localized", "virtualbox vms"]
-    private static let cloudFolders = ["Creative Cloud Files", "Dropbox", "Google Drive", "OneDrive"]
-    private static let exactCloudFolders: Set<String> = ["Box", "Box Sync", "MEGA", "Nextcloud", "pCloud Drive"]
     private static let libraries: Set<String> = [
         "photoslibrary", "photolibrary", "aplibrary", "musiclibrary", "tvlibrary"
     ]
@@ -1023,12 +1024,15 @@ enum SpaceTrashRules {
             reasons.append("It is in iCloud Drive, so it is also removed from your other devices.")
             saysItSyncs = true
         }
-        if path.hasPrefix(home + "/") {
-            let parts = path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
-            if let service = cloudFolders.first(where: { parts[0].hasPrefix($0) }) ?? exactCloudFolders.first(where: { $0 == parts[0] }) {
-                reasons.append("It syncs with \(service), so it may also be removed from the cloud, your other devices, and people you share it with.")
-                saysItSyncs = true
-            }
+        let atHome = path.hasPrefix(home + "/")
+        let parts = path.dropFirst(atHome ? home.count + 1 : 0).split(separator: "/").map(String.init)
+        for (index, name) in parts.enumerated() {
+            guard let service = ShrinkRules.syncService(for: name, atHome: atHome && index == 0) else { continue }
+            reasons.append("This may sync with \(service). It could also be removed from the cloud, your other devices, and people you share it with.")
+            saysItSyncs = true
+            break
+        }
+        if atHome {
             if toolFolders.contains(parts[0].lowercased()) {
                 reasons.append("Command-line tools are often installed here and would stop working.")
             }

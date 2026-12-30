@@ -40,9 +40,13 @@ struct ShrinkRules {
     }
 
     private func isCloudFolder(_ name: String, in parent: String) -> Bool {
-        Self.cloudFolders.contains(where: name.hasPrefix) || Self.exactCloudFolders.contains(name)
-            // Too common a name to mean the service anywhere else.
-            || (name == "Box" && parent == home) || isInCloud(parent + "/" + name)
+        Self.syncService(for: name, atHome: parent == home) != nil || isInCloud(parent + "/" + name)
+    }
+
+    static func syncService(for name: String, atHome: Bool) -> String? {
+        // "Box" is too common a name to mean the service anywhere else.
+        if exactCloudFolders.contains(name) || (name == "Box" && atHome) { return name }
+        return cloudFolders.first(where: name.hasPrefix)
     }
 
     /// Whether an item called `name` shows that a service syncs `folder`.

@@ -144,6 +144,20 @@ final class CopyOptimizerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
 
+    func testPreservingTheSignatureKeepsTheOriginalLevelOfChecking() throws {
+        try sign(app.path)
+        XCTAssertEqual(ApplicationThinner.signatureStrength(ofApplication: app.path), 0)
+        XCTAssertThrowsError(try optimizer(openOnce: { copy in
+            // This Finder flag fails strict verification but passes the ordinary check.
+            var info = [UInt8](repeating: 0, count: 32)
+            info[10...13] = [0xFF, 0xFF, 0xFF, 0xFF]
+            XCTAssertEqual(setxattr(copy, "com.apple.FinderInfo", info, info.count, 0, 0), 0)
+            XCTAssertEqual(ApplicationThinner.signatureState(ofApplication: copy), .valid)
+            XCTAssertEqual(ApplicationThinner.signatureStrength(ofApplication: copy), 1)
+        }).run(options()))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+    }
+
     func testACopyThatIsStillOpenIsNotDeleted() throws {
         try sign(app.path)
         XCTAssertThrowsError(try optimizer(openOnce: { _ in throw ApplicationCopier.CopyStillOpen() }).run(options()))

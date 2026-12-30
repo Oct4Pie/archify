@@ -56,9 +56,9 @@ struct CopyOptimizer {
         var notes: [String] = []
         let before = measure(options.app)
         // An app that was damaged before would look like Archify did it.
-        let state = ApplicationThinner.signatureState(ofApplication: options.app)
-        if options.signing == .preserve {
-            switch state {
+        let signature = ApplicationThinner.signatureStrength(ofApplication: options.app)
+        if options.signing == .preserve, signature == nil {
+            switch ApplicationThinner.signatureState(ofApplication: options.app) {
             case .valid: break
             case .unsigned: notes.append("The original app isn't signed, so the copy isn't either. macOS may not open it. To sign the copy, choose ad hoc in Advanced options.")
             case .invalid: notes.append("The original app's signature is damaged, so the copy's is too. macOS may not open it. Installing the app again usually fixes that.")
@@ -78,20 +78,20 @@ struct CopyOptimizer {
             // An app that updates itself during the copy leaves parts of two
             // versions in it.
             guard AppRevision(path: options.app) == revision,
-                  state != .valid || ApplicationThinner.signatureState(ofApplication: copy) == .valid
+                  ApplicationThinner.keepsSignature(ofApplication: copy, strength: signature)
             else {
                 throw Failure(message: "The app changed while Archify copied it, so there is no copy. Wait until it has finished updating, then try again.")
             }
             if let openOnce {
                 log("Opening the copy once…")
                 try openOnce(copy)
-                if state == .valid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
+                if !ApplicationThinner.keepsSignature(ofApplication: copy, strength: signature) {
                     throw Failure(message: "The app changed itself when it was opened, so the copy's signature isn't valid anymore. Try again without opening it first.")
                 }
             }
             notes += try optimize(copy, options)
             // Before it takes its place, or that of another app.
-            if options.signing == .preserve, state == .valid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
+            if options.signing == .preserve, !ApplicationThinner.keepsSignature(ofApplication: copy, strength: signature) {
                 throw Failure(message: "The finished copy's signature isn't valid, so Archify didn't keep it.")
             }
         }

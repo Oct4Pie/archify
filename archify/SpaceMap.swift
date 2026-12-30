@@ -373,13 +373,18 @@ final class SpaceScanner {
                 current = folder.parent
             }
         }
+        // A folder with many subfolders need only be searched once.
+        var listed = Set<ObjectIdentifier>()
+        for folder in touched.values {
+            for child in folder.node.children where child.isDirectory { listed.insert(child.id) }
+        }
         // The deepest first, as each may be large enough now to be listed in
         // the one above it.
         for folder in touched.values.sorted(by: { $0.path.utf8.count > $1.path.utf8.count }) {
             settle(folder.node, path: folder.path)
             guard let parent = folder.parent?.node else { continue }
             forgetSmall(folder.node)
-            if !parent.children.contains(where: { $0 === folder.node }) { parent.children.append(folder.node) }
+            if !listed.contains(folder.node.id) { parent.children.append(folder.node) }
         }
     }
 

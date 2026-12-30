@@ -529,5 +529,6 @@ private struct AppRemovalRow: View {
         .accessibilityLabel(
             "\(isIncluded ? "Included" : "Left unchanged"), \(app.appName), \(detail)"
         )
+        .accessibilityHint(app.appPath)
     }
 }

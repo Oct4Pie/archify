@@ -604,7 +604,7 @@ struct HelperAccessSheet: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Waiting for approval… Archify continues automatically.")
+                    Text(access.canRetry ? "Waiting for approval… Archify continues automatically." : "Waiting for approval…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -690,7 +690,9 @@ struct HelperAccessSheet: View {
             return [
                 "Click Open Login Items.",
                 "Under Allow in the Background, turn on archify.",
-                "Come back here. Archify continues on its own."
+                access.canRetry
+                    ? "Come back here. Archify continues on its own."
+                    : "Come back here and try again."
             ]
         case .fullDiskAccessNeeded:
             let name = HelperToolManager.appDisplayName

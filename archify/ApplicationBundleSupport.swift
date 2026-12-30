@@ -530,9 +530,11 @@ struct LanguageResourceDiscovery {
         ) else {
             return nil
         }
+        // Joined first: older versions of macOS drop a leading ../ when they
+        // standardize a relative URL.
+        let folder = url.deletingLastPathComponent().path
         var target = URL(
-            fileURLWithPath: destination,
-            relativeTo: url.deletingLastPathComponent()
+            fileURLWithPath: destination.hasPrefix("/") ? destination : folder + "/" + destination
         )
         .standardized
         .resolvingSymlinksInPath()

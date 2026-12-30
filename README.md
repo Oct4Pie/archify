@@ -86,7 +86,7 @@ Found an app that breaks? Please [open an issue](https://github.com/Oct4Pie/arch
 
 Apps in /Applications belong to the system, so Archify uses a small helper to change them:
 
-- **Helper.** The first time you change an app in /Applications, macOS asks you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you and continues once you approve. The helper runs only while it has work to do.
+- **Helper.** The first time you change an app in /Applications, macOS asks you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you. Optimizing and removing languages continue once you approve. To move an app to the Trash, try again after you approve. The helper runs only while it has work to do.
 - **On macOS 12**, macOS asks for an administrator password to install the helper instead, and again when an update of Archify brings a new one.
 - **Administrator password.** Every change in /Applications needs an administrator's approval, just as it would in Finder. The approval is reused for five minutes.
 - **Full Disk Access (macOS 13 and later).** macOS protects apps that have been opened at least once. To change one of them, Archify needs Full Disk Access. Archify asks only when macOS actually blocks a change, and links straight to the right setting. App Management alone is not enough, because the helper acts for all users of the Mac.

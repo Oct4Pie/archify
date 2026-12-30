@@ -276,6 +276,7 @@ final class FileSwap {
     private static let largestBatchSize: Int64 = 512 << 20
 
     private let openFiles: OpenFiles
+    private let recheck: ShrinkRecheck?
     /// Tests replace these two.
     var writers: () -> Set<OpenFiles.Identity> = OpenFiles.writers
     /// Where a version goes whose own folder can't be used anymore.
@@ -290,7 +291,8 @@ final class FileSwap {
     /// Where new files are made, on the disk the files are on.
     private var workFolders: [dev_t: SwapFolder] = [:]
 
-    init(openFiles: OpenFiles = OpenFiles()) {
+    init(openFiles: OpenFiles = OpenFiles(), recheck: ShrinkRecheck? = nil) {
+        self.recheck = recheck
         self.openFiles = openFiles
     }
 
@@ -393,6 +395,7 @@ final class FileSwap {
                   now.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec, now.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec
             else { return .unchanged(.changed) }
             guard made.details == old.details, FileFingerprint.details(of: new) == old.details else { return .failed("Its details couldn't be copied.") }
+            guard recheck?.allows(path) != false else { return .unchanged(.changed) }
             let problem = exchange(prepared, folder, name)
             guard problem == 0 else {
                 return problem == EACCES || problem == EPERM ? .unchanged(.unsupported) : .failed(String(cString: strerror(problem)))

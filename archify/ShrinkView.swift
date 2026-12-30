@@ -244,10 +244,10 @@ final class DuplicatesViewModel: ObservableObject {
                 self.progress = fraction
                 self.running = summary
             }
-            let swap = FileSwap()
+            let recheck = ShrinkRecheck(rules)
+            let swap = FileSwap(recheck: recheck)
             let lock = NSLock()
             var finished: Set<String> = []
-            let recheck = ShrinkRecheck(rules)
             FileWalk.each(chosen, cores: 3, control: control) { group in
                 for copy in group.copies {
                     guard control.checkpoint() else { return }
@@ -586,11 +586,11 @@ final class FoldersViewModel: ObservableObject {
                 self.progress = fraction
                 self.running = summary
             }
-            let swap = FileSwap()
+            let recheck = ShrinkRecheck(rules)
+            let swap = FileSwap(recheck: recheck)
             let lock = NSLock()
             var finished: Set<String> = []
             // The same share of the Mac that optimizing apps may use.
-            let recheck = ShrinkRecheck(rules)
             FileWalk.each(files, cores: ApplicationThinner.defaultParallelFiles, control: control) { file in
                 if recheck.allows(file.path) {
                     swap.beginCompressing(file.path, expecting: file.stamp) { run.add($0, $1, path: file.path, size: UInt64(file.stamp.length)) }

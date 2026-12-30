@@ -132,6 +132,22 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(FileSwap().merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)), .unchanged(.open))
     }
 
+    func testAFolderThatStartsSyncingDuringPreparationStaysAsItWas() throws {
+        let path = try write("Code/plain/a", Self.text(500_000))
+        let before = try stamp(path)
+        let recheck = ShrinkRecheck(rules)
+        let swap = FileSwap(recheck: recheck)
+        XCTAssertTrue(recheck.allows(path))
+        let outcome = swap.replace(path, expecting: before) { original, prepared in
+            fclonefileat(original, AT_FDCWD, prepared, 0)
+            _ = TransparentCompression.compressFile(atPath: prepared)
+            XCTAssertTrue(FileManager.default.createFile(atPath: home + "/Code/.stfolder", contents: Data()))
+            return .ready
+        }
+        XCTAssertEqual(outcome, .unchanged(.changed))
+        XCTAssertEqual(try stamp(path), before)
+    }
+
     func testAFileSavedDuringTheSwapKeepsTheNewContents() throws {
         let path = try write("a", Self.text(500_000))
         let new = Self.random(400_000)

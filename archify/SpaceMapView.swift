@@ -1462,6 +1462,7 @@ final class SpaceMapViewModel: ObservableObject {
     func compare(with date: Date) {
         guard let latest, let old = earlier.first(where: { $0.date == date }) else { return }
         comparedDate = date
+        changes = []
         isComparing = true
         DispatchQueue.global(qos: .userInitiated).async {
             let changes = SpaceChange.between(old, latest).map { GrownFolder($0, root: latest.root) }

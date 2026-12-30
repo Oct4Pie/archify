@@ -148,12 +148,12 @@ struct LeftoversView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(viewModel.selectedCount == 0
                      ? "Nothing selected"
-                     : "Frees \(FootprintFormat.size(viewModel.selectedSize))")
+                     : "\(FootprintFormat.size(viewModel.selectedSize)) selected")
                     .font(.headline)
                     .monospacedDigit()
                 Text(viewModel.selectedCount == 0
                      ? "Click items in the list to select them."
-                     : "\(viewModel.selectedCount) selected. You can put them back from the Trash until you empty it.")
+                     : "\(viewModel.selectedCount) \(viewModel.selectedCount == 1 ? "item" : "items"). Space frees up when you empty the Trash.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -514,9 +514,9 @@ final class LeftoversViewModel: ObservableObject {
             case .installers:
                 return "Archify looks in Downloads and on the Desktop for disk images and installer packages. macOS may ask whether Archify can access these folders."
             case .developer:
-                return "Xcode, the simulator, and package managers such as Homebrew, npm, and pip keep build files and downloads they can make again. Archify lists the ones in your home folder. Nothing is changed until you choose."
+                return "Review build files, downloads and archives in your home folder. Tools can rebuild many files, but archives may be your only copies."
             case .caches:
-                return "Apps keep copies of what they downloaded or worked out, and notes about what they did. They usually make them again when needed, so an app may open a little slower once. Archify leaves out macOS, and an app that is open has to quit first."
+                return "Apps can rebuild most caches. Logs and saved website data may be your only copies. Open apps must quit before their files can move."
             }
         }
     }
@@ -953,7 +953,7 @@ struct CleanupPlan {
             "\(entry.title): " + entry.cautions.map { $0.prefix(1).lowercased() + $0.dropFirst() }.joined(separator: ", ") + "."
         }
         if careful.count > 4 { parts.append("\(careful.count - 4) more are marked in the list.") }
-        parts.append("You can put them back from the Undo page until you empty the Trash.")
+        parts.append("You can put files back from the Trash until you empty it.")
         return parts.joined(separator: " ")
     }
 }

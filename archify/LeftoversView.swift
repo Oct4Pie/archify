@@ -50,7 +50,7 @@ struct LeftoversView: View {
                 case .leftovers:
                     if viewModel.spotlightIsOff {
                         ArchifyNotice(
-                            title: "Spotlight is off",
+                            title: "Spotlight found no apps",
                             message: "Archify checked the apps in Applications and the apps macOS knows about, but may have missed apps stored elsewhere. Nothing is selected for you. Look closely before you move anything.",
                             kind: .warning
                         )
@@ -184,20 +184,20 @@ struct LeftoversView: View {
     private var leftoversCard: some View {
         let count = viewModel.leftovers.count
         return ArchifyCard(
-            title: count == 1 ? "1 removed app left files behind" : "\(count) removed apps left files behind",
+            title: count == 1 ? "1 group of possible leftovers" : "\(count) groups of possible leftovers",
             subtitle: "\(FootprintFormat.size(viewModel.leftovers.reduce(0) { $0 + $1.size })) in total. Open one to see its files.",
             systemImage: "puzzlepiece.extension"
         ) {
             if viewModel.leftovers.isEmpty {
-                ArchifyEmptyState(title: "No leftovers found", message: "Every app's data belongs to an app on this Mac.", systemImage: "checkmark.circle")
+                ArchifyEmptyState(title: "No leftovers found", message: "Archify found no matches in the folders it could check.", systemImage: "checkmark.circle")
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Label("Only files that clearly came from a removed app are selected.", systemImage: "checkmark.shield")
+                        Label("Check that you no longer need these files.", systemImage: "checkmark.shield")
                         ArchifyInfoButton(
                             title: "What's selected",
-                            message: "Archify asks Spotlight for every app on this Mac and lists data in your Library that none of them uses. "
-                                + "Files are selected only when they clearly came from an app that's gone. "
+                            message: "Archify lists data in your Library that it couldn't match to an installed app. "
+                                + "Only likely leftovers are selected for you. "
                                 + "Files marked with a caution may still be used, for example by a command-line tool or another app from the same developer, so check them before you remove them. "
                                 + "Right-click a row and choose Ignore to stop listing it."
                         )
@@ -510,7 +510,7 @@ final class LeftoversViewModel: ObservableObject {
         var explanation: String {
             switch self {
             case .leftovers:
-                return "When you remove an app by dragging it to the Trash, its settings, caches, and data stay behind. Archify asks Spotlight for every app on this Mac and lists data in your Library that none of them uses. Nothing is changed until you choose."
+                return "Apps can leave settings, caches and data behind when you move them to the Trash. Archify lists data in your Library that it couldn't match to an installed app. Nothing is changed until you choose."
             case .installers:
                 return "Archify looks in Downloads and on the Desktop for disk images and installer packages. macOS may ask whether Archify can access these folders."
             case .developer:

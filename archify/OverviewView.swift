@@ -726,7 +726,7 @@ struct OverviewView: View {
             return number == 0 ? "None found" : count(number, "item", "items")
         case .leftovers:
             let parts = [
-                leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "removed app", "removed apps"),
+                leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "possible leftover", "possible leftovers"),
                 leftovers.installers.isEmpty ? nil : count(leftovers.installers.count, "installer", "installers")
             ].compactMap { $0 }
             guard leftovers.unreadFolders.isEmpty else {

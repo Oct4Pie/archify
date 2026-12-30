@@ -80,7 +80,7 @@ struct CopyOptimizer {
             guard AppRevision(path: options.app) == revision,
                   ApplicationThinner.keepsSignature(ofApplication: copy, strength: signature)
             else {
-                throw Failure(message: "The app changed while Archify copied it, so there is no copy. Wait until it has finished updating, then try again.")
+                throw Failure(message: "The app changed while Archify copied it. Wait until it has finished updating, then try again.")
             }
             if let openOnce {
                 log("Opening the copy once…")

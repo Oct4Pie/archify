@@ -115,7 +115,7 @@ Merged files are APFS clones, the same thing Finder makes when you duplicate a f
 
 ## Advanced options
 
-Optimize a Copy makes a second app, so it takes extra space until you replace the original with it. If a step fails, no copy is left behind. Under **Advanced**:
+Optimize a Copy needs room for a second app. It prepares the copy in a hidden folder. If the copy is still running, quit it and reopen Archify so it can clean up. The following options are under **Advanced**.
 
 - **Open the copied app once before optimizing** lets the copy finish its first-launch setup. If the copy doesn't quit afterwards, Archify stops and tells you.
 - **Use arm64e target** keeps the arm64e code instead of arm64. Use it only when the app contains an arm64e slice.
@@ -123,7 +123,7 @@ Optimize a Copy makes a second app, so it takes extra space until you replace th
 
 ## Command-line tool
 
-`archify.py` offers the same safe, transactional optimization from Terminal. It always works on a copy and never overwrites an existing app. Run it as your own user; it refuses to run as root or with `sudo`, which it never needs. The output folder must be one that other users can't change, such as a folder in your home folder.
+`archify.py` optimizes copies from Terminal. It leaves existing apps in place. If one app fails, any copies already finished stay in the output folder. Run it as your own user. It refuses to run as root or with `sudo`. Choose an output folder other users can't change, such as a folder in your home folder.
 
     python3 archify.py -app APP [APP ...] [-o OUTPUT_DIR] [-arch ARCH]
                        [-ld LDID] [-Ns] [-Ne] [-cs] [--launch | -l]

@@ -52,7 +52,7 @@ struct AppProcessingView: View {
             }
 
             if let failure = appState.failure {
-                ArchifyNotice(title: "No copy was made", message: failure, kind: .warning)
+                ArchifyNotice(title: "The copy couldn't be finished", message: failure, kind: .warning)
             }
 
             if let result = appState.result {
@@ -139,7 +139,7 @@ struct AppProcessingView: View {
                 } else if appState.replaces != nil {
                     ArchifyNotice(
                         title: "The new copy will replace “\(destinationURL?.lastPathComponent ?? "")”",
-                        message: "The one that is there now moves to the Trash once the new copy is finished. If anything goes wrong, it stays.",
+                        message: "The old app moves to the Trash just before Archify saves the new one. If saving fails, check the Trash for the old app.",
                         kind: .info
                     )
                 } else if let outputName = appState.outputName {

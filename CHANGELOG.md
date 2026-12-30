@@ -34,7 +34,7 @@
 
 ### Optimize a Copy
 
-- A copy is finished and checked in a hidden folder first, so a failed run leaves nothing behind, and the page says so instead of showing a result.
+- Archify prepares the copy in a hidden folder. If a program in the copy stays open, Archify leaves it there and tries to clean up when you reopen Archify.
 - Replacing an app moves the old one to the Trash only once the new copy is ready.
 - Re-signing covers every app and tool inside the copy, and names the permissions a local signature can't keep.
 
@@ -47,7 +47,7 @@
 
 ### Command-line tool
 
-- A run that fails, or that you stop, leaves no copy behind. The one exception is a copy opened with `--launch` that is still open. It stays in a hidden folder, and the message says where.
+- The tool cleans up unfinished copies when it can. If a copy opened with `--launch` may still be running, the tool tells you where it left it. Copies finished earlier in the run stay in place.
 - An app given twice, such as by a link to it, counts once. Apps with the same name are refused before anything is copied.
 - It no longer opens the copy unless you ask with `--launch`.
 - It no longer writes `process_log.txt`. Use `-L` to keep a log.

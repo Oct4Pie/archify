@@ -83,7 +83,7 @@ struct ApplicationCopier {
     /// stay for now.
     struct CopyStillOpen: LocalizedError {
         var errorDescription: String? {
-            "The copy is still open, so Archify stopped. Quit it when you are done with it. Archify removes the unfinished copy the next time it opens."
+            "The copy is still open, so Archify stopped. Quit it when you are done with it. Archify tries to remove the unfinished copy when it next opens."
         }
     }
 

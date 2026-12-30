@@ -459,7 +459,7 @@ final class LanguageCleaner: ObservableObject {
         }, orStop: {
             let left = removals[index...].reduce(0) { $0 + $1.folders.count }
             self.notStartedCount = left
-            self.removedFilesLog += "Canceled. \(left) folders were not started and are unchanged.\n"
+            self.removedFilesLog += "Canceled. \(left) \(left == 1 ? "folder was" : "folders were") left unchanged.\n"
             self.finishRemoval(removals, removedFiles: removedFiles, freedBytes: freedBytes)
         })
     }

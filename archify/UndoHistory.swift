@@ -270,9 +270,7 @@ struct UndoStore {
     ) -> Bool {
         let parts = path.split(separator: "/")
         guard parts.count > 2, parts[0] == "Volumes" else { return false }
-        // Some disks report no UUID, or one made up entirely of zeros.
-        // Their mount path can belong to a different disk after reconnecting.
-        guard UUID(uuidString: identity.volume) != nil, identity.volume != "00000000-0000-0000-0000-000000000000" else { return true }
+        guard FileIdentity.isVolumeID(identity.volume) else { return true }
         return volume("/Volumes/" + parts[1]) != identity.volume
     }
 

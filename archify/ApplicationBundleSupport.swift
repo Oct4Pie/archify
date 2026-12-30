@@ -12,6 +12,7 @@ final class TransactionRegistry {
     private static let key = "PendingTransactions"
     private static let disksKey = "PendingTransactionDisks"
     private let defaults: UserDefaults
+    var volume: (String) -> String? = FileIdentity.volume(holding:)
     private let lock = NSLock()
 
     init(defaults: UserDefaults = .standard) {
@@ -25,7 +26,7 @@ final class TransactionRegistry {
     }
 
     func add(_ directory: URL) {
-        let disk = FileIdentity.volume(holding: directory.deletingLastPathComponent().path)
+        let disk = volume(directory.deletingLastPathComponent().path)
         change({ $0.insert(directory.path) }, disk: { $0[directory.path] = disk })
     }
 
@@ -39,12 +40,13 @@ final class TransactionRegistry {
         if lstat(directory.path, &info) != 0, errno == ENOENT, canFind(directory) { remove(directory) }
     }
 
-    /// Whether the work is really gone when it can't be found: the folder it
-    /// was in is there, on the same disk. Otherwise the disk isn't connected.
+    /// A mount point or a folder name can belong to another disk now.
+    /// Older records have no disk ID. Keep those on other volumes for review.
     func canFind(_ directory: URL) -> Bool {
-        guard let disk = FileIdentity.volume(holding: directory.deletingLastPathComponent().path) else { return false }
+        guard let disk = volume(directory.deletingLastPathComponent().path) else { return false }
         let known = defaults.dictionary(forKey: Self.disksKey)?[directory.path] as? String
-        return known == nil || known == disk
+        guard let known else { return !directory.path.hasPrefix("/Volumes/") }
+        return known == disk && FileIdentity.isVolumeID(known)
     }
 
     private func change(_ update: (inout Set<String>) -> Void, disk: (inout [String: String]) -> Void) {
@@ -89,12 +91,13 @@ struct ApplicationCopier {
 
     /// Removes a staging folder, including a copy whose folders are
     /// read-only, as some apps' are.
-    static func removeStagingFolder(at url: URL) {
+    @discardableResult
+    static func removeStagingFolder(at url: URL) -> Bool {
         if (try? FileManager.default.removeItem(at: url)) != nil {
-            return
+            return true
         }
         makeFoldersChangeable(atPath: url.path)
-        try? FileManager.default.removeItem(at: url)
+        return (try? FileManager.default.removeItem(at: url)) != nil
     }
 
     /// Lets the owner change every folder at and under `path`, without
@@ -233,8 +236,11 @@ struct ApplicationCopier {
         var keepsStaging = false
         defer {
             if !keepsStaging {
-                Self.removeStagingFolder(at: stagingURL)
-                registry?.removeIfGone(stagingURL)
+                if Self.removeStagingFolder(at: stagingURL) {
+                    registry?.remove(stagingURL)
+                } else {
+                    registry?.removeIfGone(stagingURL)
+                }
             }
         }
         let stagedURL = stagingURL.appendingPathComponent(
@@ -2713,6 +2719,7 @@ final class ApplicationThinner {
         let thinner = ApplicationThinner(registry: registry)
         for path in paths {
             let url = URL(fileURLWithPath: path, isDirectory: true)
+            guard registry.canFind(url) else { continue }
             let name = url.lastPathComponent
             if name.hasPrefix(ApplicationCopier.stagingPrefix) {
                 var info = stat()

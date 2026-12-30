@@ -58,6 +58,11 @@ struct FileIdentity: Codable, Hashable {
         return volume(holding: folder.isEmpty ? "." : folder)
     }
 
+    /// Some disks report no UUID, or one made up entirely of zeros.
+    static func isVolumeID(_ value: String) -> Bool {
+        UUID(uuidString: value) != nil && value != "00000000-0000-0000-0000-000000000000"
+    }
+
     /// The disk an existing folder is on, by its own identifier.
     static func volume(holding folder: String) -> String? {
         var system = statfs()

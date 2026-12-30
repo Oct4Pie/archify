@@ -1647,6 +1647,30 @@ final class TransactionRecoveryTests: XCTestCase {
         return ["contents": print.contents, "details": print.details]
     }
 
+    func testMissingWorkNeedsMoreThanAMatchingDriveName() {
+        let work = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "absent")
+        for disk in ["/Volumes/Example", "00000000-0000-0000-0000-000000000000"] {
+            registry.volume = { _ in disk }
+            registry.add(work)
+            ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+            XCTAssertEqual(registry.paths, [work.path])
+        }
+    }
+
+    func testAnotherDiskWithTheSameWorkFolderStaysUntouched() throws {
+        let work = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "copy")
+        let original = UUID().uuidString, other = UUID().uuidString
+        registry.volume = { _ in original }
+        registry.add(work)
+        registry.volume = { _ in other }
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+        let file = work.appendingPathComponent("data")
+        try Data("different disk".utf8).write(to: file)
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(registry.paths, [work.path])
+    }
+
     func testInterruptedWorkIsKeptUntilItsDiskIsBack() throws {
         let transaction = try interruptedTransaction(["one"], swapped: 1)
         let copy = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "test", isDirectory: true)

@@ -514,7 +514,7 @@ struct OverviewView: View {
             if isBusyElsewhere {
                 Text("Another page is still working.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .padding(.top, 8)
             }
         }
@@ -536,12 +536,12 @@ struct OverviewView: View {
             } else {
                 Text(isScanning ? "Found so far" : "Archify found")
                     .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(total)
                     .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: total)
                 Text(isScanning ? " " : split)
                     .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityHidden(isScanning)
             }
@@ -566,7 +566,7 @@ struct OverviewView: View {
                     ProgressView().controlSize(.small)
                     Text(progressText)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.78))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
@@ -622,7 +622,7 @@ struct OverviewView: View {
             let freed = isMerging ? duplicates.running.freed : batch.isProcessing ? batch.totalSavedSpace : 0
             Text(isMerging ? "Merging identical files" : batch.isProcessing ? "Making your apps smaller" : "Moving files to the Trash")
                 .font(.system(size: 17))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.78))
             // Until the apps start, the total is still the last run's.
             ArchifyBigSize(freed)
                 .animation(reducesMotion ? nil : .easeOut(duration: 0.4), value: freed)
@@ -632,7 +632,7 @@ struct OverviewView: View {
             HStack {
                 Text(isMerging ? SpaceFormat.files(duplicates.running.done) : batch.currentApp.isEmpty ? " " : batch.currentApp)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if isMerging {
@@ -662,7 +662,7 @@ struct OverviewView: View {
             if smaller + shared > 0 {
                 Text("You got back")
                     .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(smaller + shared)
                 if smaller > 0 {
                     text(smallerApps == 1 ? "1 app is smaller." : "\(smallerApps) apps are smaller.")
@@ -675,7 +675,7 @@ struct OverviewView: View {
             } else {
                 Text(!trashed.isEmpty ? "Moved to the Trash" : kept.isEmpty ? "Nothing changed" : "Both versions were kept")
                     .font(.system(size: 17))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                 if moved > 0 { ArchifyBigSize(moved) }
             }
             if moved > 0 {
@@ -717,7 +717,7 @@ struct OverviewView: View {
     private func text(_ string: String) -> some View {
         Text(string)
             .font(.system(size: 15))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.primary.opacity(0.78))
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -792,7 +792,7 @@ private struct OverviewRow: View {
                         .font(.system(size: 14, weight: .medium))
                     Text(detail)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.78))
                 }
                 .lineLimit(1)
                 Spacer(minLength: 8)
@@ -804,7 +804,7 @@ private struct OverviewRow: View {
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
             }
             .padding(.horizontal, 10)
             .frame(height: 46)
@@ -849,7 +849,7 @@ private struct FreeUpSheet: View {
             ForEach(Self.parts.filter { size($0) > 0 }, id: \.self, content: row)
             Text(note)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.78))
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -900,7 +900,7 @@ private struct FreeUpSheet: View {
                 }
                 Text(detail(part))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
                 Button(expanded == part ? "Hide List" : contents.count == 1 ? "Show What It Is" : "Show All \(contents.count)") {
                     expanded = expanded == part ? nil : part
@@ -919,7 +919,7 @@ private struct FreeUpSheet: View {
                             }
                         }
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.78))
                         .padding(.trailing, 8)
                     }
                     .frame(maxHeight: 130)
@@ -967,7 +967,7 @@ private struct DiskSpaceBar: View {
                 Text(space.name).fontWeight(.medium)
                 Spacer()
                 Text("\(FootprintFormat.size(space.free)) free of \(FootprintFormat.size(space.total))")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .monospacedDigit()
             }
             .font(.system(size: 13))

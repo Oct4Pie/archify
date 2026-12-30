@@ -123,7 +123,7 @@ enum TrashAction {
     ///   - users: The apps that use an item, if not all of `appPaths` do.
     ///   - control: Lets the person stop before the next item.
     ///   - check: Why items have to stay after all, asked once the apps have
-    ///     quit, and again for an item that moves later than that.
+    ///     quit, and again right before each move.
     static func run(
         _ paths: [String],
         reviewed: [String: ReviewedItem],
@@ -161,11 +161,9 @@ enum TrashAction {
                     leave(paths, reason)
                 } else {
                     let refused = check?(ordered) ?? [:]
-                    let checked = Date()
-                    // The run may have been paused, or the items before this
-                    // one took a while.
+                    // Approval, a long review or a pause can make even
+                    // the first answer stale.
                     func reasonNow(_ path: String) -> String? {
-                        guard -checked.timeIntervalSinceNow > 1 else { return nil }
                         let open = RunningApplications.running(in: users[path] ?? appPaths)
                         guard open.isEmpty else { return "\(RunningApplications.names(of: open).joined(separator: ", ")) is open again." }
                         return check?([path])[path]

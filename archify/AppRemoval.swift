@@ -575,7 +575,7 @@ enum KnownApplications {
     static func spotlightApplicationPaths() -> [String]? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        process.arguments = ["kMDItemContentType == 'com.apple.application-bundle'"]
+        process.arguments = ["-0", "kMDItemContentType == 'com.apple.application-bundle'"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -587,10 +587,14 @@ enum KnownApplications {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
+        return applicationPaths(in: data)
+    }
+
+    static func applicationPaths(in data: Data) -> [String] {
+        String(decoding: data, as: UTF8.self)
+            .split(separator: "\0")
             .map(String.init)
-            .filter { $0.hasSuffix(".app") }
+            .filter { $0.lowercased().hasSuffix(".app") }
     }
 
     /// The app's identifier and those of bundles it ships inside it.

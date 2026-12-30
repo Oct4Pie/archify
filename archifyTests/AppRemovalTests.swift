@@ -357,6 +357,12 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(KnownApplications.bundleIdentifiers(inApplication: app.path), ["com.example.phone"])
     }
 
+    func testSpotlightPathsKeepLineBreaksAndMixedCase() {
+        let apps = ["One.APP", "Two\nParts.app", "Three.App"]
+        let data = Data((apps.joined(separator: "\0") + "\0").utf8)
+        XCTAssertEqual(KnownApplications.applicationPaths(in: data), apps)
+    }
+
     func testAppsArchifyFindsAreKnownWithoutSpotlight() throws {
         let app = library.deletingLastPathComponent().appendingPathComponent("Found.app/Contents")
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)

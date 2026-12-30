@@ -39,7 +39,7 @@ private extension Color {
 }
 
 private extension SpaceNode {
-    var isApp: Bool { isDirectory && name.hasSuffix(".app") }
+    var isApp: Bool { isDirectory && name.lowercased().hasSuffix(".app") }
 
     /// Without ".app", as Finder shows apps.
     var shortName: String {

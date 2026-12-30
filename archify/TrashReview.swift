@@ -302,7 +302,7 @@ struct TrashReviewSheet: View {
     /// An app on the list that stays while something it uses goes.
     private var keptApp: TrashReviewItem? {
         let using = Set(review.items.filter { selection.contains($0.path) }.flatMap(\.appPaths))
-        return review.items.first { $0.path.hasSuffix(".app") && using.contains($0.path) && !selection.contains($0.path) }
+        return review.items.first { $0.path.lowercased().hasSuffix(".app") && using.contains($0.path) && !selection.contains($0.path) }
     }
 
     private var movable: [String] { review.items.filter { $0.refusal == nil }.map(\.path) }

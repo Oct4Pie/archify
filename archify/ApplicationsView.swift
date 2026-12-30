@@ -1154,7 +1154,8 @@ enum OtherCopies {
         let registered = identifiers.flatMap { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }.map { realPath($0.path) }
         return Set(running + registered.filter(isInstalled)).filter { path in
             // A part of an app isn't a copy of it.
-            path.hasSuffix(".app") && !path.contains(".app/") && !known.contains(path)
+            let lower = path.lowercased()
+            return lower.hasSuffix(".app") && !lower.contains(".app/") && !known.contains(path)
         }.sorted()
     }
 

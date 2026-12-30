@@ -161,8 +161,10 @@ struct AppCacheScanner {
 
     /// The app a person opens, for one of its parts.
     private static func outermostApp(_ path: String) -> String? {
-        guard let end = path.range(of: ".app/")?.lowerBound else { return path.hasSuffix(".app") ? path : nil }
-        return path[..<end] + ".app"
+        guard let suffix = path.range(of: ".app/", options: .caseInsensitive) else {
+            return path.lowercased().hasSuffix(".app") ? path : nil
+        }
+        return String(path[..<suffix.upperBound].dropLast())
     }
 
     /// Folders whose direct children may be moved to the Trash.

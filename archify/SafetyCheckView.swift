@@ -129,11 +129,11 @@ struct SafetyCheckView: View {
     private var intro: some View {
         ShrinkIntro(
             tone: .blue,
-            title: "Unwanted software has to start somewhere",
+            title: "Review startup items and running programs",
             points: [
-                ("power", "What starts by itself", "Everything apps set to start with launch files, when you log in or turn on your Mac, including what System Settings names only by developer. It also lists other apps and tools running now."),
-                ("signature", "Who made it", "Archify checks each signature and points out what is unsigned, changed, or withdrawn by Apple. For the last one, macOS asks Apple about the certificate."),
-                ("info.circle", "This isn't an antivirus", "It doesn't look for known malware. macOS does that itself, and this page shows whether that is on.")
+                ("power", "What starts by itself", "Archify lists startup files it can find, plus running apps and tools. Check Login Items in System Settings for other startup apps."),
+                ("signature", "Who made it", "Archify checks program signatures where it can. macOS may ask Apple whether a certificate is still valid."),
+                ("info.circle", "This isn't an antivirus", "Archify doesn’t scan for malware. It shows the status of built-in protections when macOS reports it.")
             ],
             action: "Check This Mac",
             start: model.check
@@ -155,7 +155,7 @@ struct SafetyCheckView: View {
             ArchifyNotice(
                 title: isWhole ? "Nothing stands out" : "Nothing stands out in what Archify could check",
                 message: (unread == 0 ? "" : unread == 1 ? "1 item couldn't be read. " : "\(unread) items couldn't be read. ")
-                    + "Archify checked \(model.items.count - unread) items: what starts from launch files, and what is running now. Apps in your login items are listed only while they run. This isn't an antivirus, so it can't rule out malware.",
+                    + "Archify checked \(model.items.count - unread) \(model.items.count - unread == 1 ? "item" : "items"). This isn’t a malware scan. Check Login Items for other startup apps.",
                 kind: isWhole ? .success : .warning
             )
         } else {
@@ -186,7 +186,7 @@ struct SafetyCheckView: View {
             }
         }
         HStack {
-            Text("Login items that apps add themselves are in System Settings, where you can turn anything off without removing it.")
+            Text("You can manage more startup apps in Login Items.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Spacer()

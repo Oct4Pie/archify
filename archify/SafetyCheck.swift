@@ -357,28 +357,28 @@ struct MacProtection: Identifiable, Equatable {
         return [
             MacProtection(
                 id: "xprotect", title: "Malware protection",
-                explanation: "macOS checks apps against known malware when they open, and removes it when it finds some.",
+                explanation: "Checks for known malware.",
                 state: malwareProtection(text("/usr/bin/xprotect", ["status"])),
                 updated: installedDate(text("/usr/bin/xprotect", ["version"]))
             ),
             MacProtection(
                 id: "gatekeeper", title: "Checks on new apps",
-                explanation: "Apps you download must be from developers Apple knows.",
+                explanation: "Checks downloaded apps before you open them.",
                 state: state(text("/usr/sbin/spctl", ["--status"]), on: "assessments enabled", off: "assessments disabled"), settings: privacy
             ),
             MacProtection(
                 id: "integrity", title: "Locked system files",
-                explanation: "Nothing can change macOS itself, not even an administrator.",
+                explanation: "Restricts changes to system files.",
                 state: state(text("/usr/bin/csrutil", ["status"]), on: "status: enabled", off: "status: disabled")
             ),
             MacProtection(
                 id: "filevault", title: "Disk encryption",
-                explanation: "Without your password, nobody can read this disk if your Mac is lost.",
+                explanation: "Helps protect your files if your Mac is lost or stolen.",
                 state: state(text("/usr/bin/fdesetup", ["status"]), on: "FileVault is On", off: "FileVault is Off"), settings: privacy + "?FileVault"
             ),
             MacProtection(
                 id: "firewall", title: "Firewall",
-                explanation: "Blocks connections other computers start. It helps most on public networks.",
+                explanation: "Limits incoming connections from other computers.",
                 state: state(text("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"]), on: "State = 1", off: "State = 0", alsoOn: "State = 2"),
                 settings: "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall", isOptional: true
             )

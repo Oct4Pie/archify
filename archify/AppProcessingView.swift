@@ -547,7 +547,7 @@ struct AppProcessingView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing moves yet. When you optimize the copy and it is finished, the app at \(appState.outputDir) goes to the Trash. To get it back, move or rename the new copy, then use the Undo page before you empty the Trash.")
+            Text("Nothing moves yet. When the new copy is ready, Archify moves \(replacing?.url.path ?? "") to the Trash. To get it back, move or rename the new copy, then use Undo before you empty the Trash.")
         }
     }
 

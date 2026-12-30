@@ -48,6 +48,7 @@ jobs:
             BASE_SHA="$(git merge-base HEAD "origin/$DEFAULT_BRANCH")"
           fi
 
+          git diff --check "$BASE_SHA" HEAD
           git show "$BASE_SHA:archify.xcodeproj/project.pbxproj" > /tmp/base-project.pbxproj
           BASE="$(python3 scripts/project-version.py --project /tmp/base-project.pbxproj --target app)"
           if [[ "$CURRENT" != "$BASE" ]]; then
@@ -70,7 +71,6 @@ jobs:
       - name: Static checks
         run: |
           set -euo pipefail
-          git diff --check
           for script in scripts/*.sh; do bash -n "$script"; done
           plutil -lint archify.xcodeproj/project.pbxproj
           python3 -m py_compile archify.py tests/*.py scripts/*.py

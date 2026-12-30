@@ -278,6 +278,12 @@ class UpdateConfigurationTests(unittest.TestCase):
             paths & {"ldid", "ldid.cpp", "ldid.hpp", "machine.h", "Makefile"}
         )
 
+    def test_ci_checks_committed_changes_for_whitespace(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('git diff --check "$BASE_SHA" HEAD', workflow)
+
     def test_every_change_builds_the_whole_app(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"

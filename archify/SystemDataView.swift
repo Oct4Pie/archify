@@ -155,11 +155,13 @@ struct SystemDataView: View {
                 leftovers.kind = .developer
                 open(.leftovers)
             }
+            .accessibilityLabel("Open Cleanup for \(part.title)")
         case .caches:
             Button("Open Cleanup") {
                 leftovers.kind = .caches
                 open(.leftovers)
             }
+            .accessibilityLabel("Open Cleanup for \(part.title)")
         case .settings(let address):
             Button("Open Settings") { URL(string: address).map { _ = NSWorkspace.shared.open($0) } }
         case .trash:

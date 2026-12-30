@@ -2273,7 +2273,7 @@ def process_apps(app_dirs, args):
 
 
 def stop(signal_number, _frame):
-    """Unwind like Ctrl-C does, so the unfinished copy is removed."""
+    """Unwind like Ctrl-C does, so cleanup can run."""
     for number in STOP_SIGNALS:
         # A second one must not cut that short.
         signal.signal(number, signal.SIG_IGN)
@@ -2292,7 +2292,7 @@ def run():
     try:
         return main()
     except KeyboardInterrupt as interruption:
-        message = "Stopped. The unfinished copy was removed."
+        message = "Stopped."
         if isinstance(interruption, StoppedWhileOpen):
             message = (
                 "Stopped. The unfinished copy may still be open. "

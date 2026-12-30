@@ -748,6 +748,27 @@ class ArchifyCLITests(unittest.TestCase):
         library.unlink()
         self.assertEqual(archify.architecture_to_keep(app, "arm64"), "x86_64")
 
+    def test_stop_does_not_claim_failed_cleanup_succeeded(self):
+        app = self.make_app()
+        output = self.root / "Output"
+        output.mkdir()
+
+        def interrupt(_):
+            raise KeyboardInterrupt(signal.SIGINT)
+
+        def run_copy():
+            return archify.duplicate_app(app, output, finish=interrupt)
+
+        messages = io.StringIO()
+        with mock.patch.object(archify, "main", run_copy), \
+             mock.patch.object(signal, "signal"), \
+             mock.patch.object(shutil, "rmtree"), \
+             contextlib.redirect_stdout(messages):
+            self.assertEqual(archify.run(), 128 + signal.SIGINT)
+        self.assertEqual(len(list(output.iterdir())), 1)
+        self.assertIn("Unfinished files are still at", messages.getvalue())
+        self.assertNotIn("copy was removed", messages.getvalue())
+
     def test_stopping_a_run_leaves_no_copy(self):
         app = self.make_app()
         program = app / "Contents" / "MacOS" / "Runner"

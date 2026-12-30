@@ -223,7 +223,8 @@ struct AppCacheScanner {
         var info = stat()
         guard lstat(path, &info) == 0 else { return (0, false, true, false, false) }
         guard info.st_mode & S_IFMT == S_IFDIR else {
-            return (UInt64(max(info.st_blocks, 0)) * 512, openFiles.contains(FileStamp(info)), true, false, false)
+            let size = info.st_nlink > 1 ? 0 : UInt64(max(info.st_blocks, 0)) * 512
+            return (size, openFiles.contains(FileStamp(info)), true, false, false)
         }
         let lock = NSLock()
         var size: UInt64 = 0

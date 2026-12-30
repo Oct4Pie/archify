@@ -606,7 +606,9 @@ struct AppFootprintScanner {
         }
         var found = Inspection(size: 0, isComplete: true, modified: values.contentModificationDate)
         if values.isSymbolicLink == true || values.isDirectory != true {
-            found.size = UInt64(values.totalFileAllocatedSize ?? 0)
+            // A loose file can't include its other names in this item.
+            let shared = values.isRegularFile == true && (values.allValues[.linkCountKey] as? Int ?? 1) > 1
+            found.size = shared ? 0 : UInt64(values.totalFileAllocatedSize ?? 0)
             found.mayHoldDocuments = values.isRegularFile == true && Self.mayBeDocument("", in: category)
             return found
         }

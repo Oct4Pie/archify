@@ -245,6 +245,20 @@ final class AppFootprintScannerTests: XCTestCase {
         XCTAssertEqual(scanner.inspect(path: folder.path, category: .caches).size, 0)
     }
 
+    func testLooseCacheFilesWithOtherNamesDoNotPromiseFreeSpace() throws {
+        let name = "Caches/com.example.Tool"
+        try make(name, in: home, contents: Data(repeating: 7, count: 1_200_000))
+        let file = home.appendingPathComponent(name).path
+        let caches = AppCacheScanner(home: home.deletingLastPathComponent().path, appPath: { _ in nil }, isRunning: { _ in false })
+        XCTAssertGreaterThan(try XCTUnwrap(scanner.measure(path: file).size), 0)
+        XCTAssertEqual(caches.caches().count, 1)
+
+        XCTAssertEqual(link(file, file + ".copy"), 0)
+        XCTAssertEqual(scanner.measure(path: file).size, 0)
+        XCTAssertEqual(scanner.measure(path: file + ".copy").size, 0)
+        XCTAssertTrue(caches.caches().isEmpty)
+    }
+
     func testAppleAppsGetNoRelatedItems() throws {
         let safari = try makeApp("Safari", identifier: "com.apple.Safari")
         XCTAssertEqual(safari.source, .apple)

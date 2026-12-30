@@ -811,6 +811,24 @@ class ArchifyCLITests(unittest.TestCase):
             archify.architecture_to_keep(app, "x86_64"), "x86_64h"
         )
 
+    def test_an_unreadable_library_stops_the_estimate(self):
+        app = self.make_app()
+        self.make_program(
+            app / "Contents" / "MacOS" / "Runner", "x86_64", "arm64"
+        )
+        library = app / "Contents" / "Frameworks" / "Library.dylib"
+        self.make_library(library, "x86_64")
+        for path in (library, library.parent):
+            with self.subTest(path=path):
+                mode = path.stat().st_mode
+                path.chmod(0)
+                try:
+                    status, log = self.run_cli("-app", app, "-arch", "arm64", "-n")
+                finally:
+                    path.chmod(mode)
+                self.assertEqual(status, 1, log)
+                self.assertNotIn("Would remove", log)
+
     def test_a_link_loop_is_reported_without_a_traceback(self):
         app = self.make_app()
         loop = self.root / "Loop.app"

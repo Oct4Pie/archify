@@ -85,19 +85,11 @@ def run_process(arguments, **kwargs):
 
 
 def is_mach(path):
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-
+    info = os.lstat(path)
     if not stat.S_ISREG(info.st_mode):
         return False
-
-    try:
-        with open(path, "rb") as file_handle:
-            return file_handle.read(4) in MACH_O_MAGICS
-    except OSError:
-        return False
+    with open(path, "rb") as file_handle:
+        return file_handle.read(4) in MACH_O_MAGICS
 
 
 def machine_architecture():
@@ -319,16 +311,13 @@ MIXED_APP = (
 def mach_file_types(path):
     """The Mach-O file type of each slice that holds one."""
     types = set()
-    try:
-        with open(path, "rb") as file_handle:
-            for _, offset, _ in get_mach_slice_ranges(path) or []:
-                file_handle.seek(offset)
-                header = file_handle.read(16)
-                order = THIN_MACH_O_ORDERS.get(header[:4])
-                if order and len(header) == 16:
-                    types.add(struct.unpack(f"{order}I", header[12:])[0])
-    except OSError:
-        pass
+    with open(path, "rb") as file_handle:
+        for _, offset, _ in get_mach_slice_ranges(path) or []:
+            file_handle.seek(offset)
+            header = file_handle.read(16)
+            order = THIN_MACH_O_ORDERS.get(header[:4])
+            if order and len(header) == 16:
+                types.add(struct.unpack(f"{order}I", header[12:])[0])
     return types
 
 
@@ -340,8 +329,14 @@ def is_program(path):
 
 def mach_files(app):
     """Every Mach-O file in the app, nested apps and helpers included."""
+    def unreadable(error):
+        # A library in a folder we skipped could need the other architecture.
+        raise error
+
     found = []
-    for root, directories, files in os.walk(str(app), followlinks=False):
+    for root, directories, files in os.walk(
+        str(app), followlinks=False, onerror=unreadable
+    ):
         directories[:] = [
             directory
             for directory in directories

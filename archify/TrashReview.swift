@@ -154,7 +154,7 @@ enum TrashAction {
                     outcomes += paths.map { TrashOutcome(path: $0, trashedPath: nil, error: reason) }
                 }
                 if !stillOpen.isEmpty {
-                    leave(paths, "\(RunningApplications.names(of: stillOpen).joined(separator: ", ")) is still open.")
+                    leave(paths, "Quit \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: stillOpen))) and try again.")
                 } else if !helperReady {
                     leave(paths, "Nothing was moved, because Archify Helper isn't ready. Try again once it is set up.")
                 } else if let reason = privileged.isEmpty ? nil : HelperToolManager.shared.prepareForChanges() {
@@ -165,7 +165,7 @@ enum TrashAction {
                     // the first answer stale.
                     func reasonNow(_ path: String) -> String? {
                         let open = RunningApplications.running(in: users[path] ?? appPaths)
-                        guard open.isEmpty else { return "\(RunningApplications.names(of: open).joined(separator: ", ")) is open again." }
+                        guard open.isEmpty else { return "Quit \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: open))) and try again." }
                         return check?([path])[path]
                     }
                     let trasher = Trasher(policy: policy, reviewed: reviewed)
@@ -327,8 +327,8 @@ struct TrashReviewSheet: View {
 
             if !openApps.isEmpty {
                 ArchifyNotice(
-                    title: "\(RunningApplications.names(of: openApps).joined(separator: ", ")) is open",
-                    message: "Archify will ask it to quit first. If it doesn't quit, nothing is moved.",
+                    title: "Archify will ask \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: openApps))) to quit",
+                    message: "If any apps stay open, nothing moves.",
                     kind: .warning
                 )
             }

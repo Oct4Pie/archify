@@ -363,7 +363,8 @@ def architecture_to_keep(app, target_arch):
     family is kept everywhere, and only if every program, library and plug-in
     in the app has it: one without it needs the other family in the rest.
     An app only for the other kind of Mac keeps that kind's code. The two
-    Apple silicon instruction sets can't be mixed in a program either.
+    Apple silicon instruction sets can't be mixed in a program either, so
+    everything it may load needs the very one the programs keep.
     """
     if target_arch in APPLE_SILICON:
         wanted, other, other_arch = APPLE_SILICON, INTEL, "x86_64"
@@ -388,14 +389,21 @@ def architecture_to_keep(app, target_arch):
         family, target_arch = other, other_arch
     if any(not found & family for found in images):
         return None
-    if family is not APPLE_SILICON or not programs:
-        return target_arch
     # The second entry stands in for a file with a single slice.
     kept = {
         preferred_architecture([*found, None], target_arch)
-        for found in programs
-    }
-    return kept.pop() if len(kept) == 1 else None
+        for found in deciding
+    } or {target_arch}
+    if len(kept) > 1:
+        return None
+    choice = kept.pop()
+    for found in images:
+        # Intel code for newer processors also loads the general kind.
+        if choice not in found and not (
+            choice == "x86_64h" and "x86_64" in found
+        ):
+            return None
+    return choice
 
 
 def has_valid_code_signature(path, deep=False, strict=True):
@@ -1285,6 +1293,14 @@ def rename_exclusive(source, destination):
 class CopyStillOpen(RuntimeError):
     """The copy was opened and hasn't quit, so it can't be removed yet."""
 
+    folder = None
+
+
+class StoppedWhileOpen(KeyboardInterrupt):
+    """The run was stopped while the copy may be open."""
+
+    folder = None
+
 
 def inside_app(source_apps, folder):
     """Why writing to ``folder`` would change an app, or None."""
@@ -1389,8 +1405,9 @@ def duplicate_app(app_dir, output_dir, finish=None):
                 "Destination already exists; refusing to merge into it: "
                 f"{destination}"
             ) from None
-    except CopyStillOpen:
+    except (CopyStillOpen, StoppedWhileOpen) as error:
         keep_staging = True
+        error.folder = staging
         raise
     finally:
         if not keep_staging:
@@ -1769,29 +1786,43 @@ def open_and_quit_app(app_path, open_time=10.0, quit_time=10.0):
     stays open is left alone.
     """
     Log.append("Opening the copy once")
-    result = run_process(
-        [OPEN, "-n", app_path],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            "Failed to open the copy: "
-            + (result.stderr.strip() or "open failed")
-        )
-
     started = False
-    deadline = time.monotonic() + open_time
-    while time.monotonic() < deadline:
-        started = bool(processes_in(app_path)) or started
-        time.sleep(0.25)
-    if not started:
-        raise RuntimeError(
-            "The copy didn't open, or macOS opened it from another place. "
-            "If it is open, quit it. Then try again without --launch."
+    try:
+        result = run_process(
+            [OPEN, "-n", app_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
+        if result.returncode != 0:
+            raise RuntimeError(
+                "Failed to open the copy: "
+                + (result.stderr.strip() or "open failed")
+            )
 
+        deadline = time.monotonic() + open_time
+        while time.monotonic() < deadline:
+            started = bool(processes_in(app_path)) or started
+            time.sleep(0.25)
+        if not started:
+            raise CopyStillOpen(
+                "The copy didn't open, or macOS opened it from another place."
+            )
+        end_processes(app_path, quit_time)
+    except KeyboardInterrupt as interruption:
+        # One that hasn't shown up yet may still be about to open.
+        try:
+            started = bool(processes_in(app_path)) or started
+            end_processes(app_path, quit_time)
+        except CopyStillOpen:
+            started = False
+        if started:
+            raise
+        raise StoppedWhileOpen(*interruption.args) from None
+
+
+def end_processes(app_path, quit_time):
+    """Ask the programs in the app to end, and wait until they have."""
     Log.append("Ending the copy")
     asked = set()
     deadline = time.monotonic() + quit_time
@@ -2018,6 +2049,14 @@ def finish_copy(app, args, source_state):
             )
 
 
+def unfinished_copy_advice(folder):
+    return (
+        "Quit it if it is open, then delete the unfinished copy, in the "
+        f"hidden folder {folder}. To make a copy without opening it, leave "
+        "out --launch."
+    )
+
+
 def process_app(source_app, output_dir, args):
     Log.append(
         f"\nCreating a copy at {output_dir} "
@@ -2035,8 +2074,7 @@ def process_app(source_app, output_dir, args):
         )
     except CopyStillOpen as error:
         Log.append(
-            f"Stopped: {error} Quit it, then delete the unfinished copy, in "
-            f"the hidden folder that starts with .archify-copy- in {output_dir}"
+            f"Stopped: {error} {unfinished_copy_advice(error.folder)}"
         )
         return False
     except (OSError, RuntimeError) as error:
@@ -2094,11 +2132,28 @@ def main():
 
     # Writing inside an original app would change it, so check every app
     # against every place this run writes to before creating anything.
-    app_dirs = sorted(set(args.app_dir))
-    source_apps = []
-    for app_dir in app_dirs:
-        with contextlib.suppress(OSError):
-            source_apps.append(Path(app_dir).expanduser().resolve(strict=True))
+    # An app given twice, such as by a link to it, counts once.
+    found = {}
+    for app_dir in sorted(set(args.app_dir)):
+        try:
+            source = Path(app_dir).expanduser().resolve(strict=True)
+        except OSError:
+            found[app_dir] = app_dir
+        else:
+            found.setdefault(file_identity(source), source)
+    app_dirs = [str(app) for app in found.values()]
+    source_apps = [app for app in found.values() if isinstance(app, Path)]
+    if not args.dry_run:
+        names = {}
+        for source in source_apps:
+            other = names.setdefault(source.name.casefold(), source)
+            if other is not source:
+                Log.append(
+                    "These apps have the same name, so their copies can't be "
+                    f"in one folder: {other}, {source}. Run them separately, "
+                    "with different output folders."
+                )
+                return 1
     checks = []
     if not args.dry_run:
         checks.append((args.output_dir, output_overlap))
@@ -2223,9 +2278,15 @@ def run():
     try:
         return main()
     except KeyboardInterrupt as interruption:
+        message = "Stopped. The unfinished copy was removed."
+        if isinstance(interruption, StoppedWhileOpen):
+            message = (
+                "Stopped. The unfinished copy may still be open. "
+                + unfinished_copy_advice(interruption.folder)
+            )
         # The window it would show in may be gone.
         with contextlib.suppress(OSError):
-            Log.append("Stopped. The unfinished copy was removed.")
+            Log.append(message)
         return 128 + (interruption.args or (signal.SIGINT,))[0]
 
 

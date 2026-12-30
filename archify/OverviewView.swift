@@ -46,6 +46,8 @@ final class OverviewModel: ObservableObject {
     @Published private var countedTwice: UInt64 = 0
     /// Without Full Disk Access, macOS would ask about each folder.
     @Published private(set) var skippedFiles = false
+    /// How long the files counted here were left alone.
+    @Published private(set) var fileAge = SpaceMapViewModel.Age.year
     @Published private(set) var trash: [TrashSummary] = []
     @Published private(set) var merged: ShrinkSummary?
     /// Why the apps were left alone after all.
@@ -74,8 +76,10 @@ final class OverviewModel: ObservableObject {
                   let total = values.volumeTotalCapacity, total > 0,
                   let free = values.volumeAvailableCapacityForImportantUsage
             else { return nil }
-            // The home folder is on a hidden part of the startup disk.
-            let name = (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName
+            // The home folder is on a hidden part of the startup disk, unless
+            // someone moved it to another one.
+            let named = SystemDataScanner.isHomeOnStartupDisk ? URL(fileURLWithPath: "/") : FileManager.default.homeDirectoryForCurrentUser
+            let name = (try? named.resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName
             return DiskSpace(name: name ?? "This Mac", free: UInt64(max(free, 0)), total: UInt64(total))
         }
     }
@@ -157,7 +161,7 @@ final class OverviewModel: ObservableObject {
     }
 
     /// Whether one of the folders is, or holds, the path.
-    private static func holds(_ folders: Set<String>, _ path: String) -> Bool {
+    static func holds(_ folders: Set<String>, _ path: String) -> Bool {
         var path = path as NSString
         while path.length > 1 {
             if folders.contains(path as String) { return true }
@@ -194,6 +198,7 @@ final class OverviewModel: ObservableObject {
         countCopies(leftovers, duplicates)
         let merged = Set(groups.flatMap { $0.copies.map(\.path) })
         let files = storage.forgottenFiles.filter { !merged.contains($0.path) && !Self.holds(listed, $0.path) }
+        fileAge = storage.age
         fileCount = files.count
         fileSize = files.reduce(0) { $0 + $1.node.size }
     }
@@ -234,7 +239,10 @@ final class OverviewModel: ObservableObject {
         case .apps: return batch.appSizes.reduce(0) { $0 + $1.2 }
         case .duplicates: return isComplete(duplicates) ? duplicates.savings - min(countedTwice, duplicates.savings) : 0
         case .files: return fileSize
-        case .developer: return leftovers.size(of: .developer) + leftovers.size(of: .caches)
+        case .developer:
+            let caches = leftovers.size(of: .caches)
+            // Those of a removed app count among the leftovers.
+            return leftovers.size(of: .developer) + caches - (known.contains(.leftovers) ? min(leftovers.cachesAmongLeftovers, caches) : 0)
         case .leftovers: return leftovers.size(of: .leftovers) + leftovers.size(of: .installers)
         }
     }
@@ -404,6 +412,8 @@ struct OverviewView: View {
         .padding(.top, 36)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The other pages may have changed something meanwhile.
+        .onAppear { recountFiles() }
         .onChange(of: storage.revision) { _ in recountFiles() }
         .onChange(of: storage.age) { _ in recountFiles() }
         .onChange(of: duplicates.savings) { _ in recountFiles() }
@@ -416,7 +426,7 @@ struct OverviewView: View {
 
     private func recountFiles() {
         model.countCopies(leftovers, duplicates)
-        guard model.known.contains(.files), !model.skippedFiles, !storage.isScanning, storage.root != nil else { return }
+        guard model.known.contains(.files), !model.skippedFiles, !storage.isScanning, storage.root?.name == SpaceKind.home else { return }
         model.countFiles(leftovers, storage, duplicates)
     }
 
@@ -607,6 +617,7 @@ struct OverviewView: View {
         // This run's own numbers. Optimize Apps may do more meanwhile.
         let apps = model.optimized ?? .init()
         let failed = apps.failed + apps.partial + stuck.count + (model.merged?.failed ?? 0)
+        let kept = model.merged?.kept ?? []
         let smaller = apps.saved
         let smallerApps = apps.changed
         let shared = model.merged?.freed ?? 0
@@ -625,13 +636,18 @@ struct OverviewView: View {
                         .padding(.top, 8)
                 }
             } else {
-                Text(moved > 0 ? "Moved to the Trash" : "Nothing changed")
+                Text(moved > 0 ? "Moved to the Trash" : kept.isEmpty ? "Nothing changed" : "Both versions were kept")
                     .font(.system(size: 17))
                     .foregroundStyle(.secondary)
                 if moved > 0 { ArchifyBigSize(moved) }
             }
             if moved > 0 {
                 text("\(FootprintFormat.size(moved)) is in the Trash. It still uses space until you empty the Trash.")
+                    .padding(.top, 8)
+            }
+            if !kept.isEmpty { text(kept.joined(separator: " ")).padding(.top, 8) }
+            if model.merged?.isMissingFromUndo == true || model.trash.contains(where: \.isMissingFromUndo) {
+                text("The Undo page doesn’t list all of this." + (model.trash.contains(where: \.isMissingFromUndo) ? " Use Put Back in Finder’s Trash for the files it leaves out." : ""))
                     .padding(.top, 8)
             }
             if let reason = model.skippedApps { text(reason).padding(.top, 8) }
@@ -676,7 +692,7 @@ struct OverviewView: View {
             return duplicates.groups.isEmpty ? "None over 1 MB" : count(duplicates.groups.count, "file has copies", "files have copies")
         case .apps: return batch.appSizes.isEmpty ? "All as small as they can be" : count(batch.appSizes.count, "app", "apps")
         case .files:
-            return model.fileCount == 0 ? "None untouched for \(storage.age.title)" : count(model.fileCount, "file", "files") + ", untouched for \(storage.age.title), for you to pick"
+            return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title), for you to pick"
         case .developer:
             let number = leftovers.developerFiles.count + leftovers.caches.count
             return number == 0 ? "None" : "\(count(number, "app or tool", "apps and tools")), remade when needed"
@@ -685,6 +701,9 @@ struct OverviewView: View {
                 leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "removed app", "removed apps"),
                 leftovers.installers.isEmpty ? nil : count(leftovers.installers.count, "installer", "installers")
             ].compactMap { $0 }
+            guard leftovers.unreadFolders.isEmpty else {
+                return (parts.isEmpty ? "None found" : parts.joined(separator: ", ")) + ", not every folder could be checked"
+            }
             return parts.isEmpty ? "None" : parts.joined(separator: ", ")
         }
     }

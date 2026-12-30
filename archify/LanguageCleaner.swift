@@ -90,7 +90,8 @@ final class LanguageCleaner: ObservableObject {
         var appCounts: [String: Int] = [:]
         var sizes: [String: UInt64] = [:]
         for app in apps {
-            for language in app.languages where !isProtected(language, in: app) {
+            // Removing an empty one frees nothing, so it stays.
+            for language in app.languages where !isProtected(language, in: app) && app.size(of: language) > 0 {
                 appCounts[language, default: 0] += 1
                 sizes[language, default: 0] += app.size(of: language)
             }
@@ -410,9 +411,10 @@ final class LanguageCleaner: ObservableObject {
                 let folders = app.languages
                     .filter { selectedLanguages.contains($0) && !isProtected($0, in: app) }
                     .flatMap { language in
+                        // Only what the list and the question count.
                         (app.languagePaths[language] ?? []).map {
                             Removal.Folder(language: language, path: $0, size: app.folderSizes[$0] ?? 0)
-                        }
+                        }.filter { $0.size > 0 }
                     }
                 return folders.isEmpty ? nil : Removal(
                     appID: app.id, appPath: app.appPath, revision: app.revision, folders: folders.sorted { $0.path < $1.path }
@@ -527,20 +529,10 @@ final class LanguageCleaner: ObservableObject {
             completion(false, "Language resource is outside a supported application bundle.")
             return
         }
-        do {
-            let place = try fileManager.url(
-                for: .itemReplacementDirectory, in: .userDomainMask,
-                appropriateFor: URL(fileURLWithPath: removal.appPath), create: true
-            )
-            let error = SecureDirectoryRemover(staging: place).remove(targets, fromApplication: removal.appPath) {
-                AppRevision(path: removal.appPath) == revision
-            }
-            // Only when empty, so what couldn't be put back is never deleted.
-            rmdir(place.path)
-            completion(error == nil, error)
-        } catch {
-            completion(false, error.localizedDescription)
-        }
+        let folder = (removal.appPath as NSString).deletingLastPathComponent
+        let error = SecureDirectoryRemover(staging: URL(fileURLWithPath: folder, isDirectory: true), registry: .shared)
+            .remove(targets, fromApplication: removal.appPath) { AppRevision(path: removal.appPath) == revision }
+        completion(error == nil, error)
     }
 
     private func applySuccessfulRemoval(_ item: Removal.Folder, from removal: Removal) {

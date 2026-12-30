@@ -15,8 +15,9 @@ final class UndoViewModel: ObservableObject {
     @Published private(set) var progress = 0.0
     @Published private(set) var result: (record: UndoRecord, summary: UndoSummary)?
     @Published private(set) var problem: String?
-    /// A record to confirm, with the space undoing it uses.
-    @Published var asked: (record: UndoRecord, size: UInt64)?
+    /// A record to confirm, with the space undoing it uses, and what has to
+    /// be free for that.
+    @Published var asked: (record: UndoRecord, used: UInt64, free: UInt64)?
     @Published private(set) var isAsking = false
     /// Another page asked to see the Undo page.
     @Published var isRequested = false
@@ -39,10 +40,10 @@ final class UndoViewModel: ObservableObject {
         guard undoing == nil, !isAsking else { return }
         isAsking = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let size = UndoStore().neededSpace(for: record)
+            let space = UndoStore().neededSpace(for: record)
             DispatchQueue.main.async {
                 self.isAsking = false
-                self.asked = (record, size)
+                self.asked = (record, space.used, space.free)
             }
         }
     }
@@ -57,7 +58,7 @@ final class UndoViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [control] in
             let store = UndoStore()
             if let space = store.missingSpace(for: record) {
-                let problem = "This needs \(FootprintFormat.size(space.needed)) again, and only \(FootprintFormat.size(space.free)) is free."
+                let problem = "This needs \(FootprintFormat.size(space.needed)) of free space while it works, and only \(FootprintFormat.size(space.free)) is free."
                 DispatchQueue.main.async {
                     control.finish()
                     self.problem = problem
@@ -77,7 +78,7 @@ final class UndoViewModel: ObservableObject {
                 case .merge: kind = .mergedDuplicates
                 case .compress: kind = .compressedFolders
                 }
-                SpaceSaved.shared.takeBack(summary.size, from: kind)
+                SpaceSaved.shared.takeBack(summary.size, from: kind, changedOn: record.date)
                 self.records = records
                 self.result = (record, summary)
                 self.undoing = nil
@@ -151,7 +152,7 @@ struct UndoView: View {
             Button(action(asked.record)) { model.undo(asked.record) }
             Button("Cancel", role: .cancel) {}
         } message: { asked in
-            Text("This uses \(FootprintFormat.size(asked.size)) again. The files keep their contents either way.")
+            Text("This uses \(FootprintFormat.size(asked.used)) again, and needs \(FootprintFormat.size(asked.free)) of free space while it works. The files keep their contents either way.")
         }
     }
 
@@ -191,8 +192,7 @@ struct UndoView: View {
         let message = [
             summary.wasCanceled ? "You stopped before the end. The rest is still listed." : nil,
             summary.skipped > 0 ? "\(SpaceFormat.files(summary.skipped)) changed or went away since, so there was nothing to undo." : nil,
-            summary.problems.isEmpty ? nil : summary.problems.prefix(3).joined(separator: " ")
-                + (summary.problems.count > 3 ? " And \((summary.problems.count - 3).formatted()) more." : "")
+            problems(summary)
         ].compactMap { $0 }.joined(separator: " ")
         return ArchifyNotice(
             title: summary.restored == 0 ? "Nothing was undone" : "\(verb) \(noun)",
@@ -200,6 +200,13 @@ struct UndoView: View {
             kind: summary.problems.isEmpty ? .success : .warning,
             onDismiss: model.dismissResult
         )
+    }
+
+    /// All that say where a second version is, and a few of the others.
+    private func problems(_ summary: UndoSummary) -> String? {
+        guard !summary.problems.isEmpty else { return nil }
+        let shown = max(summary.kept, 3), left = summary.problems.count - shown
+        return summary.problems.prefix(shown).joined(separator: " ") + (left > 0 ? " And \(left.formatted()) more." : "")
     }
 
     private func row(_ record: UndoRecord) -> some View {

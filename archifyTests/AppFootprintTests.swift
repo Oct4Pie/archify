@@ -168,25 +168,81 @@ final class AppFootprintScannerTests: XCTestCase {
         XCTAssertTrue(footprint.hasUnreadableItems)
     }
 
-    func testNewestCopyHasTheHighestVersionThenWasOpenedLast() {
-        func copy(_ path: String, _ version: String?, opened: TimeInterval?) -> InstalledApplication {
+    func testOnlyASurelyNewerCopyMakesAnotherOneOlder() {
+        func copy(_ version: String?, _ build: String? = nil, opened: TimeInterval? = nil) -> InstalledApplication {
             InstalledApplication(
-                path: path, name: "Example", bundleIdentifier: "com.example.App",
-                version: version, executableName: nil, alternateNames: [], teamIdentifier: nil,
+                path: "/a/\(UUID().uuidString).app", name: "Example", bundleIdentifier: "com.example.App",
+                version: version, build: build, executableName: nil, alternateNames: [], teamIdentifier: nil,
                 vendor: nil, source: .other, lastUsed: opened.map(Date.init(timeIntervalSince1970:))
             )
         }
+        func older(_ copies: [InstalledApplication]) -> [Bool] { copies.map { $0.isOlder(than: copies) } }
 
-        XCTAssertEqual(InstalledApplication.newest(of: [
-            copy("/a/9.3.app", "9.3", opened: 300),
-            copy("/a/9.10.app", "9.10", opened: 100),
-            copy("/a/9.4.app", "9.4", opened: 200)
-        ])?.path, "/a/9.10.app")
-        XCTAssertEqual(InstalledApplication.newest(of: [
-            copy("/a/Old.app", "2.0", opened: 100),
-            copy("/a/Recent.app", "2.0", opened: 200),
-            copy("/a/Unknown.app", nil, opened: 300)
-        ])?.path, "/a/Recent.app")
+        XCTAssertEqual(older([copy("9.3"), copy("9.10"), copy("9.4")]), [true, false, true])
+        // The build that was opened last isn't the newest one.
+        XCTAssertEqual(older([copy("3.0", "10", opened: 200), copy("3.0", "11", opened: 100)]), [true, false])
+        // Nothing says which of these is newer.
+        XCTAssertEqual(older([copy("2.0", "7", opened: 100), copy("2.0", "7", opened: 200)]), [false, false])
+        XCTAssertEqual(older([copy("2.0"), copy("2.0.0"), copy(nil), copy("2.0 beta"), copy("")]), [false, false, false, false, false])
+    }
+
+    func testAnotherCopyElsewhereMakesDataShared() throws {
+        let app = try makeApp("Example", identifier: "com.example.App")
+        try make("Caches/com.example.App", in: home, directory: true)
+        XCTAssertEqual(related([app])[app.path]?.values.map { $0 }, [.exact])
+        let copy = InstalledApplication(
+            path: "/Volumes/Other/Example.app", name: "Example", bundleIdentifier: "com.example.App", version: nil,
+            executableName: nil, alternateNames: [], teamIdentifier: nil, vendor: nil, source: .other, lastUsed: nil
+        )
+        XCTAssertEqual(related([app, copy])[app.path]?.values.map { $0 }, [.shared])
+    }
+
+    func testWebsiteDataIsFoundAtAnyDepth() throws {
+        let scanner = AppFootprintScanner()
+        for (index, path) in ["IndexedDB/site/data", "Default/IndexedDB/site/data", "a/b/Local Storage/leveldb/1.log", "LocalStorage/x"].enumerated() {
+            let folder = "Library/Caches/com.example.App\(index)"
+            try make(folder + "/" + path, in: home)
+            XCTAssertTrue(scanner.inspect(path: home.appendingPathComponent(folder).path, category: .caches).mayHoldDocuments, path)
+        }
+        try make("Library/Caches/IndexedDB/data", in: home)
+        XCTAssertTrue(scanner.inspect(path: home.appendingPathComponent("Library/Caches/IndexedDB").path, category: .caches).mayHoldDocuments)
+        try make("Library/Caches/com.example.Plain/fsCachedData/IndexedDB", in: home)
+        XCTAssertFalse(scanner.inspect(path: home.appendingPathComponent("Library/Caches/com.example.Plain").path, category: .caches).mayHoldDocuments)
+    }
+
+    func testACacheThatCannotBeReadIsNotPicked() throws {
+        let app = try makeApp("Example", identifier: "com.example.App")
+        let folder = home.appendingPathComponent("Library/Caches/com.example.App")
+        try make("Library/Caches/com.example.App/plain/data", in: home)
+        let scanner = AppFootprintScanner()
+        func item() throws -> FootprintItem {
+            let related = AppFootprintScanner.RelatedItem(path: folder.path, category: .caches, confidence: .exact)
+            return try XCTUnwrap(scanner.footprintItems(for: app, related: [related], inspected: [:]).first { $0.category == .caches })
+        }
+        let before = try item()
+        XCTAssertTrue(before.isSafeToPick)
+
+        try make("Library/Caches/com.example.App/closed/IndexedDB/site", in: home)
+        let closed = folder.appendingPathComponent("closed").path
+        XCTAssertEqual(chmod(closed, 0), 0)
+        defer { chmod(closed, 0o755) }
+        let after = try item()
+        XCTAssertFalse(after.isComplete)
+        XCTAssertTrue(after.mayHoldDocuments)
+        XCTAssertFalse(after.isSafeToPick)
+        XCTAssertNotNil(before.concern(scanner.inspect(path: folder.path, category: .caches)))
+    }
+
+    func testAFileWithTwoNamesCountsOnce() throws {
+        let folder = home.appendingPathComponent("Library/Caches/com.example.App")
+        try make("Library/Caches/com.example.App/a", in: home, contents: Data(count: 100_000))
+        let scanner = AppFootprintScanner()
+        let single = try XCTUnwrap(scanner.inspect(path: folder.path, category: .caches).size)
+        XCTAssertEqual(link(folder.path + "/a", folder.path + "/b"), 0)
+        XCTAssertEqual(scanner.inspect(path: folder.path, category: .caches).size, single)
+        // Its space stays in use as long as it has a name somewhere else.
+        XCTAssertEqual(link(folder.path + "/a", home.path + "/kept"), 0)
+        XCTAssertEqual(scanner.inspect(path: folder.path, category: .caches).size, 0)
     }
 
     func testAppleAppsGetNoRelatedItems() throws {

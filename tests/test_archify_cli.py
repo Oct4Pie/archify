@@ -85,6 +85,7 @@ class ArchifyCLITests(unittest.TestCase):
         processors = {
             "i386": (7, 3),
             "x86_64": (0x01000007, 3),
+            "x86_64h": (0x01000007, 8),
             "arm64": (0x0100000C, 0),
             "arm64e": (0x0100000C, 2),
         }
@@ -595,14 +596,63 @@ class ArchifyCLITests(unittest.TestCase):
             for pid in running:
                 os.kill(pid, signal.SIGKILL)
 
-            # Nothing opened, so there is nothing it may quit.
+            # Nothing opened here, but macOS may have opened it elsewhere.
             opener.write_text("#!/bin/sh\n", encoding="utf-8")
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(archify.CopyStillOpen):
                 archify.open_and_quit_app(str(app), 0.5, 1)
             opener.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             with self.assertRaises(RuntimeError):
                 archify.open_and_quit_app(str(app), 0.5, 1)
         self.assertIsNone(other.poll())
+
+    def test_stopping_while_the_copy_is_open(self):
+        app = self.make_app()
+        runner = app / "Contents" / "MacOS" / "Runner"
+        self.copy_tool("/bin/sleep", runner)
+        self.sign(runner)
+        opener = self.root / "open"
+        script = (
+            "import os, signal, sys, threading, archify\n"
+            "archify.OPEN = sys.argv.pop()\n"
+            "end = archify.end_processes\n"
+            "archify.end_processes = lambda app, _: end(app, 1)\n"
+            "threading.Timer(\n"
+            "    3, os.kill, (os.getpid(), signal.SIGTERM)\n"
+            ").start()\n"
+            "raise SystemExit(archify.run())\n"
+        )
+        # One that quits when asked, one that doesn't, and one that hasn't
+        # opened yet.
+        run = '"$2/Contents/MacOS/Runner" 60 >/dev/null 2>&1 &\n'
+        for name, body, is_kept in (
+            ("quits", run, False),
+            ("stays", "trap '' TERM\n" + run, True),
+            ("unseen", "", True),
+        ):
+            with self.subTest(name):
+                opener.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                opener.chmod(0o755)
+                output = self.root / f"Output {name}"
+                output.mkdir()
+                result = subprocess.run(
+                    [
+                        sys.executable, "-c", script, "-app", str(app),
+                        "-Ns", "--launch", "-o", str(output), str(opener),
+                    ],
+                    cwd=Path(archify.__file__).parent,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(
+                    result.returncode, 128 + signal.SIGTERM, result
+                )
+                kept = list(output.iterdir())
+                self.assertEqual(len(kept), int(is_kept), result)
+                for folder in kept:
+                    self.assertIn(str(folder), result.stdout)
+                    for pid in archify.processes_in(str(folder)):
+                        os.kill(pid, signal.SIGKILL)
 
     def test_keeps_one_cpu_family_for_the_whole_app(self):
         def kept(target="arm64"):
@@ -727,6 +777,48 @@ class ArchifyCLITests(unittest.TestCase):
         self.make_program(program, "x86_64", "arm64", "arm64e")
         self.assertEqual(archify.architecture_to_keep(app, "arm64"), "arm64")
         self.assertEqual(archify.architecture_to_keep(app, "x86_64"), "x86_64")
+
+        # Nor can a program load a library that lacks what it keeps.
+        library = app / "Contents" / "Frameworks" / "Library.dylib"
+        self.make_library(library, "x86_64", "arm64e")
+        self.assertIsNone(archify.architecture_to_keep(app, "arm64"))
+        self.make_library(library, "x86_64h", "arm64")
+        self.assertEqual(archify.architecture_to_keep(app, "arm64"), "arm64")
+        self.assertIsNone(archify.architecture_to_keep(app, "x86_64"))
+        for path in (program, helper):
+            self.make_program(path, "x86_64h", "arm64")
+        self.make_library(library, "x86_64", "arm64")
+        self.assertEqual(
+            archify.architecture_to_keep(app, "x86_64"), "x86_64h"
+        )
+
+    def test_the_same_app_counts_once(self):
+        app = self.make_app()
+        self.make_program(
+            app / "Contents" / "MacOS" / "Runner", "x86_64", "arm64"
+        )
+        link = self.root / "Link.app"
+        link.symlink_to(app)
+        _, once = self.run_cli("-app", app, "-n")
+        _, twice = self.run_cli("-app", app, link, "-n")
+        self.assertEqual(once, twice)
+
+        output = self.make_output()
+        status, _ = self.run_cli("-app", app, link, "-o", output, "-Ns")
+        self.assertEqual(status, 0)
+        self.assertEqual(os.listdir(output), [app.name])
+
+    def test_apps_with_one_name_are_flagged_before_copying(self):
+        app = self.make_app()
+        other = self.root / "Other" / app.name
+        shutil.copytree(app, other)
+        output = self.make_output()
+        status, messages = self.run_cli(
+            "-app", app, other, "-o", output, "-Ns"
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("same name", messages)
+        self.assertEqual(os.listdir(output), [])
 
     def test_app_for_the_other_kind_of_mac_keeps_its_own_code(self):
         app = self.make_app()

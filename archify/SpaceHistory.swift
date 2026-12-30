@@ -95,27 +95,34 @@ struct SpaceChange: Identifiable, Equatable {
         func change(_ path: String) -> SpaceChange {
             SpaceChange(path: path, before: old.folders[path] ?? 0, now: new.folders[path] ?? 0)
         }
-        var result: [SpaceChange] = []
-        /// Returns how much of the change in `path` is listed.
-        func visit(_ path: String) -> Int64 {
+        /// What to list for `path`, and how much of its change that is.
+        func visit(_ path: String) -> (listed: [SpaceChange], explained: Int64) {
+            var listed: [SpaceChange] = []
             var explained: Int64 = 0
             for child in children[path] ?? [] {
                 let own = change(child)
                 // Something in it may have grown while something else shrank.
                 let inside = visit(child)
-                let rest = own.grown - inside
-                if abs(rest) >= smallest, inside == 0 || abs(rest) * 2 > abs(own.grown) {
+                let rest = own.grown - inside.explained
+                guard abs(rest) >= smallest, abs(own.grown) >= smallest else {
+                    listed += inside.listed
+                    explained += inside.explained
+                    continue
+                }
+                if inside.listed.allSatisfy({ ($0.grown > 0) == (own.grown > 0) }) {
                     // What it holds is part of it, so it is listed only once.
-                    result.removeAll { $0.path.hasPrefix(child + "/") }
-                    result.append(own)
-                    explained += own.grown
+                    let isMostlyInside = !inside.listed.isEmpty && abs(rest) * 2 <= abs(own.grown)
+                    listed += isMostlyInside ? inside.listed : [own]
+                    explained += isMostlyInside ? inside.explained : own.grown
                 } else {
-                    explained += inside
+                    // What went the other way would be hidden in the sum.
+                    listed += inside.listed + [own]
+                    explained += own.grown
                 }
             }
-            return explained
+            return (listed, explained)
         }
-        _ = visit("")
+        var result = visit("").listed
         // Being able to read a folder, or not, isn't growth.
         let differing = old.readDifferently(from: new)
         result.removeAll { change in

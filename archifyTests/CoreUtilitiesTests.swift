@@ -333,6 +333,11 @@ final class ArchitectureUtilitiesTests: XCTestCase {
         XCTAssertEqual(kept([["arm64e", "x86_64"], ["arm64e"]]), "arm64e")
         XCTAssertNil(kept([["arm64e", "x86_64"], ["arm64", "x86_64"]]))
         XCTAssertEqual(kept([["arm64e", "arm64", "x86_64"], ["arm64", "x86_64"]]), "arm64")
+        // Nor can a program load a library that lacks what it keeps.
+        XCTAssertNil(kept([["x86_64", "arm64", "arm64e"]], loads: [["x86_64", "arm64e"]]))
+        XCTAssertNil(kept([["x86_64", "arm64"]], "x86_64", loads: [["x86_64h", "arm64"]]))
+        XCTAssertEqual(kept([["x86_64h", "arm64"]], "x86_64", loads: [["x86_64", "arm64"]]), "x86_64h")
+        XCTAssertEqual(kept([["x86_64", "arm64e"]], loads: [["x86_64", "arm64", "arm64e"]]), "arm64e")
     }
 
     func testPreferredSliceRejectsSingleArchitectureAndUnsupportedFallbacks() {
@@ -559,14 +564,15 @@ final class OptimizationHistoryTests: XCTestCase {
         try? FileManager.default.removeItem(at: sandboxURL)
     }
 
-    private func makeApp(_ name: String, bundleID: String, version: String) throws -> String {
+    private func makeApp(_ name: String, bundleID: String, version: String, build: String? = nil) throws -> String {
         let contents = sandboxURL.appendingPathComponent("\(name).app/Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         try PropertyListSerialization.data(
             fromPropertyList: [
                 "CFBundleIdentifier": bundleID,
-                "CFBundleShortVersionString": version
-            ],
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": build
+            ].compactMapValues { $0 },
             format: .xml,
             options: 0
         ).write(to: contents.appendingPathComponent("Info.plist"))
@@ -591,6 +597,34 @@ final class OptimizationHistoryTests: XCTestCase {
         )
         // Not in the scan means it has nothing to remove: not reported.
         XCTAssertEqual(history.updates(among: [other]), [])
+    }
+
+    func testAnUpdateThatChangesOnlyTheBuildIsReported() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let path = try makeApp("App", bundleID: "com.example.app", version: "3.0", build: "10")
+        history.record(path)
+        XCTAssertEqual(history.updates(among: [path]), [])
+        _ = try makeApp("App", bundleID: "com.example.app", version: "3.0", build: "11")
+        XCTAssertEqual(history.updates(among: [path]), [.init(path: path, previousVersion: "3.0 (10)", currentVersion: "3.0 (11)")])
+
+        // Records of Archify 1.7 don't have the build.
+        defaults.set([path: ["bundleID": "com.example.app", "version": "3.0"]], forKey: "OptimizedApps")
+        XCTAssertEqual(history.updates(among: [path]), [])
+    }
+
+    func testForgettingWhileOthersReadKeepsNothing() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let kept = try makeApp("Kept", bundleID: "com.example.kept", version: "1.0")
+        let removed = try makeApp("Removed", bundleID: "com.example.removed", version: "1.0")
+        for _ in 0..<20 {
+            _ = try makeApp("Removed", bundleID: "com.example.removed", version: "1.0")
+            [kept, removed].forEach(history.record)
+            try FileManager.default.removeItem(atPath: removed)
+            DispatchQueue.concurrentPerform(iterations: 4) { index in
+                if index == 0 { history.forgetAll() } else { _ = history.optimizedApps() }
+            }
+            XCTAssertTrue(history.isEmpty)
+        }
     }
 
     func testDifferentAppAtTheSamePathIsNotReported() throws {

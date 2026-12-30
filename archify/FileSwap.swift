@@ -6,80 +6,208 @@
 import Darwin
 import Foundation
 
-/// How much of the disk a file uses.
-struct FileStorage {
-    /// All its storage, also what it shares with copies.
-    let allocated: UInt64
-    /// What only this file uses, so what is free once it is gone.
-    let own: UInt64
+/// Where Archify keeps what it has to remember. Tests use another place.
+enum ArchifySupport {
+    static var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Archify", isDirectory: true)
+}
 
-    init?(descriptor: Int32) {
-        // macOS counts only part of a compressed file in its own numbers.
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else { return nil }
-        guard info.st_flags & UInt32(UF_COMPRESSED) == 0 else {
-            allocated = UInt64(max(info.st_blocks, 0)) * 512
-            own = allocated
-            return
-        }
-        var request = attrlist()
-        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        request.commonattr = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
-        request.fileattr = attrgroup_t(ATTR_FILE_ALLOCSIZE)
-        request.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
-        var buffer = [UInt8](repeating: 0, count: 128)
-        guard fgetattrlist(descriptor, &request, &buffer, buffer.count, UInt32(FSOPT_ATTR_CMN_EXTENDED)) == 0 else { return nil }
-        var offset = MemoryLayout<UInt32>.size
-        func next<T>(_ type: T.Type) -> T {
-            defer { offset += MemoryLayout<T>.size }
-            return buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
-        }
-        let returned = next(attribute_set_t.self)
-        guard returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 else { return nil }
-        allocated = UInt64(max(next(off_t.self), 0))
-        // Disks that can't share storage don't say.
-        guard returned.forkattr & attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) != 0 else {
-            own = allocated
-            return
-        }
-        own = min(UInt64(max(next(off_t.self), 0)), allocated)
+/// A version of a file that was saved while Archify was replacing that file.
+struct KeptVersion: Codable, Equatable, Identifiable {
+    /// The file it is a version of.
+    let original: String
+    /// Where it is.
+    var place: String
+    let identity: FileIdentity
+    let date: Date
+
+    var id: FileIdentity { identity }
+}
+
+/// The versions Archify kept beside a file. They stay on this list until the
+/// person takes them off or the version is gone, whatever else went wrong.
+struct KeptVersions {
+    static let changed = Notification.Name("KeptVersionsChanged")
+    private static let lock = NSLock()
+    let file: URL
+
+    init(file: URL = ArchifySupport.folder.appendingPathComponent("Kept Versions.json")) {
+        self.file = file
     }
 
-    init?(path: String) {
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
-        self.init(descriptor: descriptor)
+    private func read() -> [KeptVersion] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([KeptVersion].self, from: $0) } ?? []
+    }
+
+    private func change(_ update: (inout [KeptVersion]) -> Void) {
+        Self.lock.lock()
+        var versions = read()
+        update(&versions)
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        try? JSONEncoder().encode(versions).write(to: file, options: .atomic)
+        chmod(file.path, 0o600)
+        Self.lock.unlock()
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    func add(_ place: String, of original: String) {
+        guard let identity = FileIdentity(path: place) else { return }
+        change { versions in
+            versions.removeAll { $0.identity == identity }
+            versions.append(KeptVersion(original: original, place: place, identity: identity, date: Date()))
+        }
+    }
+
+    func remove(_ version: KeptVersion) { change { $0.removeAll { $0.identity == version.identity } } }
+
+    /// Newest first, without those someone moved or deleted.
+    func all() -> [KeptVersion] {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return read().filter { version in
+            UndoStore.isOnMissingDisk(version.place, version.identity) || FileIdentity(path: version.place) == version.identity
+        }.reversed()
     }
 }
 
-/// Tells a file apart from others, also after a restart. Device numbers can
-/// change then, so the disk's own identifier is used.
-struct FileIdentity: Codable, Hashable {
-    let volume: String
-    let file: UInt64
-
-    init?(path: String) {
-        var info = stat()
-        guard lstat(path, &info) == 0, let volume = Self.volume(of: path) else { return nil }
-        self.volume = volume
-        file = UInt64(info.st_ino)
+/// A folder for the new files on one disk. An original waits here under a
+/// random name until nobody can write to it anymore, so what each file is, is
+/// written down before the two trade places. If Archify or the Mac stops in
+/// between, `FileSwap.recover` finishes the work the next time. macOS never
+/// empties this folder.
+final class SwapFolder {
+    struct Entry: Codable {
+        /// The file that is replaced, and where its disk was.
+        let path: String
+        let mount: String
+        let original: FileStamp
+        let new: FileStamp
+        /// What both held when they traded places.
+        let contents: FileFingerprint
     }
 
-    private static func volume(of path: String) -> String? {
+    private static let lockName = "lock"
+    let url: URL
+    private let lock: Int32
+
+    private init(url: URL, lock: Int32) {
+        self.url = url
+        self.lock = lock
+    }
+
+    deinit {
+        // Unless there is still something in it.
+        if (try? FileManager.default.contentsOfDirectory(atPath: url.path)) == [Self.lockName] {
+            unlink(url.appendingPathComponent(Self.lockName).path)
+            rmdir(url.path)
+            let parent = url.deletingLastPathComponent()
+            // Nothing stays on someone's other disks.
+            if parent.path.hasPrefix("/Volumes/") { rmdir(parent.path) }
+        }
+        close(lock)
+    }
+
+    private static var folderOnStartupDisk: URL { ArchifySupport.folder.appendingPathComponent("Changes", isDirectory: true) }
+    private static func folder(onDiskAt mount: String) -> URL {
+        URL(fileURLWithPath: mount, isDirectory: true).appendingPathComponent(".archify-changes-\(geteuid())", isDirectory: true)
+    }
+
+    static func mount(of path: String) -> String? {
         var system = statfs()
-        // A link's own disk, not that of what it points to.
-        let folder = (path as NSString).deletingLastPathComponent
-        guard statfs(folder.isEmpty ? "." : folder, &system) == 0 else { return nil }
-        var request = attrlist()
-        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        request.volattr = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_VOL_INFO)) | attrgroup_t(ATTR_VOL_UUID)
-        var buffer = [UInt8](repeating: 0, count: 32)
-        let mount = withUnsafeBytes(of: system.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        guard getattrlist(mount, &request, &buffer, buffer.count, 0) == 0,
-              buffer.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) >= 20
-        else { return mount }
-        return NSUUID(uuidBytes: Array(buffer[4..<20])).uuidString
+        guard statfs(path, &system) == 0 else { return nil }
+        return withUnsafeBytes(of: system.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    /// A new one on the disk `folder` is on.
+    static func make(on device: dev_t, for folder: String) -> SwapFolder? {
+        func isUsable(_ parent: URL) -> Bool {
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var info = stat()
+            return lstat(parent.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_dev == device && info.st_uid == geteuid()
+        }
+        var parent = folderOnStartupDisk
+        if !isUsable(parent) {
+            guard let mount = mount(of: folder), mount.hasPrefix("/Volumes/") else { return nil }
+            parent = Self.folder(onDiskAt: mount)
+            guard isUsable(parent) else { return nil }
+        }
+        let url = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard mkdir(url.path, 0o700) == 0 else { return nil }
+        let lock = open(url.appendingPathComponent(lockName).path, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard lock >= 0 else {
+            rmdir(url.path)
+            return nil
+        }
+        return SwapFolder(url: url, lock: lock)
+    }
+
+    /// Those no running Archify uses, on every disk that is connected.
+    static func abandoned() -> [SwapFolder] {
+        let disks = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
+        return ([folderOnStartupDisk] + disks.map { folder(onDiskAt: "/Volumes/" + $0) }).flatMap { parent -> [SwapFolder] in
+            var info = stat()
+            guard lstat(parent.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else { return [] }
+            return ((try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []).compactMap { name in
+                guard UUID(uuidString: name) != nil else { return nil }
+                let url = parent.appendingPathComponent(name, isDirectory: true)
+                let lock = open(url.appendingPathComponent(lockName).path, O_RDWR | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+                return lock >= 0 ? SwapFolder(url: url, lock: lock) : nil
+            }
+        }
+    }
+
+    func path(_ name: String) -> String { url.appendingPathComponent(name).path }
+    private func note(_ name: String) -> String { path(name + ".json") }
+
+    /// Notes about files that are gone.
+    func removeOldNotes() {
+        let names = Set((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? [])
+        for name in names where name.hasSuffix(".json") && !names.contains(String(name.dropLast(5))) { unlink(path(name)) }
+    }
+
+    /// Every new file in it, with what was written down about it. One that
+    /// never got that far has no entry.
+    func contents() -> [(name: String, entry: Entry?, hasNote: Bool)] {
+        let names = Set((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? [])
+        return names.filter { UUID(uuidString: $0) != nil }.sorted().map { name in
+            let entry = (try? Data(contentsOf: URL(fileURLWithPath: note(name)))).flatMap { try? JSONDecoder().decode(Entry.self, from: $0) }
+            return (name, entry, names.contains(name + ".json"))
+        }
+    }
+
+    /// Has to work before the files trade places.
+    func write(_ entry: Entry, for name: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(entry) else { return false }
+        let descriptor = open(note(name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var written = 0
+        while written < data.count {
+            let count = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, data.count - written) }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return false }
+            written += count
+        }
+        return fcntl(descriptor, F_BARRIERFSYNC) == 0 || fsync(descriptor) == 0
+    }
+
+    /// The file goes first: without a note, it would count as never used.
+    func remove(_ name: String) {
+        guard unlink(path(name)) == 0 || errno == ENOENT else { return }
+        unlink(note(name))
+    }
+
+    /// The file was given a place of its own.
+    func forget(_ name: String) { unlink(note(name)) }
+
+    /// Where the file is now, if its disk has another name by now.
+    static func currentPath(of entry: Entry, in folder: URL) -> String {
+        guard entry.mount.hasPrefix("/Volumes/"), entry.path.hasPrefix(entry.mount + "/"),
+              let mount = mount(of: folder.path), mount != entry.mount
+        else { return entry.path }
+        return mount + entry.path.dropFirst(entry.mount.count)
     }
 }
 
@@ -98,6 +226,9 @@ final class FileSwap {
         /// Left as it was, for a reason that needs no attention.
         case unchanged(Reason)
         case failed(String)
+        /// Someone saved the file at the same moment, so there are two
+        /// versions now. Says where the other one is.
+        case kept(String)
     }
 
     enum Reason: Equatable {
@@ -115,14 +246,19 @@ final class FileSwap {
     /// A file that took the original's place, until the original is gone.
     private struct Swapped {
         let folder: Int32
-        let name: String
-        let original: String
+        let path: String
+        let place: SwapFolder
+        /// The original's name in `place`.
+        let waiting: String
         let stamp: FileStamp
         /// What both held when they traded places.
         let contents: FileFingerprint
         let new: FileStamp
         let freed: UInt64
         let done: Completion
+
+        var name: String { (path as NSString).lastPathComponent }
+        var original: String { place.path(waiting) }
     }
 
     private static let largestBatch = 64
@@ -140,19 +276,11 @@ final class FileSwap {
     private let swapping = NSLock()
     private let settling = NSLock()
     private var swapped: [Swapped] = []
-    /// Where new files are made: a folder macOS empties by itself, on the
-    /// disk the files are on.
-    private var workFolders: [dev_t: URL] = [:]
-    /// A file that couldn't be put anywhere else is still in one of them.
-    private var keepsWorkFolders = false
+    /// Where new files are made, on the disk the files are on.
+    private var workFolders: [dev_t: SwapFolder] = [:]
 
     init(openFiles: OpenFiles = OpenFiles()) {
         self.openFiles = openFiles
-    }
-
-    deinit {
-        guard !keepsWorkFolders else { return }
-        for folder in workFolders.values { try? FileManager.default.removeItem(at: folder) }
     }
 
     private static let keepAsIs = UInt32(UF_COMPRESSED | UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND)
@@ -183,7 +311,7 @@ final class FileSwap {
             settle()
         } else if count == 1 {
             // Nothing waits long, also not while the run is paused.
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { self.settle() }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { [weak self] in self?.settle() }
         }
     }
 
@@ -214,11 +342,13 @@ final class FileSwap {
         guard restoring || before.allocated >= UInt64(max(info.st_size, 0)) else { return .unchanged(.unsupported) }
         guard !openFiles.contains(stamp) else { return .unchanged(.open) }
 
-        guard let workFolder = workFolder(for: url, device: info.st_dev) else {
+        let parent = url.deletingLastPathComponent().path
+        guard let workFolder = workFolder(for: parent, device: info.st_dev), let mount = SwapFolder.mount(of: parent) else {
             return .failed("There is no place for the new file on this disk.")
         }
-        let prepared = workFolder.appendingPathComponent(UUID().uuidString).path
-        defer { if !isSwapped { unlink(prepared) } }
+        let waiting = UUID().uuidString
+        let prepared = workFolder.path(waiting)
+        defer { if !isSwapped { workFolder.remove(waiting) } }
         switch prepare(original, prepared) {
         case .ready: break
         case .notWorthIt: return .unchanged(.notWorthIt)
@@ -235,18 +365,23 @@ final class FileSwap {
         else { return .failed("The new file isn't identical, so the original was kept.") }
         guard fcntl(new, F_BARRIERFSYNC) == 0 || fsync(new) == 0 else { return .failed("The new file couldn't be saved.") }
         guard let after = FileStorage(descriptor: new), restoring || after.own < before.own else { return .unchanged(.notWorthIt) }
+        var newInfo = stat()
+        guard fstat(new, &newInfo) == 0 else { return .failed("The new file can't be read.") }
+        // From here on, someone's change could end up in the original while
+        // that has no name of its own.
+        let entry = SwapFolder.Entry(path: path, mount: mount, original: stamp, new: FileStamp(newInfo), contents: old)
+        guard workFolder.write(entry, for: waiting) else { return .failed("Archify couldn't write down what it was about to change.") }
 
         // One at a time, so the folder can keep the date it was changed.
         swapping.lock()
         defer { swapping.unlock() }
         return Self.keepingDate(of: folder) {
             // Tags and permissions change this date, and not the others.
-            var now = stat(), newInfo = stat()
+            var now = stat()
             guard fstatat(folder, name, &now, AT_SYMLINK_NOFOLLOW) == 0, FileStamp(now) == stamp,
                   now.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec, now.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec
             else { return .unchanged(.changed) }
             guard made.details == old.details, FileFingerprint.details(of: new) == old.details else { return .failed("Its details couldn't be copied.") }
-            guard fstat(new, &newInfo) == 0 else { return .failed("The new file can't be read.") }
             let problem = exchange(prepared, folder, name)
             guard problem == 0 else {
                 return problem == EACCES || problem == EPERM ? .unchanged(.unsupported) : .failed(String(cString: strerror(problem)))
@@ -254,7 +389,7 @@ final class FileSwap {
             isSwapped = true
             lock.lock()
             swapped.append(Swapped(
-                folder: folder, name: name, original: prepared, stamp: stamp, contents: old, new: FileStamp(newInfo),
+                folder: folder, path: path, place: workFolder, waiting: waiting, stamp: stamp, contents: old, new: entry.new,
                 freed: max(before.own, after.own) - min(before.own, after.own), done: done
             ))
             lock.unlock()
@@ -271,8 +406,11 @@ final class FileSwap {
         let batch = swapped
         swapped = []
         lock.unlock()
-        guard !batch.isEmpty else { return }
+        settle(batch)
+    }
 
+    private func settle(_ batch: [Swapped]) {
+        guard !batch.isEmpty else { return }
         // Everyone who could write to an original opened it before the swap.
         // Whoever isn't listed now is done writing, and what the file holds
         // after that shows what they wrote.
@@ -283,7 +421,7 @@ final class FileSwap {
             if !isOpen, holdsTheSame(file.original, at: AT_FDCWD, file, as: file.stamp) {
                 // Whatever is at the path now has all of it, and any change
                 // someone made since.
-                unlink(file.original)
+                file.place.remove(file.waiting)
                 close(file.folder)
                 file.done(.replaced(freed: file.freed), file.new)
             } else if !writers.contains(OpenFiles.Identity(file.new)), holdsTheSame(file.name, at: file.folder, file, as: file.new),
@@ -293,9 +431,9 @@ final class FileSwap {
                 // Someone uses the new file already, it can't be read, or
                 // the two can't trade places again. Either may have changes
                 // the other doesn't, so both stay.
-                let message = keep(file.original, for: file)
+                let message = keep(file)
                 close(file.folder)
-                file.done(.failed(message), nil)
+                file.done(.kept(message), nil)
             }
         }
         guard !returned.isEmpty else { return }
@@ -303,10 +441,10 @@ final class FileSwap {
         let later = self.writers()
         for file in returned {
             if !later.contains(OpenFiles.Identity(file.new)), holdsTheSame(file.original, at: AT_FDCWD, file, as: file.new) {
-                unlink(file.original)
+                file.place.remove(file.waiting)
                 file.done(.unchanged(writers.contains(OpenFiles.Identity(file.stamp)) ? .open : .changed), nil)
             } else {
-                file.done(.failed(keep(file.original, for: file)), nil)
+                file.done(.kept(keep(file)), nil)
             }
             close(file.folder)
         }
@@ -330,26 +468,82 @@ final class FileSwap {
         return Self.keepingDate(of: file.folder) { exchange(file.original, file.folder, file.name) == 0 }
     }
 
-    /// Gives a version that has nowhere to go a name of its own. It never
-    /// takes the place of another file, and is never removed.
-    private func keep(_ path: String, for file: Swapped) -> String {
+    /// Gives a version that has nowhere to go a name of its own, and puts it
+    /// on the list of those. It never takes the place of another file, and
+    /// is never removed.
+    private func keep(_ file: Swapped) -> String {
         let type = (file.name as NSString).pathExtension
         // A name can be too long already.
         let short = "Recovered \(UUID().uuidString)" + (type.isEmpty || type.count > 20 ? "" : "." + type)
         let names = ["Recovered \(file.name)"] + (2...99).map { "Recovered \($0) \(file.name)" } + [short]
-        for name in names where renameatx_np(AT_FDCWD, path, file.folder, name, UInt32(RENAME_EXCL)) == 0 {
+        for name in names where renameatx_np(AT_FDCWD, file.original, file.folder, name, UInt32(RENAME_EXCL)) == 0 {
+            file.place.forget(file.waiting)
+            KeptVersions().add((file.path as NSString).deletingLastPathComponent + "/" + name, of: file.path)
             return "“\(file.name)” was saved at the same moment. The other version is next to it, as “\(name)”."
         }
-        // Its folder can't be used anymore. macOS never empties this one.
-        let home = open(lastResort, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        defer { if home >= 0 { close(home) } }
-        if home >= 0, renameatx_np(AT_FDCWD, path, home, short, UInt32(RENAME_EXCL)) == 0 {
+        // Its folder can't be used anymore.
+        if renamex_np(file.original, lastResort + "/" + short, UInt32(RENAME_EXCL)) == 0 {
+            file.place.forget(file.waiting)
+            KeptVersions().add(lastResort + "/" + short, of: file.path)
             return "“\(file.name)” was saved at the same moment. The other version is in your home folder, as “\(short)”."
         }
-        lock.lock()
-        keepsWorkFolders = true
-        lock.unlock()
-        return "“\(file.name)” was saved at the same moment. The other version is at \(path). Copy it before you restart your Mac."
+        KeptVersions().add(file.original, of: file.path)
+        return "“\(file.name)” was saved at the same moment. The other version is at \(file.original)."
+    }
+
+    /// Finishes what was cut short when Archify or the Mac stopped, the same
+    /// way it would have ended then. Call before anything new starts, and
+    /// when a disk is connected.
+    static func recover(writers: @escaping () -> Set<OpenFiles.Identity> = OpenFiles.writers, lastResort: String = NSHomeDirectory()) {
+        for place in SwapFolder.abandoned() {
+            let swap = FileSwap()
+            swap.writers = writers
+            swap.lastResort = lastResort
+            swap.recover(place)
+        }
+    }
+
+    private func recover(_ place: SwapFolder) {
+        var batch: [Swapped] = []
+        let writers = writers()
+        place.removeOldNotes()
+        for (name, entry, hasNote) in place.contents() {
+            guard let entry else {
+                // Never in anyone's place. If its note can't be read, it may
+                // have been, so it stays.
+                if !hasNote { place.remove(name) }
+                continue
+            }
+            var info = stat()
+            guard lstat(place.path(name), &info) == 0 else { continue }
+            func current(_ stamp: FileStamp) -> FileStamp {
+                FileStamp(
+                    device: info.st_dev, file: stamp.file, length: stamp.length,
+                    modifiedSeconds: stamp.modifiedSeconds, modifiedNanoseconds: stamp.modifiedNanoseconds
+                )
+            }
+            let path = SwapFolder.currentPath(of: entry, in: place.url)
+            let folder = open((path as NSString).deletingLastPathComponent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+            // Not allowed to look now, so nobody knows. Next time, maybe.
+            guard folder >= 0 || [ENOENT, ENOTDIR, ELOOP].contains(errno) else { continue }
+            let file = Swapped(
+                folder: folder, path: path, place: place, waiting: name, stamp: current(entry.original), contents: entry.contents,
+                new: current(entry.new), freed: 0, done: { _, _ in }
+            )
+            if UInt64(info.st_ino) == entry.original.file {
+                batch.append(file)
+                continue
+            }
+            // The new file, before the two traded places or after the
+            // original went back.
+            if !writers.contains(OpenFiles.Identity(FileStamp(info))), holdsTheSame(file.original, at: AT_FDCWD, file, as: file.new) {
+                place.remove(name)
+            } else {
+                _ = keep(file)
+            }
+            close(folder)
+        }
+        settle(batch)
     }
 
     private static func keepingDate<Result>(of folder: Int32, _ body: () -> Result) -> Result {
@@ -364,15 +558,13 @@ final class FileSwap {
         return body()
     }
 
-    private func workFolder(for url: URL, device: dev_t) -> URL? {
+    private func workFolder(for folder: String, device: dev_t) -> SwapFolder? {
         lock.lock()
         defer { lock.unlock() }
-        if let folder = workFolders[device] { return folder }
-        let folder = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
-        var info = stat()
-        guard let folder, stat(folder.path, &info) == 0, info.st_dev == device else { return nil }
-        workFolders[device] = folder
-        return folder
+        if let known = workFolders[device] { return known }
+        let made = SwapFolder.make(on: device, for: folder)
+        workFolders[device] = made
+        return made
     }
 
     /// The dates Finder shows, which copying a file's details leaves out.

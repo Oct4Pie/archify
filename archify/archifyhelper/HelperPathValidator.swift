@@ -10,14 +10,38 @@ struct ValidatedHelperPath {
 
 /// Removes folders from an app, all of them or none. They move out of the app
 /// first, one step each, so the app never has part of a folder. Only once all
-/// are out are they deleted.
+/// are out are they deleted. What goes where is written down before, so a
+/// removal that was cut short is put back.
 struct SecureDirectoryRemover {
     static let appChangedMessage =
         "The app changed after the scan, so it was left alone. Scan again to see what it needs now."
+    static let wouldBreakSignatureMessage =
+        "Removing these languages would break the app's signature, so they were left as they were."
     static let stagingPrefix = ".archify-languages-"
+    private static let recordName = "removal.plist"
 
-    /// A private folder on the app's disk, which no other user can change.
+    /// What a removal takes out. It exists from before the first move until
+    /// all are out and checked.
+    private struct Record: Codable {
+        struct Folder: Codable {
+            /// Its place in the app.
+            let path: [String]
+            let staged: String
+            let inode: UInt64
+        }
+
+        let application: String
+        let inode: UInt64
+        let folders: [Folder]
+    }
+
+    /// A folder on the app's disk. The helper's own, which no other user can
+    /// change, or the one the app is in.
     let staging: URL
+    /// Remembers work outside the helper's own folder.
+    var registry: TransactionRegistry?
+    /// Tests replace this one.
+    var isRunning: (_ app: String, _ patience: TimeInterval) -> Bool = OpenFiles.isRunning
 
     /// Nil when done, otherwise why nothing was removed. `isCurrent` runs once
     /// the folders are out and nothing is deleted yet.
@@ -28,6 +52,10 @@ struct SecureDirectoryRemover {
         guard flock(applicationFD, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK else {
             return ApplicationThinner.alreadyChangingMessage
         }
+        guard recoverWork(forApplication: application) else { return ApplicationThinner.interruptedChangeMessage }
+        // It may have been opened while the person typed their password.
+        guard !isRunning(application, 3) else { return ApplicationThinner.runningMessage }
+        let signature = ApplicationThinner.signatureStrength(ofApplication: application)
 
         let place = staging.appendingPathComponent(Self.stagingPrefix + UUID().uuidString, isDirectory: true)
         guard mkdir(place.path, 0o700) == 0 else { return "Unable to prepare the removal." }
@@ -37,6 +65,13 @@ struct SecureDirectoryRemover {
             return "Unable to prepare the removal."
         }
         defer { close(placeFD) }
+        registry?.add(place)
+        // Held until the end, so nothing takes this for interrupted work.
+        guard flock(placeFD, LOCK_EX | LOCK_NB) == 0,
+              Self.write(targets, ofApplication: application, to: placeFD) else {
+            Self.empty(place, registry: registry)
+            return "Unable to prepare the removal."
+        }
 
         var moved: [(parent: Int32, name: String, staged: String)] = []
         defer { moved.forEach { close($0.parent) } }
@@ -48,7 +83,7 @@ struct SecureDirectoryRemover {
             guard lost.isEmpty else {
                 return "\(reason) \(lost.joined(separator: ", ")) couldn't be put back. Installing the app again fixes this."
             }
-            rmdir(place.path)
+            Self.empty(place, registry: registry)
             return reason
         }
 
@@ -78,22 +113,150 @@ struct SecureDirectoryRemover {
                 return undo(Self.appChangedMessage)
             }
         }
+        guard ApplicationThinner.keepsSignature(ofApplication: application, strength: signature) else {
+            return undo(Self.wouldBreakSignatureMessage)
+        }
         guard isCurrent() else { return undo(Self.appChangedMessage) }
+        guard !isRunning(application, 0) else { return undo(ApplicationThinner.runningMessage) }
 
         // The app is done. What can't be deleted now is, the next time.
-        Self.empty(place)
+        guard unlinkat(placeFD, Self.recordName, 0) == 0 else { return undo("Unable to finish the removal.") }
+        _ = fcntl(placeFD, F_FULLFSYNC)
+        Self.empty(place, registry: registry)
         return nil
     }
 
-    /// Deletes what an earlier removal left behind.
-    func removeLeftovers() {
+    private static func write(_ targets: [ValidatedHelperPath], ofApplication application: String, to placeFD: Int32) -> Bool {
+        guard let inode = FileSystemUtilities.identity(atPath: application, requireDirectory: true)?.inode,
+              targets.allSatisfy({ $0.path.hasPrefix(application + "/") }) else { return false }
+        let record = Record(application: application, inode: inode, folders: targets.enumerated().map { index, target in
+            Record.Folder(
+                path: target.path.dropFirst(application.count + 1).split(separator: "/").map(String.init),
+                staged: String(index), inode: target.identity.inode
+            )
+        })
+        guard let data = try? PropertyListEncoder().encode(record) else { return false }
+        let fd = openat(placeFD, recordName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == data.count
+            && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0) && fsync(placeFD) == 0
+    }
+
+    // MARK: - Interrupted removals
+
+    private enum Reading {
+        case none
+        case unreadable
+        case found(Record)
+    }
+
+    private static func record(in placeFD: Int32) -> Reading {
+        let fd = openat(placeFD, recordName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return errno == ENOENT ? .none : .unreadable }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard let data = try? handle.readToEnd(), let record = try? PropertyListDecoder().decode(Record.self, from: data) else {
+            return .unreadable
+        }
+        return .found(record)
+    }
+
+    /// The app a removal that was cut short took folders out of.
+    static func interruptedApplication(at place: URL) -> String? {
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else { return nil }
+        defer { close(placeFD) }
+        guard case .found(let record) = record(in: placeFD) else { return nil }
+        return record.application
+    }
+
+    /// Puts back what earlier removals were cut short in, and deletes what
+    /// finished ones left behind.
+    func recoverLeftovers() {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
         for name in names where name.hasPrefix(Self.stagingPrefix) {
-            Self.empty(staging.appendingPathComponent(name, isDirectory: true))
+            Self.recover(at: staging.appendingPathComponent(name, isDirectory: true), registry: registry)
         }
     }
 
-    private static func empty(_ place: URL) {
+    private func recoverWork(forApplication application: String) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+        return names.filter { $0.hasPrefix(Self.stagingPrefix) }
+            .map { staging.appendingPathComponent($0, isDirectory: true) }
+            .filter { Self.interruptedApplication(at: $0) == application }
+            .allSatisfy { Self.recover(at: $0, registry: registry, holdsApplication: true) }
+    }
+
+    /// Returns false, and keeps everything, when a folder can't go back now.
+    @discardableResult
+    static func recover(at place: URL, registry: TransactionRegistry? = nil, holdsApplication: Bool = false) -> Bool {
+        guard place.lastPathComponent.hasPrefix(stagingPrefix) else { return false }
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else {
+            guard errno == ENOENT, registry?.canFind(place) != false else { return false }
+            registry?.remove(place)
+            return true
+        }
+        defer { close(placeFD) }
+        guard flock(placeFD, LOCK_EX | LOCK_NB) == 0 else { return false }
+
+        let found: Record
+        switch record(in: placeFD) {
+        case .none:
+            // Nothing was moved yet, or all of it was and the app is done.
+            empty(place, registry: registry)
+            return true
+        case .unreadable:
+            NSLog("Couldn't read what a language removal took out: %@", place.path)
+            return false
+        case .found(let record): found = record
+        }
+
+        guard let device = FileSystemUtilities.identity(ofFileDescriptor: placeFD, requireDirectory: true)?.device else { return false }
+        var application: Int32 = -1
+        // The app may have been renamed since.
+        for path in [found.application, "/.vol/\(device)/\(found.inode)"] where application < 0 {
+            let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else {
+                guard [ENOENT, ENOTDIR, ELOOP].contains(errno) else { return false }
+                continue
+            }
+            if FileSystemUtilities.identity(ofFileDescriptor: fd, requireDirectory: true) == FileSystemIdentity(device: device, inode: found.inode) {
+                application = fd
+            } else {
+                close(fd)
+            }
+        }
+        // It was deleted or replaced, so these have nothing to go back to.
+        guard application >= 0 else {
+            empty(place, registry: registry)
+            return true
+        }
+        defer { close(application) }
+        guard holdsApplication || flock(application, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK else { return false }
+
+        var isComplete = true
+        for folder in found.folders.reversed() {
+            // Never moved, or back already.
+            guard FileSystemUtilities.identity(atDirectoryFD: placeFD, name: folder.staged, requireDirectory: true)?.inode == folder.inode else { continue }
+            guard let parent = openParentDirectory(rootFD: application, components: folder.path) else {
+                isComplete = false
+                continue
+            }
+            // One that is there again came with an update.
+            if renameatx_np(placeFD, folder.staged, parent.fd, parent.leaf, UInt32(RENAME_EXCL)) != 0, errno != EEXIST { isComplete = false }
+            close(parent.fd)
+        }
+        guard isComplete, unlinkat(placeFD, recordName, 0) == 0 else {
+            NSLog("Couldn't put back all languages of an interrupted removal: %@", place.path)
+            return false
+        }
+        NSLog("Put back the languages of an interrupted removal.")
+        empty(place, registry: registry)
+        return true
+    }
+
+    private static func empty(_ place: URL, registry: TransactionRegistry?) {
         let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard placeFD >= 0 else { return }
         let error = SecureDirectoryRemover(staging: place).removeContents(ofDirectoryFD: placeFD)
@@ -102,6 +265,7 @@ struct SecureDirectoryRemover {
             NSLog("Couldn't delete all removed language folders: %s", strerror(error == 0 ? errno : error))
             return
         }
+        registry?.remove(place)
     }
 
     static func openParentDirectory(

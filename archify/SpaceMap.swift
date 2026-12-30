@@ -225,11 +225,15 @@ final class SpaceScanner {
         let file: UInt64
     }
 
-    /// Files that share all their storage.
+    /// Files that share all their storage. The first by path stands for all
+    /// of them, so every scan counts it in the same folder.
     private struct Copies {
         var found = 1
         let total: UInt32
-        let size: UInt64
+        let device: dev_t
+        var entry: Entry
+        var folder: Folder
+        var kind: SpaceKind
     }
 
     private final class Folder {
@@ -281,6 +285,7 @@ final class SpaceScanner {
 
     /// Also notes what in it is valuable, which a map doesn't need.
     private let readsContents: Bool
+    private let rules = ShrinkRules()
 
     init(smallestItem: UInt64 = 1_000_000, readsContents: Bool = false) {
         self.smallestItem = smallestItem
@@ -324,7 +329,58 @@ final class SpaceScanner {
 
         condition.lock()
         defer { condition.unlock() }
-        return canceled ? nil : root
+        guard !canceled else { return nil }
+        placeCopies()
+        return root
+    }
+
+    /// Adds each file that has copies to the one folder it counts in. Which
+    /// one that is shows only once all are found. Called with the lock held.
+    private func placeCopies() {
+        var placed: [Copies] = []
+        for copies in linkedFiles.values {
+            // A file with several names can have a clone too.
+            if copies.entry.clones > 1, copies.entry.cloneID != 0 {
+                noteCopy(
+                    copies.entry, id: copies.entry.cloneID, of: copies.entry.clones,
+                    on: copies.device, kind: copies.kind, in: copies.folder, \.clonedFiles
+                )
+            } else {
+                placed.append(copies)
+            }
+        }
+        placed += clonedFiles.values
+
+        var touched: [ObjectIdentifier: Folder] = [:]
+        for copies in placed {
+            let entry = copies.entry
+            contents.size += entry.size
+            progressNow.bytes += entry.size
+            progressNow.files += 1
+            copies.folder.node.children.append(SpaceNode(
+                name: entry.name, isDirectory: false, kind: copies.kind, size: entry.size,
+                modified: entry.modified, added: entry.added, parent: copies.folder.node
+            ))
+            var current: Folder? = copies.folder
+            while let folder = current {
+                folder.node.size += entry.size
+                folder.node.fileCount += 1
+                folder.node.copyCount -= 1
+                if let modified = entry.modified {
+                    folder.node.modified = max(folder.node.modified ?? modified, modified)
+                }
+                touched[ObjectIdentifier(folder)] = folder
+                current = folder.parent
+            }
+        }
+        // The deepest first, as each may be large enough now to be listed in
+        // the one above it.
+        for folder in touched.values.sorted(by: { $0.path.utf8.count > $1.path.utf8.count }) {
+            settle(folder.node, path: folder.path)
+            guard let parent = folder.parent?.node else { continue }
+            forgetSmall(folder.node)
+            if !parent.children.contains(where: { $0 === folder.node }) { parent.children.append(folder.node) }
+        }
     }
 
     /// What the last scan found, in more detail than the map shows.
@@ -333,35 +389,34 @@ final class SpaceScanner {
         defer { condition.unlock() }
         var contents = contents
         for copies in [linkedFiles, clonedFiles] {
-            for copy in copies.values where copy.found < copy.total { contents.shared += copy.size }
+            for copy in copies.values where copy.found < copy.total { contents.shared += copy.entry.size }
         }
         return contents
     }
 
     /// The details of one file, without scanning the folder it is in.
     static func contents(ofFile path: String) -> SpaceContents? {
-        let url = URL(fileURLWithPath: path)
-        let descriptor = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
-        let capacity = 64 * 1024
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) != S_IFDIR else { return nil }
+        let capacity = 4096
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
         defer { buffer.deallocate() }
-        var info = stat()
-        guard lstat(path, &info) == 0 else { return nil }
-        var contents: SpaceContents?
-        _ = entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
-            guard entry.fileID == UInt64(info.st_ino), entry.type != VDIR.rawValue,
-                  entry.name == url.lastPathComponent || entry.links < 2 else { return }
-            var file = SpaceContents()
-            file.note(entry, in: "")
-            file.add(entry.modified)
-            file.files = 1
-            file.size = entry.size
-            file.shared = entry.links > 1 || (entry.clones > 1 && entry.cloneID != 0) ? entry.size : 0
-            file.hasCloudFiles = entry.flags & UInt32(SF_DATALESS) != 0
-            contents = file
+        var request = Self.request(errors: false)
+        guard getattrlist(path, &request, buffer, capacity, UInt32(FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED)) == 0,
+              var entry = Self.entry(at: buffer)?.entry, entry.fileID == 0 || entry.fileID == UInt64(info.st_ino) else { return nil }
+        // A file with several names may be known by another one.
+        entry.name = (path as NSString).lastPathComponent
+        if entry.type == VREG.rawValue, entry.size == 0 {
+            entry.size = UInt64(max(info.st_blocks, 0)) * 512
+            entry.length = UInt64(max(info.st_size, 0))
         }
+        var contents = SpaceContents()
+        contents.note(entry, in: "")
+        contents.add(entry.modified)
+        contents.files = 1
+        contents.size = entry.size
+        contents.shared = entry.links > 1 || (entry.clones > 1 && entry.cloneID != 0) ? entry.size : 0
+        contents.hasCloudFiles = entry.flags & UInt32(SF_DATALESS) != 0
         return contents
     }
 
@@ -410,6 +465,7 @@ final class SpaceScanner {
                 let isComplete = Self.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
                     found.add(entry.modified)
                     if readsContents { found.note(entry, in: folder.path) }
+                    if readsContents, rules.marksSync(entry.name, in: folder.path) { found.hasSyncedFolders = true }
                     if readsContents, node.kind != .apps, let kind = SpaceTrashRules.valuable(entry.name) {
                         found.valuables.insert(kind)
                     }
@@ -436,18 +492,16 @@ final class SpaceScanner {
                         found.files += 1
                         guard entry.type == VREG.rawValue else { return }
                         if entry.flags & UInt32(SF_DATALESS) != 0 { found.hasCloudFiles = true }
-                        if entry.links > 1, !isFirst(
-                            FileIdentity(device: info.st_dev, file: entry.fileID),
-                            of: entry.links, size: entry.size, in: \.linkedFiles
-                        ) {
+                        let isLinked = entry.links > 1
+                        if isLinked || (entry.clones > 1 && entry.cloneID != 0) {
                             node.copyCount += 1
-                            return
-                        }
-                        if entry.clones > 1, entry.cloneID != 0, !isFirst(
-                            FileIdentity(device: info.st_dev, file: entry.cloneID),
-                            of: entry.clones, size: entry.size, in: \.clonedFiles
-                        ) {
-                            node.copyCount += 1
+                            let kind = SpaceKind.of(entry.name, in: folder.path, parentKind: node.kind)
+                            condition.lock()
+                            noteCopy(
+                                entry, id: isLinked ? entry.fileID : entry.cloneID, of: isLinked ? entry.links : entry.clones,
+                                on: info.st_dev, kind: kind, in: folder, isLinked ? \.linkedFiles : \.clonedFiles
+                            )
+                            condition.unlock()
                             return
                         }
                         bytes += entry.size
@@ -511,17 +565,21 @@ final class SpaceScanner {
         condition.unlock()
     }
 
-    private func isFirst(
-        _ identity: FileIdentity,
-        of total: UInt32,
-        size: UInt64,
-        in seen: ReferenceWritableKeyPath<SpaceScanner, [FileIdentity: Copies]>
-    ) -> Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        if (self[keyPath: seen][identity]?.found += 1) != nil { return false }
-        self[keyPath: seen][identity] = Copies(total: total, size: size)
-        return true
+    /// Called with the lock held.
+    private func noteCopy(
+        _ entry: Entry, id: UInt64, of total: UInt32, on device: dev_t, kind: SpaceKind, in folder: Folder,
+        _ seen: ReferenceWritableKeyPath<SpaceScanner, [FileIdentity: Copies]>
+    ) {
+        let identity = FileIdentity(device: device, file: id)
+        guard let known = self[keyPath: seen][identity] else {
+            self[keyPath: seen][identity] = Copies(total: total, device: device, entry: entry, folder: folder, kind: kind)
+            return
+        }
+        self[keyPath: seen][identity]?.found += 1
+        guard (folder.path, entry.name) < (known.folder.path, known.entry.name) else { return }
+        self[keyPath: seen][identity]?.entry = entry
+        self[keyPath: seen][identity]?.folder = folder
+        self[keyPath: seen][identity]?.kind = kind
     }
 
     /// Adds a folder whose subfolders are all done to its parent, and so on
@@ -542,16 +600,19 @@ final class SpaceScanner {
                 if let modified = folder.node.modified {
                     parent.modified = max(parent.modified ?? modified, modified)
                 }
-                // A small folder is shown, but what is in it isn't kept.
-                if folder.node.size < smallestItem {
-                    folder.node.children = []
-                    folder.node.smallerSize = folder.node.size
-                    folder.node.smallerCount = folder.node.fileCount
-                }
+                forgetSmall(folder.node)
                 parent.children.append(folder.node)
             }
             current = folder.parent
         }
+    }
+
+    /// A small folder is shown, but what is in it isn't kept.
+    private func forgetSmall(_ node: SpaceNode) {
+        guard node.size < smallestItem else { return }
+        node.children = []
+        node.smallerSize = node.size
+        node.smallerCount = node.fileCount
     }
 
     private func settle(_ node: SpaceNode, path: String) {
@@ -578,26 +639,7 @@ final class SpaceScanner {
         capacity: Int,
         body: (Entry) -> Void
     ) -> Bool {
-        let nameBit = attrgroup_t(ATTR_CMN_NAME)
-        let typeBit = attrgroup_t(ATTR_CMN_OBJTYPE)
-        let modifiedBit = attrgroup_t(ATTR_CMN_MODTIME)
-        let changedBit = attrgroup_t(ATTR_CMN_CHGTIME)
-        let flagsBit = attrgroup_t(ATTR_CMN_FLAGS)
-        let fileIDBit = attrgroup_t(ATTR_CMN_FILEID)
-        let addedBit = attrgroup_t(ATTR_CMN_ADDEDTIME)
-        let errorBit = attrgroup_t(ATTR_CMN_ERROR)
-        let returnedBit = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
-        let linksBit = attrgroup_t(ATTR_FILE_LINKCOUNT)
-        let sizeBit = attrgroup_t(ATTR_FILE_ALLOCSIZE)
-        let lengthBit = attrgroup_t(ATTR_FILE_DATALENGTH)
-        let cloneIDBit = attrgroup_t(ATTR_CMNEXT_CLONEID)
-        let clonesBit = attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
-
-        var request = attrlist()
-        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        request.commonattr = returnedBit | errorBit | nameBit | typeBit | modifiedBit | changedBit | flagsBit | fileIDBit | addedBit
-        request.fileattr = linksBit | sizeBit | lengthBit
-        request.forkattr = cloneIDBit | clonesBit
+        var request = request(errors: true)
         let options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
 
         var isComplete = true
@@ -612,50 +654,15 @@ final class SpaceScanner {
             for _ in 0..<count {
                 let length = Int(start.loadUnaligned(as: UInt32.self))
                 defer { start += length }
-                var field = start + MemoryLayout<UInt32>.size
-                func next<T>(_ type: T.Type) -> T {
-                    defer { field += MemoryLayout<T>.size }
-                    return field.loadUnaligned(as: type)
-                }
-                func date() -> Date {
-                    let time = next(timespec.self)
-                    return Date(timeIntervalSince1970: TimeInterval(time.tv_sec))
-                }
-
-                // Fields come in the order of their bits, except the error,
-                // which comes first. Missing ones take no room.
-                let returned = next(attribute_set_t.self)
-                if returned.commonattr & errorBit != 0, next(UInt32.self) != 0 {
+                guard let found = entry(at: start) else {
                     isComplete = false
                     continue
                 }
-                var entry = Entry()
-                if returned.commonattr & nameBit != 0 {
-                    let reference = field
-                    let offset = Int(next(attrreference_t.self).attr_dataoffset)
-                    entry.name = String(cString: (reference + offset).assumingMemoryBound(to: CChar.self))
-                }
-                if returned.commonattr & typeBit != 0 { entry.type = next(UInt32.self) }
-                for bit in [modifiedBit, changedBit] where returned.commonattr & bit != 0 {
-                    let time = next(timespec.self)
-                    if bit == modifiedBit { entry.modified = Date(timeIntervalSince1970: TimeInterval(time.tv_sec)) }
-                    entry.version += [time.tv_sec, time.tv_nsec]
-                }
-                if returned.commonattr & flagsBit != 0 { entry.flags = next(UInt32.self) }
-                if returned.commonattr & fileIDBit != 0 { entry.fileID = next(UInt64.self) }
-                if returned.commonattr & addedBit != 0 {
-                    let added = date()
-                    entry.added = added.timeIntervalSince1970 > 0 ? added : nil
-                }
-                if returned.fileattr & linksBit != 0 { entry.links = next(UInt32.self) }
-                if returned.fileattr & sizeBit != 0 { entry.size = UInt64(max(next(off_t.self), 0)) }
-                if returned.fileattr & lengthBit != 0 { entry.length = UInt64(max(next(off_t.self), 0)) }
-                if returned.forkattr & cloneIDBit != 0 { entry.cloneID = next(UInt64.self) }
-                if returned.forkattr & clonesBit != 0 { entry.clones = next(UInt32.self) }
+                var entry = found.entry
                 guard !entry.name.isEmpty else { continue }
                 // Disks such as FAT32 leave out the size.
                 var info = stat()
-                if entry.type == VREG.rawValue, returned.fileattr & sizeBit == 0,
+                if entry.type == VREG.rawValue, !found.hasSize,
                    fstatat(descriptor, entry.name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
                     entry.size = UInt64(max(info.st_blocks, 0)) * 512
                     entry.length = UInt64(max(info.st_size, 0))
@@ -664,6 +671,71 @@ final class SpaceScanner {
                 body(entry)
             }
         }
+    }
+
+    private static let returnedBit = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
+    private static let errorBit = attrgroup_t(ATTR_CMN_ERROR)
+    private static let nameBit = attrgroup_t(ATTR_CMN_NAME)
+    private static let typeBit = attrgroup_t(ATTR_CMN_OBJTYPE)
+    private static let modifiedBit = attrgroup_t(ATTR_CMN_MODTIME)
+    private static let changedBit = attrgroup_t(ATTR_CMN_CHGTIME)
+    private static let flagsBit = attrgroup_t(ATTR_CMN_FLAGS)
+    private static let fileIDBit = attrgroup_t(ATTR_CMN_FILEID)
+    private static let addedBit = attrgroup_t(ATTR_CMN_ADDEDTIME)
+    private static let linksBit = attrgroup_t(ATTR_FILE_LINKCOUNT)
+    private static let sizeBit = attrgroup_t(ATTR_FILE_ALLOCSIZE)
+    private static let lengthBit = attrgroup_t(ATTR_FILE_DATALENGTH)
+    private static let cloneIDBit = attrgroup_t(ATTR_CMNEXT_CLONEID)
+    private static let clonesBit = attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
+
+    /// - Parameter errors: Whether each item can carry its own error, as
+    ///   when a whole folder is read at once.
+    private static func request(errors: Bool) -> attrlist {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = returnedBit | nameBit | typeBit | modifiedBit | changedBit | flagsBit | fileIDBit | addedBit
+        if errors { request.commonattr |= errorBit }
+        request.fileattr = linksBit | sizeBit | lengthBit
+        request.forkattr = cloneIDBit | clonesBit
+        return request
+    }
+
+    /// Nil for an item macOS couldn't read.
+    private static func entry(at start: UnsafeRawPointer) -> (entry: Entry, hasSize: Bool)? {
+        var field = start + MemoryLayout<UInt32>.size
+        func next<T>(_ type: T.Type) -> T {
+            defer { field += MemoryLayout<T>.size }
+            return field.loadUnaligned(as: type)
+        }
+
+        // Fields come in the order of their bits, except the error, which
+        // comes first. Missing ones take no room.
+        let returned = next(attribute_set_t.self)
+        if returned.commonattr & errorBit != 0, next(UInt32.self) != 0 { return nil }
+        var entry = Entry()
+        if returned.commonattr & nameBit != 0 {
+            let reference = field
+            let offset = Int(next(attrreference_t.self).attr_dataoffset)
+            entry.name = String(cString: (reference + offset).assumingMemoryBound(to: CChar.self))
+        }
+        if returned.commonattr & typeBit != 0 { entry.type = next(UInt32.self) }
+        for bit in [modifiedBit, changedBit] where returned.commonattr & bit != 0 {
+            let time = next(timespec.self)
+            if bit == modifiedBit { entry.modified = Date(timeIntervalSince1970: TimeInterval(time.tv_sec)) }
+            entry.version += [time.tv_sec, time.tv_nsec]
+        }
+        if returned.commonattr & flagsBit != 0 { entry.flags = next(UInt32.self) }
+        if returned.commonattr & fileIDBit != 0 { entry.fileID = next(UInt64.self) }
+        if returned.commonattr & addedBit != 0 {
+            let time = next(timespec.self)
+            entry.added = time.tv_sec > 0 ? Date(timeIntervalSince1970: TimeInterval(time.tv_sec)) : nil
+        }
+        if returned.fileattr & linksBit != 0 { entry.links = next(UInt32.self) }
+        if returned.fileattr & sizeBit != 0 { entry.size = UInt64(max(next(off_t.self), 0)) }
+        if returned.fileattr & lengthBit != 0 { entry.length = UInt64(max(next(off_t.self), 0)) }
+        if returned.forkattr & cloneIDBit != 0 { entry.cloneID = next(UInt64.self) }
+        if returned.forkattr & clonesBit != 0 { entry.clones = next(UInt32.self) }
+        return (entry, returned.fileattr & sizeBit != 0)
     }
 }
 
@@ -685,6 +757,8 @@ struct SpaceContents: Equatable {
     /// Folders not on this Mac, so what is in them is unknown.
     var hasCloudFolders = false
     var hasCloudFiles = false
+    /// A folder in it has what sync services leave in the ones they sync.
+    var hasSyncedFolders = false
     var isIncomplete = false
     /// Every item's name, place, size and dates, in any order. It says only
     /// whether something is different, and only while Archify runs.
@@ -734,6 +808,7 @@ struct SpaceContents: Equatable {
         valuables.formUnion(other.valuables)
         hasCloudFolders = hasCloudFolders || other.hasCloudFolders
         hasCloudFiles = hasCloudFiles || other.hasCloudFiles
+        hasSyncedFolders = hasSyncedFolders || other.hasSyncedFolders
         isIncomplete = isIncomplete || other.isIncomplete
     }
 }
@@ -931,14 +1006,22 @@ enum SpaceTrashRules {
         path: String,
         isDirectory: Bool,
         contents: SpaceContents,
+        isInCloud: Bool = false,
+        isSynced: Bool = false,
         home: String = SpaceKind.home
     ) -> String? {
         var reasons: [String] = []
         let name = (path as NSString).lastPathComponent
+        var saysItSyncs = false
+        if isInCloud {
+            reasons.append("It is in iCloud Drive, so it is also removed from your other devices.")
+            saysItSyncs = true
+        }
         if path.hasPrefix(home + "/") {
             let parts = path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
             if let service = cloudFolders.first(where: { parts[0].hasPrefix($0) }) ?? exactCloudFolders.first(where: { $0 == parts[0] }) {
                 reasons.append("It syncs with \(service), so it may also be removed from the cloud, your other devices, and people you share it with.")
+                saysItSyncs = true
             }
             if toolFolders.contains(parts[0].lowercased()) {
                 reasons.append("Command-line tools are often installed here and would stop working.")
@@ -948,6 +1031,11 @@ enum SpaceTrashRules {
             }
         } else if isDirectory, path.hasPrefix("/Users/Shared/"), path.split(separator: "/").count == 3 {
             reasons.append("Apps keep files for everyone who uses this Mac here, and may stop working without them.")
+        }
+        if !saysItSyncs, isSynced || contents.hasSyncedFolders {
+            reasons.append("\(isSynced ? "A" : "Part of it is in a folder that a") sync service\(isSynced ? " keeps this folder" : " keeps") the same on your devices, so it may also be removed from the others.")
+        } else if !saysItSyncs, contents.hasCloudFiles {
+            reasons.append("Some files are only in the cloud, so they may also be removed from your other devices.")
         }
         if let kind = valuable(name) {
             reasons.append("It is \(kind).")
@@ -964,18 +1052,10 @@ enum SpaceTrashRules {
     }
 
     /// What to know before moving it, or nil.
-    static func note(for contents: SpaceContents, isInCloud: Bool, format: (UInt64) -> String) -> String? {
-        var notes: [String] = []
-        if isInCloud {
-            notes.append("In iCloud Drive, so it is also removed from your other devices.")
-        } else if contents.hasCloudFiles {
-            notes.append("Some files are only in the cloud, so they may also be removed from your other devices.")
-        }
-        if contents.shared > 0 {
-            let freed = contents.freed > 0 ? "only \(format(contents.freed))" : "no space"
-            notes.append("Another copy uses the same storage, so this frees \(freed).")
-        }
-        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    static func note(for contents: SpaceContents, format: (UInt64) -> String) -> String? {
+        guard contents.shared > 0 else { return nil }
+        let freed = contents.freed > 0 ? "only \(format(contents.freed))" : "no space"
+        return "Another copy uses the same storage, so this frees \(freed)."
     }
 }
 

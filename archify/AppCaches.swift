@@ -47,13 +47,16 @@ struct AppCache: Identifiable, Equatable {
     var caches: UInt64 { items.reduce(0) { $0 + ($1.isLog ? 0 : $1.size) } }
     var logs: UInt64 { items.reduce(0) { $0 + ($1.isLog ? $1.size : 0) } }
     var mayHoldDocuments: Bool { items.contains(where: \.mayHoldDocuments) }
-    var isRecommended: Bool { caution == nil }
+    var isRecommended: Bool { cautions.isEmpty }
     var canSelect: Bool { state != .inUse }
 
-    /// Why it isn't selected by default, if it isn't.
-    var caution: String? {
+    /// Why it isn't selected by default. What it may hold comes first, and
+    /// nothing hides that.
+    var cautions: [String] { (mayHoldDocuments ? ["May hold what websites saved"] : []) + [stateCaution].compactMap { $0 } }
+
+    private var stateCaution: String? {
         switch state {
-        case .ready: return mayHoldDocuments ? "May hold what websites saved" : nil
+        case .ready: return nil
         case .open: return "Open now"
         case .inUse: return "In use now"
         case .unknown: return "No app found for it"
@@ -102,15 +105,17 @@ struct AppCacheScanner {
     /// Largest first. Blocks until done. Only reads.
     func caches() -> [AppCache] {
         // Those are listed among the developer files.
-        let listedElsewhere = Set(DeveloperFileScanner.locations.map { home + "/" + $0.path })
+        let listedElsewhere = Set(DeveloperFileScanner.locations.map { home + "/" + $0.path } + [home + "/Library/Caches/pypoetry"])
         var found: [String: [AppCache.Item]] = [:]
         var inUse = Set<String>()
         var unread = Set<String>()
         func add(_ path: String, isLog: Bool, to id: String) {
             guard !listedElsewhere.contains(path) else { return }
             let measured = measure(path)
-            guard measured.size > 0 else { return }
-            found[id, default: []].append(AppCache.Item(path: path, size: measured.size, isLog: isLog, mayHoldDocuments: measured.mayHoldDocuments))
+            guard measured.size > 0, !measured.isKept else { return }
+            found[id, default: []].append(AppCache.Item(
+                path: path, size: measured.size, isLog: isLog, mayHoldDocuments: measured.mayHoldDocuments || !measured.isRead
+            ))
             if measured.isOpen { inUse.insert(id) }
             if !measured.isRead { unread.insert(id) }
         }
@@ -204,34 +209,47 @@ struct AppCacheScanner {
         let openFiles = OpenFiles(maximumAge: .infinity)
         let measured = paths.map { ($0, measure($0, openFiles)) }
         // What can't be read may hold some too.
-        return (Set(measured.filter(\.1.isOpen).map(\.0)), Set(measured.filter { $0.1.mayHoldDocuments || !$0.1.isRead }.map(\.0)))
+        return (Set(measured.filter(\.1.isOpen).map(\.0)), Set(measured.filter { $0.1.mayHoldDocuments || $0.1.isKept || !$0.1.isRead }.map(\.0)))
     }
 
-    private typealias Measure = (size: UInt64, isOpen: Bool, isRead: Bool, mayHoldDocuments: Bool)
+    /// `isKept`: Not a cache, whatever folder it is in. An editor's history
+    /// can be the only record of a file someone deleted, and a Python
+    /// environment is one that projects run with.
+    private typealias Measure = (size: UInt64, isOpen: Bool, isRead: Bool, mayHoldDocuments: Bool, isKept: Bool)
 
     private func measure(_ path: String) -> Measure { Self.measure(path, openFiles) }
 
     private static func measure(_ path: String, _ openFiles: OpenFiles) -> Measure {
         var info = stat()
-        guard lstat(path, &info) == 0 else { return (0, false, true, false) }
+        guard lstat(path, &info) == 0 else { return (0, false, true, false, false) }
         guard info.st_mode & S_IFMT == S_IFDIR else {
-            return (UInt64(max(info.st_blocks, 0)) * 512, openFiles.contains(FileStamp(info)), true, false)
+            return (UInt64(max(info.st_blocks, 0)) * 512, openFiles.contains(FileStamp(info)), true, false, false)
         }
         let lock = NSLock()
         var size: UInt64 = 0
         var isOpen = false
-        var mayHoldDocuments = false
-        let unread = FileWalk.run([path], opens: { _, _ in true }) { folder, entry, device in
+        // It may be the folder a website's data is in.
+        var mayHoldDocuments = AppFootprintScanner.isPersonal(folders: [(path as NSString).lastPathComponent])
+        var isKept = false
+        var links = HardLinks()
+        let unread = FileWalk.run([path], opens: { name, _ in
+            guard name.lowercased() == AppFootprintScanner.localHistory else { return true }
+            lock.lock()
+            isKept = true
+            lock.unlock()
+            return true
+        }) { folder, entry, device in
             let isFileOpen = openFiles.contains(device: device, file: entry.fileID)
             let mayBeDocument = AppFootprintScanner.mayBeDocument(
                 String((folder + "/" + entry.name).dropFirst(path.count)), in: .caches
             )
             lock.lock()
-            size += entry.size
+            if links.countsNow(device: device, file: entry.fileID, links: Int(entry.links)) { size += entry.size }
+            if entry.name == "pyvenv.cfg" { isKept = true }
             if isFileOpen { isOpen = true }
             if mayBeDocument { mayHoldDocuments = true }
             lock.unlock()
         }
-        return (size, isOpen, unread.isEmpty, mayHoldDocuments)
+        return (size, isOpen, unread.isEmpty, mayHoldDocuments, isKept)
     }
 }

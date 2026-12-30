@@ -52,6 +52,16 @@ struct ShrinkRules {
         return Self.syncMarkers.contains(name) || ((name.hasPrefix(".sync_") || name.hasPrefix("._sync_")) && name.hasSuffix(".db"))
     }
 
+    /// Whether a service syncs the item, because of a folder it is in.
+    func isInSyncedFolder(_ path: String) -> Bool {
+        var folder = (path as NSString).deletingLastPathComponent
+        while folder.count > 1, folder != home {
+            if holdsSyncMarker(folder) { return true }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
     private func holdsSyncMarker(_ folder: String) -> Bool {
         guard folder != home, let directory = opendir(folder) else { return false }
         defer { closedir(directory) }
@@ -104,25 +114,49 @@ struct ShrinkRules {
 }
 
 /// Asks again, right before files change, whether their folders may be used.
-/// A folder can start to sync after a scan. Each is looked at once.
+/// A folder can start to sync after a scan or halfway through a run. An
+/// answer counts for a moment, and only while nothing was added to the folder
+/// or one it is in.
 final class ShrinkRecheck {
-    private let rules: ShrinkRules
-    private let lock = NSLock()
-    private var known: [String: Bool] = [:]
+    private struct Answer {
+        let allows: Bool
+        let folders: [FileStamp?]
+        let date: Date
+    }
 
-    init(_ rules: ShrinkRules) { self.rules = rules }
+    private let rules: ShrinkRules
+    private let maximumAge: TimeInterval
+    private let lock = NSLock()
+    private var known: [String: Answer] = [:]
+
+    init(_ rules: ShrinkRules, maximumAge: TimeInterval = 5) {
+        self.rules = rules
+        self.maximumAge = maximumAge
+    }
 
     func allows(_ file: String) -> Bool {
         let folder = (file as NSString).deletingLastPathComponent
+        // Before the check, so nothing added during it is missed.
+        let folders = stamps(folder)
         lock.lock()
         let answer = known[folder]
         lock.unlock()
-        if let answer { return answer }
+        if let answer, answer.folders == folders, -answer.date.timeIntervalSinceNow < maximumAge { return answer.allows }
         let allows = folder == rules.home || rules.refusal(for: folder) == nil
         lock.lock()
-        known[folder] = allows
+        known[folder] = Answer(allows: allows, folders: folders, date: Date())
         lock.unlock()
         return allows
+    }
+
+    /// Of the folder and those it is in. Adding something changes the date.
+    private func stamps(_ folder: String) -> [FileStamp?] {
+        var stamps: [FileStamp?] = [], path = folder
+        while path.count > 1, path != rules.home {
+            stamps.append(FileStamp(path: path))
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return stamps
     }
 }
 

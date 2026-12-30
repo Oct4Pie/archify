@@ -29,6 +29,7 @@ final class SpaceSaved: ObservableObject {
 
     private static let totalsKey = "SpaceSaved"
     private static let sinceKey = "SpaceSavedSince"
+    private static let resetKey = "SpaceSavedReset"
 
     @Published private(set) var totals: [Kind: UInt64] = [:]
     /// When counting started, or nil before anything was counted.
@@ -66,8 +67,10 @@ final class SpaceSaved: ObservableObject {
         load()
     }
 
-    /// Takes back what an undo used again.
-    func takeBack(_ bytes: UInt64, from kind: Kind) {
+    /// Takes back what an undo of a change made on `date` used again. What
+    /// was changed before a reset isn't in the totals anymore.
+    func takeBack(_ bytes: UInt64, from kind: Kind, changedOn date: Date) {
+        if let reset = defaults.object(forKey: Self.resetKey) as? Date, date < reset { return }
         var stored = storedTotals()
         guard bytes > 0, let total = stored[kind.rawValue] else { return }
         stored[kind.rawValue] = total - min(bytes, total)
@@ -78,6 +81,7 @@ final class SpaceSaved: ObservableObject {
     func reset() {
         defaults.removeObject(forKey: Self.totalsKey)
         defaults.removeObject(forKey: Self.sinceKey)
+        defaults.set(Date(), forKey: Self.resetKey)
         load()
     }
 

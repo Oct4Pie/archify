@@ -69,6 +69,44 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(node.size, try diskUsage(root.path))
     }
 
+    func testEveryScanCountsCopiesInTheSameFolder() throws {
+        let file = try write("b/deep/file.bin", 3_000_000)
+        try write("a/other.bin", 10_000)
+        for folder in ["a/x", "c"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("a/x/file.bin"))
+        XCTAssertEqual(clonefile(file.path, root.path + "/c/clone.bin", 0), 0)
+        let size = try diskUsage(root.appendingPathComponent("b").path)
+        for _ in 0..<20 {
+            let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+            XCTAssertEqual(node.fileCount, 2)
+            XCTAssertEqual(node.copyCount, 2)
+            let x = try XCTUnwrap(SystemDataScanner.node("a/x", in: node))
+            XCTAssertEqual(x.size, size)
+            XCTAssertEqual(x.children.map(\.name), ["file.bin"])
+            XCTAssertEqual(node.children.first?.name, "a")
+            XCTAssertEqual(node.size, x.size + (try diskUsage(root.appendingPathComponent("a/other.bin").path)))
+        }
+    }
+
+    func testReadsOneFileLikeTheFolderItIsIn() throws {
+        let file = try write("one/file.bin", 300_000)
+        let link = root.appendingPathComponent("two.bin")
+        let folder = try XCTUnwrap(SpaceContents.read(root.path + "/one"))
+        let alone = try XCTUnwrap(SpaceContents.read(file.path))
+        XCTAssertEqual(alone.files, 1)
+        XCTAssertEqual(alone.size, folder.size)
+        XCTAssertEqual(alone.freed, folder.size)
+        XCTAssertEqual(alone, SpaceContents.read(file.path))
+
+        try FileManager.default.linkItem(at: file, to: link)
+        XCTAssertEqual(try XCTUnwrap(SpaceContents.read(link.path)).freed, 0)
+        try Data("changed".utf8).write(to: file)
+        XCTAssertNotEqual(alone, SpaceContents.read(file.path))
+        XCTAssertNil(SpaceContents.read(root.path + "/missing"))
+    }
+
     func testCountsClonesOnceUntilTheyChange() throws {
         let file = try write("file.bin", 300_000)
         let clone = root.appendingPathComponent("clone.bin")
@@ -220,6 +258,23 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertNotNil(SpaceTrashRules.refusal(for: tools, ownApplication: root.path + "/Tools/Helper.app"))
     }
 
+    func testSyncedFoldersAskAgain() throws {
+        try write("Sync/.stfolder/marker", 10)
+        try write("Sync/project/a.bin", 10_000)
+        try write("Plain/a.bin", 10_000)
+        func warning(_ path: String, isInCloud: Bool = false) throws -> String? {
+            let path = root.path + "/" + path
+            return SpaceTrashRules.warning(
+                path: path, isDirectory: true, contents: try XCTUnwrap(SpaceContents.read(path)),
+                isInCloud: isInCloud, isSynced: ShrinkRules().isInSyncedFolder(path)
+            )
+        }
+        XCTAssertNotNil(try warning("Sync"))
+        XCTAssertNotNil(try warning("Sync/project"))
+        XCTAssertNil(try warning("Plain"))
+        XCTAssertNotNil(try warning("Plain", isInCloud: true))
+    }
+
     func testFoldersItCannotFullyListStay() throws {
         try write("folder/locked/a.bin", 10_000)
         let locked = root.appendingPathComponent("folder/locked").path
@@ -240,7 +295,7 @@ final class SpaceMapTests: XCTestCase {
 
         let a = try XCTUnwrap(SpaceContents.read(root.path + "/a"))
         XCTAssertEqual(a.freed, try XCTUnwrap(SpaceContents.read(root.path + "/a/own.bin")).size)
-        XCTAssertNotNil(SpaceTrashRules.note(for: a, isInCloud: false) { "\($0) bytes" })
+        XCTAssertNotNil(SpaceTrashRules.note(for: a) { "\($0) bytes" })
         XCTAssertEqual(try XCTUnwrap(SpaceContents.read(file.path)).freed, 0)
         // With both copies in it, a folder frees all of its space.
         let both = try XCTUnwrap(SpaceContents.read(root.path))

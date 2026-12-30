@@ -82,7 +82,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         // crash or a power loss, is put back before any new request.
         applicationThinner.recoverStagedTransactions()
         if ApplicationThinner.prepareTrustedDirectory(Self.stagingDirectory) {
-            secureDirectoryRemover.removeLeftovers()
+            secureDirectoryRemover.recoverLeftovers()
         }
         self.listener.resume()
         activityQueue.async { self.scheduleIdleExitIfIdle() }
@@ -285,6 +285,14 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 
     func ping(withReply reply: @escaping (String) -> Void) {
         reply(HelperService.answer(version: Self.version))
+    }
+
+    func interruptedApplications(withReply reply: @escaping ([String]?) -> Void) {
+        guard activityQueue.sync(execute: { runningOperations == 0 }) else { return reply(nil) }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.stagingDirectory.path)) ?? []
+        reply(names.compactMap { name in
+            InterruptedWork.application(at: Self.stagingDirectory.appendingPathComponent(name, isDirectory: true))
+        })
     }
 
     func removeLanguageResources(

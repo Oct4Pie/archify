@@ -75,6 +75,8 @@ struct AppProcessingView: View {
                 }
             }
         }
+        .onChange(of: appState.inputDir) { _ in appState.clearResult() }
+        .onChange(of: appState.outputDir) { _ in appState.clearResult() }
         .alert("Can't Start Processing", isPresented: $showAlert) {
             Button("OK", role: .cancel) {}
         } message: {

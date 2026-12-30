@@ -16,6 +16,8 @@ struct ScannedApp: Equatable {
     let thinSize: UInt64
     /// Estimated savings from compressing what's left.
     let compressSize: UInt64
+    /// The same with all the code kept.
+    var wholeCompressSize: UInt64?
     /// Parts of the app run on different kinds of Mac, so no code is removed.
     var needsAllCode = false
     /// What the app was when it was scanned.
@@ -23,13 +25,15 @@ struct ScannedApp: Equatable {
     /// Some of its files couldn't be looked at, so it holds more than this.
     var isIncomplete = false
 
+    func compressSavings(thinning: Bool) -> UInt64 { thinning ? compressSize : wholeCompressSize ?? compressSize }
+
     /// For an app optimized before: an update put back code for other Macs
     /// or replaced many compressed files, and the options that are on would
     /// remove them. Files that never compressed well don't count.
     func isWorthOptimizingAgain(thinning: Bool, compressing: Bool) -> Bool {
         (thinning && thinSize > 0)
             || (compressing
-                && compressSize >= max(UniversalApps.smallestCompressionSavings, totalSize / 10))
+                && compressSavings(thinning: thinning) >= max(UniversalApps.smallestCompressionSavings, totalSize / 10))
     }
 }
 
@@ -39,6 +43,8 @@ struct ApplicationArchitectureScanResult {
     let fileCount: Int
     /// Space compression would save on top of thinning, as estimated.
     var compressibleSize: UInt64 = 0
+    /// Space it would save without thinning.
+    var wholeCompressibleSize: UInt64 = 0
     var needsAllCode = false
     var isIncomplete = false
 }
@@ -123,7 +129,7 @@ class UniversalApps {
             }
             progressHandler(app, processedApps, totalApps)
             let result = scan(app, systemArch: systemArch)
-            if result.thinSize > 0 || result.compressSize >= Self.smallestCompressionSavings {
+            if result.thinSize > 0 || result.compressSavings(thinning: false) >= Self.smallestCompressionSavings {
                 scanned.append(result)
             }
             processedApps += 1
@@ -152,6 +158,7 @@ class UniversalApps {
             totalSize: analysis.totalSize,
             thinSize: analysis.removableSize,
             compressSize: analysis.compressibleSize,
+            wholeCompressSize: analysis.wholeCompressibleSize,
             needsAllCode: analysis.needsAllCode,
             revision: revision,
             isIncomplete: analysis.isIncomplete
@@ -305,6 +312,7 @@ class UniversalApps {
         let lock = NSLock()
         var removableSize: UInt64 = 0
         var compressibleSize: UInt64 = 0
+        var wholeCompressibleSize: UInt64 = 0
         var heldBackSize: UInt64 = 0
         var processedFiles = 0
 
@@ -324,6 +332,7 @@ class UniversalApps {
                 }
 
                 var removable: UInt64 = 0
+                var keptBytes = file.size
                 var removableForTarget: UInt64 = 0
                 let architectureSizes = file.size >= Self.minimumUniversalBinarySize
                     ? MachOInspector.architectureSizes(atPath: file.path, fileSize: file.size)
@@ -343,6 +352,7 @@ class UniversalApps {
                             targetArchitecture: systemArch
                         )
                     }
+                    keptBytes = file.size > removable ? file.size - removable : 0
                     // Report space on disk: a binary macOS stores compressed
                     // frees proportionally less than its slice sizes suggest.
                     if file.allocatedSize < file.size, file.size > 0 {
@@ -353,21 +363,20 @@ class UniversalApps {
                 }
 
                 var compressible: UInt64 = 0
+                var wholeCompressible: UInt64 = 0
                 if file.compressible {
-                    let kept = file.size > removable ? file.size - removable : 0
-                    compressible = compression.savings(
+                    wholeCompressible = compression.savings(
                         atPath: file.path,
                         isMachO: architectureSizes != nil,
-                        allocatedSize: file.allocatedSize > removable
-                            ? file.allocatedSize - removable
-                            : 0,
-                        keptBytes: kept
+                        allocatedSize: file.allocatedSize
                     )
+                    compressible = CompressionEstimate.scaled(wholeCompressible, kept: keptBytes, of: file.size)
                 }
 
                 lock.lock()
                 removableSize += removable
                 compressibleSize += compressible
+                wholeCompressibleSize += wholeCompressible
                 heldBackSize += removableForTarget
                 processedFiles += 1
                 let processed = processedFiles
@@ -389,6 +398,7 @@ class UniversalApps {
             removableSize: removableSize,
             fileCount: totalFiles,
             compressibleSize: compressibleSize,
+            wholeCompressibleSize: wholeCompressibleSize,
             needsAllCode: heldBackSize > 0,
             isIncomplete: isIncomplete
         )

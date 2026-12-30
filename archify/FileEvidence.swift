@@ -9,7 +9,7 @@ import Foundation
 
 /// What a file looked like when it was scanned. If any of it is different
 /// later, the file changed and is left alone.
-struct FileStamp: Hashable {
+struct FileStamp: Hashable, Codable {
     let device: dev_t
     let file: UInt64
     let length: Int64
@@ -36,6 +36,41 @@ struct FileStamp: Hashable {
         self.length = length
         self.modifiedSeconds = modifiedSeconds
         self.modifiedNanoseconds = modifiedNanoseconds
+    }
+}
+
+/// Tells a file apart from others, also after a restart. Device numbers can
+/// change then, so the disk's own identifier is used.
+struct FileIdentity: Codable, Hashable {
+    let volume: String
+    let file: UInt64
+
+    init?(path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0, let volume = Self.volume(of: path) else { return nil }
+        self.volume = volume
+        file = UInt64(info.st_ino)
+    }
+
+    private static func volume(of path: String) -> String? {
+        // A link's own disk, not that of what it points to.
+        let folder = (path as NSString).deletingLastPathComponent
+        return volume(holding: folder.isEmpty ? "." : folder)
+    }
+
+    /// The disk an existing folder is on, by its own identifier.
+    static func volume(holding folder: String) -> String? {
+        var system = statfs()
+        guard statfs(folder, &system) == 0 else { return nil }
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.volattr = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_VOL_INFO)) | attrgroup_t(ATTR_VOL_UUID)
+        var buffer = [UInt8](repeating: 0, count: 32)
+        let mount = withUnsafeBytes(of: system.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard getattrlist(mount, &request, &buffer, buffer.count, 0) == 0,
+              buffer.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) >= 20
+        else { return mount }
+        return NSUUID(uuidBytes: Array(buffer[4..<20])).uuidString
     }
 }
 
@@ -153,6 +188,24 @@ final class OpenFiles {
         (read(onlyWriters: true), mappedForWriting())
     }
 
+    /// Whether a program from inside the folder is running, also one in the
+    /// background.
+    ///
+    /// - Parameter patience: How long one may take to end, such as a part of
+    ///   an app that has just quit.
+    static func isRunning(in folder: String, patience: TimeInterval) -> Bool {
+        let resolved = realpath(folder, nil).map { path -> String in
+            defer { free(path) }
+            return String(cString: path)
+        } ?? folder
+        let deadline = Date().addingTimeInterval(patience)
+        while isRunning(in: resolved) {
+            guard Date() < deadline else { return true }
+            usleep(200_000)
+        }
+        return false
+    }
+
     /// Whether a program from inside the folder is running.
     static func isRunning(in folder: String) -> Bool {
         var found = false
@@ -265,5 +318,52 @@ enum RunningArchify {
     static func outermostApplication(of executable: String) -> String? {
         guard let end = executable.range(of: ".app/", options: .caseInsensitive) else { return nil }
         return String(executable[..<end.upperBound].dropLast())
+    }
+}
+
+/// How much of the disk a file uses.
+struct FileStorage {
+    /// All its storage, also what it shares with copies.
+    let allocated: UInt64
+    /// What only this file uses, so what is free once it is gone.
+    let own: UInt64
+
+    init?(descriptor: Int32) {
+        // macOS counts only part of a compressed file in its own numbers.
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        guard info.st_flags & UInt32(UF_COMPRESSED) == 0 else {
+            allocated = UInt64(max(info.st_blocks, 0)) * 512
+            own = allocated
+            return
+        }
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = attrgroup_t(bitPattern: Int32(truncatingIfNeeded: ATTR_CMN_RETURNED_ATTRS))
+        request.fileattr = attrgroup_t(ATTR_FILE_ALLOCSIZE)
+        request.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
+        var buffer = [UInt8](repeating: 0, count: 128)
+        guard fgetattrlist(descriptor, &request, &buffer, buffer.count, UInt32(FSOPT_ATTR_CMN_EXTENDED)) == 0 else { return nil }
+        var offset = MemoryLayout<UInt32>.size
+        func next<T>(_ type: T.Type) -> T {
+            defer { offset += MemoryLayout<T>.size }
+            return buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
+        }
+        let returned = next(attribute_set_t.self)
+        guard returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 else { return nil }
+        allocated = UInt64(max(next(off_t.self), 0))
+        // Disks that can't share storage don't say.
+        guard returned.forkattr & attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) != 0 else {
+            own = allocated
+            return
+        }
+        own = min(UInt64(max(next(off_t.self), 0)), allocated)
+    }
+
+    init?(path: String) {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        self.init(descriptor: descriptor)
     }
 }

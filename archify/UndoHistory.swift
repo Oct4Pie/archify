@@ -57,9 +57,11 @@ struct TrashedItem: Codable, Equatable {
     var state: State {
         var info = stat()
         guard lstat(trashed, &info) == 0 else {
-            return (errno == ENOENT || errno == ENOTDIR) && !UndoStore.isOnMissingDisk(trashed) ? .gone : .unknown
+            return (errno == ENOENT || errno == ENOTDIR) && !UndoStore.isOnMissingDisk(trashed, identity) ? .gone : .unknown
         }
-        return FileIdentity(path: trashed) == identity ? .inTrash : .gone
+        if FileIdentity(path: trashed) == identity { return .inTrash }
+        // Another disk can have the name of the one it is on.
+        return UndoStore.isOnMissingDisk(trashed, identity) ? .unknown : .gone
     }
 
     /// Never replaces anything. Returns why it couldn't, or nil.
@@ -67,7 +69,7 @@ struct TrashedItem: Codable, Equatable {
         let name = (original as NSString).lastPathComponent
         switch state {
         case .gone: return "“\(name)” is no longer in the Trash."
-        case .unknown where UndoStore.isOnMissingDisk(trashed): return "The disk “\(name)” was on isn't connected."
+        case .unknown where UndoStore.isOnMissingDisk(trashed, identity): return "The disk “\(name)” was on isn't connected."
         case .unknown: return "macOS doesn't let Archify take “\(name)” out of the Trash. Use Put Back in Finder."
         case .inTrash: break
         }
@@ -111,6 +113,7 @@ struct ShrunkFile: Codable, Equatable {
     }
 
     var state: State {
+        guard !UndoStore.isOnMissingDisk(path, identity) else { return .unreadable }
         errno = 0
         guard let stamp = FileStamp(path: path) else { return errno == ENOENT || errno == ENOTDIR ? .changed : .unreadable }
         guard let now = FileIdentity(path: path) else { return .unreadable }
@@ -126,6 +129,8 @@ struct UndoSummary: Equatable {
     var size: UInt64 = 0
     var skipped = 0
     var problems: [String] = []
+    /// How many of those are about a file that has two versions now.
+    var kept = 0
     var wasCanceled = false
 }
 
@@ -139,8 +144,7 @@ struct UndoStore {
     let folder: URL
 
     init(folder: URL? = nil) {
-        self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Archify/Undo", isDirectory: true)
+        self.folder = folder ?? ArchifySupport.folder.appendingPathComponent("Undo", isDirectory: true)
     }
 
     fileprivate func url(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".undo") }
@@ -259,41 +263,60 @@ struct UndoStore {
         }
     }
 
-    static func isOnMissingDisk(_ path: String) -> Bool {
+    /// The disk isn't connected, or another one has its name now.
+    static func isOnMissingDisk(_ path: String, _ identity: FileIdentity) -> Bool {
         let parts = path.split(separator: "/")
-        return parts.count > 2 && parts[0] == "Volumes" && !FileManager.default.fileExists(atPath: "/Volumes/" + parts[1])
+        guard parts.count > 2, parts[0] == "Volumes" else { return false }
+        return FileIdentity.volume(holding: "/Volumes/" + parts[1]) != identity.volume
     }
 
-    /// What merged or compressed files use again once each has its storage
-    /// back, for every disk they are on.
-    private func needs(of record: UndoRecord) -> [(size: UInt64, largest: UInt64, path: String)] {
+    /// What undoing takes on every disk the files are on.
+    private struct Need {
+        let path: String
+        /// What the files use again.
+        var size: UInt64 = 0
+        /// What compressed files use until the full ones are in place.
+        var stored: UInt64 = 0
+        var largest: UInt64 = 0
+
+        /// Several files are there twice for a moment, and the disk needs
+        /// some to spare.
+        func free(_ spare: UInt64) -> UInt64 { size + min(stored, largest * 3 + 512 << 20) + spare }
+    }
+
+    /// Files that changed since aren't touched, so they need nothing.
+    private func needs(of record: UndoRecord) -> [Need] {
         guard record.kind != .trash, let files = items(of: record.id, as: ShrunkFile.self) else { return [] }
-        var needs: [String: (size: UInt64, largest: UInt64, path: String)] = [:]
+        var needs: [String: Need] = [:]
         for file in files {
             var info = stat()
-            guard lstat(file.path, &info) == 0 else { continue }
+            guard case .same = file.state, lstat(file.path, &info) == 0 else { continue }
             // Whole blocks, as the disk counts them.
             let full = (UInt64(max(file.length, 0)) + 4095) / 4096 * 4096
-            let stored = info.st_flags & UInt32(UF_COMPRESSED) != 0 ? UInt64(max(info.st_blocks, 0)) * 512 : 0
-            var need = needs[file.identity.volume] ?? (0, 0, file.path)
-            need.size += full - min(stored, full)
-            need.largest = max(need.largest, full)
+            let stored = info.st_flags & UInt32(UF_COMPRESSED) != 0 ? min(UInt64(max(info.st_blocks, 0)) * 512, full) : 0
+            var need = needs[file.identity.volume] ?? Need(path: file.path)
+            need.size += full - stored
+            need.stored += stored
+            need.largest = max(need.largest, stored)
             needs[file.identity.volume] = need
         }
         return Array(needs.values)
     }
 
-    /// The space undoing it uses. Reads the whole list, so it takes a moment.
-    func neededSpace(for record: UndoRecord) -> UInt64 { needs(of: record).reduce(0) { $0 + $1.size } }
+    /// The space undoing it uses, and what has to be free for that. Reads
+    /// the whole list, so it takes a moment.
+    func neededSpace(for record: UndoRecord, spare: UInt64 = 1_000_000_000) -> (used: UInt64, free: UInt64) {
+        let needs = needs(of: record)
+        return (needs.reduce(0) { $0 + $1.size }, needs.reduce(0) { $0 + $1.free(spare) })
+    }
 
-    /// Set when the files can't get their storage back. A few are there
-    /// twice for a moment, and the disk needs some to spare.
+    /// Set when the files can't get their storage back.
     func missingSpace(for record: UndoRecord, spare: UInt64 = 1_000_000_000) -> (needed: UInt64, free: UInt64)? {
         for need in needs(of: record) {
             var system = statfs()
             guard statfs(need.path, &system) == 0 else { continue }
             let free = UInt64(system.f_bavail) * UInt64(system.f_bsize)
-            if free < need.size + need.largest * 3 + spare { return (need.size, free) }
+            if free < need.free(spare) { return (need.free(spare), free) }
         }
         return nil
     }
@@ -375,10 +398,14 @@ struct UndoStore {
                     summary.skipped += 1
                     done.insert(path)
                 case .failed(let message): summary.problems.append("“\((path as NSString).lastPathComponent)”: \(message)")
+                case .kept(let message):
+                    // Before anything that can wait.
+                    summary.problems.insert(message, at: 0)
+                    summary.kept += 1
                 }
             }
             FileWalk.each(files, cores: cores, control: control) { file in
-                if Self.isOnMissingDisk(file.path) {
+                if Self.isOnMissingDisk(file.path, file.identity) {
                     add(.failed("The disk it is on isn't connected."), file.path)
                     return
                 }
@@ -406,6 +433,12 @@ final class UndoJournal {
     private var record: UndoRecord?
     /// Something was done that isn't on the list.
     private(set) var isMissingItems = false
+    /// The file may end with a part that wasn't saved. Another one after it
+    /// would make all of it unreadable.
+    private var isClosed = false
+    /// Tests replace these two.
+    var flush: (Int32) -> Int32 = fsync
+    var truncate: (Int32, off_t) -> Int32 = ftruncate
 
     init(_ kind: UndoRecord.Kind, store: UndoStore = UndoStore()) {
         self.kind = kind
@@ -422,13 +455,14 @@ final class UndoJournal {
     /// - Parameters:
     ///   - size: What all of the record frees, so far.
     ///   - name: Shown when it is the only item.
+    ///   - isRetried: The same items are added again if this doesn't work.
     @discardableResult
-    func add<Item: Encodable>(_ items: [Item], size: UInt64, name: String) -> Bool {
+    func add<Item: Encodable>(_ items: [Item], size: UInt64, name: String, isRetried: Bool = false) -> Bool {
         guard !items.isEmpty else { return true }
         let count = (record?.count ?? 0) + items.count
         let next = UndoRecord(id: id, kind: kind, name: count == 1 ? name : nil, count: count, size: size, date: date)
         guard write(next, items) else {
-            isMissingItems = true
+            if !isRetried { isMissingItems = true }
             return false
         }
         record = next
@@ -445,11 +479,12 @@ final class UndoJournal {
         }
         close(descriptor)
         descriptor = -1
-        if record == nil { store.remove(id) }
+        if record == nil, !isClosed { store.remove(id) }
         store.prune()
     }
 
     private func write<Item: Encodable>(_ record: UndoRecord, _ items: [Item], isLast: Bool = false) -> Bool {
+        guard !isClosed else { return false }
         if descriptor < 0 {
             guard (try? store.prepare()) != nil else { return false }
             // The lock keeps it off the list, and goes away with Archify.
@@ -458,16 +493,18 @@ final class UndoJournal {
         }
         guard let part = try? UndoStore.part(record, items, isLast: isLast) else { return false }
         let end = lseek(descriptor, 0, SEEK_END)
+        /// The same part may come again, so nothing of it stays.
+        func takeBack() -> Bool {
+            if end < 0 || truncate(descriptor, end) != 0 { isClosed = true }
+            return false
+        }
         var written = 0
         while written < part.count {
             let count = part.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress! + written, part.count - written) }
             if count < 0, errno == EINTR { continue }
-            guard count > 0 else {
-                ftruncate(descriptor, end)
-                return false
-            }
+            guard count > 0 else { return takeBack() }
             written += count
         }
-        return fsync(descriptor) == 0
+        return flush(descriptor) == 0 || takeBack()
     }
 }

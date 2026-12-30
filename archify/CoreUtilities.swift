@@ -644,12 +644,19 @@ enum ArchitectureUtilities {
         // An app only for the other kind of Mac keeps that kind throughout.
         let isForOther = !images.isEmpty && !(programs.isEmpty ? images : programs).contains(where: has)
         guard images.allSatisfy(isForOther ? (wantsApple ? isIntel : isApple) : has) else { return nil }
-        guard !isForOther else { return wantsApple ? "x86_64" : "arm64" }
-        guard wantsApple else { return target }
-        // A program can't load a library for the other Apple silicon
-        // instruction set, so all of the app has to keep the same one.
-        let kept = Set(programs.compactMap { preferredSlice(from: $0.architectures + ["none"], targetArchitecture: target) })
-        return kept.count > 1 ? nil : kept.first ?? target
+        let target = !isForOther ? target : wantsApple ? "x86_64" : "arm64"
+        // Which of the kind each program would keep. A program can't load a
+        // library that lacks it, and nothing shows who loads what, so all of
+        // the app has to have the same one.
+        let kept = Set((programs.isEmpty ? images : programs).compactMap {
+            preferredSlice(from: $0.architectures + ["none"], targetArchitecture: target)
+        })
+        guard kept.count < 2 else { return nil }
+        let choice = kept.first ?? target
+        // Intel code for newer processors also loads the general kind.
+        return images.allSatisfy { image in
+            image.architectures.contains(choice) || choice == "x86_64h" && image.architectures.contains("x86_64")
+        } ? choice : nil
     }
 
     /// `keptArchitecture` for the files of an app.
@@ -742,6 +749,9 @@ struct OptimizationHistory {
     }
 
     private static let key = "OptimizedApps"
+    /// Records are read, changed and stored as one step, so a check that was
+    /// under way never brings back what someone had forgotten.
+    private static let lock = NSRecursiveLock()
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -750,11 +760,20 @@ struct OptimizationHistory {
 
     func record(_ appPath: String) {
         guard let bundleID = Self.bundleID(of: appPath) else { return }
+        change {
+            $0[appPath] = [
+                "bundleID": bundleID,
+                "version": Self.version(of: appPath) ?? "",
+                "build": Self.build(of: appPath) ?? ""
+            ]
+        }
+    }
+
+    private func change(_ update: (inout [String: [String: String]]) -> Void) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         var records = storedRecords()
-        records[appPath] = [
-            "bundleID": bundleID,
-            "version": Self.version(of: appPath) ?? ""
-        ]
+        update(&records)
         defaults.set(records, forKey: Self.key)
     }
 
@@ -789,12 +808,15 @@ struct OptimizationHistory {
             }
             let previous = record["version"].flatMap { $0.isEmpty ? nil : $0 }
             let current = Self.version(of: path)
-            guard previous != current else { return nil }
-            return Update(
-                path: path,
-                previousVersion: previous,
-                currentVersion: current
-            )
+            // Archify 1.7 didn't write down the build.
+            let build = Self.build(of: path)
+            let isNewBuild = record["build"].map { $0 != build ?? "" } ?? false
+            // It may have been forgotten since.
+            guard previous != current || isNewBuild, storedRecords()[path] != nil else { return nil }
+            guard previous == current, let version = current, let old = record["build"], let build else {
+                return Update(path: path, previousVersion: previous, currentVersion: current)
+            }
+            return Update(path: path, previousVersion: "\(version) (\(old))", currentVersion: "\(version) (\(build))")
         }
     }
 
@@ -806,21 +828,21 @@ struct OptimizationHistory {
 
     /// Call on the main thread.
     func forgetAll() {
+        Self.lock.lock()
         defaults.removeObject(forKey: Self.key)
+        Self.lock.unlock()
         NotificationCenter.default.post(name: Self.wasForgotten, object: nil)
     }
 
     /// Stored records, after dropping those of apps that are gone.
     private func currentRecords() -> [String: [String: String]] {
-        var records = storedRecords()
-        let missing = records.keys.filter {
+        let records = storedRecords()
+        let missing = Set(records.keys.filter {
             !FileManager.default.fileExists(atPath: $0)
-        }
-        if !missing.isEmpty {
-            missing.forEach { records.removeValue(forKey: $0) }
-            defaults.set(records, forKey: Self.key)
-        }
-        return records
+        })
+        // Only what is still stored: some of it may have been forgotten.
+        if !missing.isEmpty { change { $0 = $0.filter { !missing.contains($0.key) } } }
+        return records.filter { !missing.contains($0.key) }
     }
 
     private func storedRecords() -> [String: [String: String]] {
@@ -859,6 +881,8 @@ struct OptimizationHistory {
     private static func bundleID(of appPath: String) -> String? {
         infoValue("CFBundleIdentifier", of: appPath)
     }
+
+    private static func build(of appPath: String) -> String? { infoValue("CFBundleVersion", of: appPath) }
 
     private static func version(of appPath: String) -> String? {
         infoValue("CFBundleShortVersionString", of: appPath)

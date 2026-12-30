@@ -71,8 +71,8 @@ You can exclude apps from optimizing, or select apps in Finder and choose **Serv
 
 - **Each step finishes or is taken back.** Removing code and compressing are separate steps. New files are prepared and checked first, then swapped in. If a step fails, the app goes back to how it was before that step, and stays in the list so you can try again. If your Mac turns off in the middle, Archify puts the app back the next time it opens, and tells you if it can't.
 - **Signatures stay valid.** Files an app's signature seals are left alone, and the signature is checked again after the change. If it no longer passes, the change is undone.
-- **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon. Archify compresses those apps and removes no code.
-- **Open apps are left alone.** Archify offers to quit an app first, or skips it.
+- **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon, or for another kind of Apple silicon code. Archify compresses those apps and removes no code.
+- **Open apps are left alone.** Archify offers to quit an app first, or skips it. It also skips an app with a program running in the background.
 - **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
 - **Removing means moving to the Trash**, so you can put things back until you empty it. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
 
@@ -101,7 +101,7 @@ The helper can do only three things: optimize an app in /Applications, remove a 
 
 Archify has no account, no ads, and no analytics. It goes online for two things: to look for updates, which you can turn off in Settings, and in Safety Check, where macOS may ask Apple whether a developer's certificate is still valid.
 
-To compare scans and to undo changes, it keeps the names and sizes of folders from up to 24 scans per location, and the paths of files you merged, compressed, or moved to the Trash. To tell you when an app you optimized has updated, it keeps that app's path, identifier, and version. It also counts the space you saved. All of this stays on your Mac. You can remove earlier scans under **What Grew**, each change on the **Undo** page, the list of optimized apps in **Settings → Updates**, and the count at the bottom of the sidebar.
+To compare scans and to undo changes, it keeps the names and sizes of folders from up to 24 scans per location, and the paths of files you merged, compressed, or moved to the Trash. To tell you when an app you optimized has updated, it keeps that app's path, identifier, version, and build number. It also counts the space you saved. All of this stays on your Mac. You can remove earlier scans under **What Grew**, each change on the **Undo** page, the list of optimized apps in **Settings → Updates**, and the count at the bottom of the sidebar.
 
 The helper notes what it did in the Mac's own log, which can include the path of an app.
 
@@ -138,7 +138,7 @@ Optimize a Copy makes a second app, so it takes extra space until you replace th
 | `-Ns`, `--no_sign` | Don't sign with `ldid` |
 | `-Ne`, `--no_entitlements` | Don't reuse entitlements when signing, with `ldid` or `codesign` |
 | `-cs`, `--codesign` | Ad-hoc sign the copy with `codesign` instead of `ldid` |
-| `--launch` | Open the copy for about 10 seconds before optimizing, then end it. This is not a normal Quit, so don't work in it. Stops if it doesn't open or stays open |
+| `--launch` | Open the copy for about 10 seconds before optimizing, then end it. This is not a normal Quit, so don't work in it. Stops if it doesn't open or stays open, and then says which hidden folder the copy is in |
 | `-l`, `--no_launch` | Don't open the copy before optimizing (the default) |
 | `-L`, `--log_file` | Also write the messages to this new file, which only you can read (default: no log) |
 | `-n`, `--dry_run` | Only list the binaries that would be thinned and the space it would free; no app is copied or changed |

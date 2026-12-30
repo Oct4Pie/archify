@@ -227,8 +227,13 @@ if [[ "$UNSIGNED" -eq 0 ]]; then
     done
 
     for entitlement_target in "$APP" "$HELPER"; do
-        if codesign -d --entitlements :- "$entitlement_target" 2>/dev/null \
-            | grep -q 'com.apple.security.get-task-allow'
+        # Read in full first: grep stops at a match, and codesign could
+        # then fail.
+        entitlements="$(codesign -d --entitlements :- "$entitlement_target" 2>/dev/null)" || {
+            echo "Could not read the entitlements: $entitlement_target" >&2
+            exit 73
+        }
+        if grep -q 'com.apple.security.get-task-allow' <<<"$entitlements"
         then
             echo "Release artifact contains get-task-allow: $entitlement_target" >&2
             exit 73

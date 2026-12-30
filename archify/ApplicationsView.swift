@@ -203,7 +203,7 @@ struct ApplicationsView: View {
                             viewModel.selectOlderCopies()
                         }
                         .disabled(viewModel.isRemoving)
-                        .help("Select every copy listed here that has a newer copy on this Mac. Their data stays, because the newest copy uses it.")
+                        .help("Select every copy listed here that is an older version or build than another one. Only the apps are selected. Their data stays.")
                     }
                 }
 
@@ -686,6 +686,8 @@ final class ApplicationsViewModel: ObservableObject {
     let control = RunControl()
     /// What each item was when it was measured.
     private var measured: [String: ReviewedItem] = [:]
+    /// Copies outside the folders listed here that use an item too.
+    private var otherUsers: [String: [String]] = [:]
     /// Folders the scanned apps are in. Only apps directly inside one of
     /// them may be moved to the Trash.
     private var applicationDirectories: [String] = []
@@ -702,7 +704,7 @@ final class ApplicationsViewModel: ObservableObject {
         control.begin()
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let footprints = self.measureApplications()
+            let (footprints, otherUsers) = self.measureApplications()
             let directories = Set(footprints.map {
                 URL(fileURLWithPath: $0.app.path).deletingLastPathComponent().path
             })
@@ -710,6 +712,7 @@ final class ApplicationsViewModel: ObservableObject {
             DispatchQueue.main.async {
                 self.footprints = footprints
                 self.measured = measured
+                self.otherUsers = otherUsers
                 // What an item belongs to may have changed, so nothing
                 // stays selected from before.
                 self.selectedItems = []
@@ -728,12 +731,20 @@ final class ApplicationsViewModel: ObservableObject {
         }
     }
 
-    private func measureApplications() -> [AppFootprint] {
+    /// The apps, and for each item the copies elsewhere that use it too.
+    private func measureApplications() -> ([AppFootprint], [String: [String]]) {
         let scanner = AppFootprintScanner()
         let apps = ApplicationDiscovery()
             .discoverApplicationPaths(in: ApplicationDiscovery.defaultRoots())
             .map { scanner.application(atPath: $0) }
-        let related = scanner.relatedItems(for: apps)
+        let others = OtherCopies.find(of: apps).map { scanner.application(atPath: $0) }
+        let claims = scanner.relatedItems(for: apps + others)
+        let listed = Set(apps.map(\.path))
+        let related = claims.filter { listed.contains($0.key) }
+        var otherUsers: [String: [String]] = [:]
+        for app in others {
+            for item in claims[app.path] ?? [] { otherUsers[item.path, default: []].append(app.path) }
+        }
 
         // Measure every app and item once, even when several apps share it.
         var paths = apps.map { (path: $0.path, category: FootprintCategory.application) }
@@ -784,11 +795,11 @@ final class ApplicationsViewModel: ObservableObject {
         }
 
         let optimized = Set(OptimizationHistory().optimizedApps())
-        return Self.markingCopies(footprints).map { footprint in
+        return (Self.markingCopies(footprints).map { footprint in
             var footprint = footprint
             footprint.isOptimized = optimized.contains(footprint.app.path)
             return footprint
-        }
+        }, otherUsers)
     }
 
     /// Which apps are there more than once, and which of those are older.
@@ -803,7 +814,7 @@ final class ApplicationsViewModel: ObservableObject {
             if let id = footprint.app.bundleIdentifier?.lowercased(),
                let apps = copies[id]?.map(\.1), apps.count > 1 {
                 footprint.duplicatePaths = apps.map(\.path).filter { $0 != footprint.app.path }.sorted()
-                footprint.isOlderCopy = InstalledApplication.newest(of: apps)?.path != footprint.app.path
+                footprint.isOlderCopy = footprint.app.isOlder(than: apps)
             }
             return footprint
         }
@@ -821,20 +832,15 @@ final class ApplicationsViewModel: ObservableObject {
 
     // MARK: - Selection
 
-    /// Surely the app's, and nothing in it the person may want back.
-    private static func isSafeToPick(_ item: FootprintItem) -> Bool {
-        item.confidence == .exact && !item.mayHoldDocuments
-    }
-
     /// Selecting an app picks the app and the data that surely belongs
     /// to it, the same items Uninstall starts with.
     private func defaultSelection(of footprint: AppFootprint) -> [String] {
-        footprint.items.filter(Self.isSafeToPick).map(\.path)
+        footprint.items.filter(\.isSafeToPick).map(\.path)
     }
 
     /// Every app that uses the item.
     private func owners(of path: String) -> [String] {
-        footprints.filter { $0.items.contains { $0.path == path } }.map(\.app.path)
+        footprints.filter { $0.items.contains { $0.path == path } }.map(\.app.path) + (otherUsers[path] ?? [])
     }
 
     func selectionState(of footprint: AppFootprint) -> SelectionState {
@@ -877,10 +883,9 @@ final class ApplicationsViewModel: ObservableObject {
         return footprintsWithSelection.filter { !visible.contains($0.id) }.count
     }
 
-    /// Selects every older copy shown. Their data is shared with the newest
-    /// copy, so only the apps themselves are selected.
+    /// Selects every older copy shown, and nothing else that belongs to it.
     func selectOlderCopies() {
-        selectedItems.formUnion(olderCopies.flatMap(defaultSelection))
+        selectedItems.formUnion(olderCopies.map(\.app.path))
     }
 
     private var footprintsWithSelection: [AppFootprint] {
@@ -940,7 +945,7 @@ final class ApplicationsViewModel: ObservableObject {
             message: "The app and the data that belongs only to it move to the Trash. Items that other apps may use, or that may hold your documents, are not selected.",
             actionTitle: "Move to Trash",
             items: footprint.items,
-            preselect: Self.isSafeToPick
+            preselect: \.isSafeToPick
         )
     }
 
@@ -952,7 +957,7 @@ final class ApplicationsViewModel: ObservableObject {
             message: "The app's caches, logs, and settings move to the Trash, so it starts fresh the next time you open it. The app itself is kept.",
             actionTitle: "Move to Trash",
             items: footprint.items.filter { $0.category != .application },
-            preselect: { Self.isSafeToPick($0) && resettable.contains($0.category) }
+            preselect: { $0.isSafeToPick && resettable.contains($0.category) }
         )
     }
 
@@ -979,6 +984,11 @@ final class ApplicationsViewModel: ObservableObject {
         )
     }
 
+    /// A copy that isn't in Applications has the same name, so where it is.
+    private func name(_ app: String) -> String {
+        footprints.contains { $0.app.path == app } ? FileManager.default.displayName(atPath: app) : app.abbreviatedPath
+    }
+
     private func reviewItem(
         _ item: FootprintItem,
         appName: String? = nil,
@@ -993,7 +1003,7 @@ final class ApplicationsViewModel: ObservableObject {
             detail: detail.joined(separator: " · "),
             size: item.size,
             note: item.confidence == .shared && owners.count > 1
-                ? "Also used by other apps you have: \(ListFormatter.localizedString(byJoining: owners.map { FileManager.default.displayName(atPath: $0) }))."
+                ? "Also used by other apps you have: \(ListFormatter.localizedString(byJoining: owners.map(name)))."
                 : item.confidence.note.map { $0 + "." },
             policy: policy,
             isPreselected: isPreselected
@@ -1023,7 +1033,8 @@ final class ApplicationsViewModel: ObservableObject {
         )
         TrashAction.run(
             paths, reviewed: review.reviewed, sizes: sizes, policy: review.policy,
-            quitting: review.appPaths(for: chosen), owners: owners, check: check(chosen)
+            quitting: review.appPaths(for: chosen), owners: owners,
+            users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }), check: check(chosen)
         ) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.footprints = Self.markingCopies(self.footprints
@@ -1045,12 +1056,27 @@ final class ApplicationsViewModel: ObservableObject {
             footprints.flatMap(\.items).filter { chosen.contains($0.path) && $0.category != .application }.map { ($0.path, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        // Another copy may have been opened since.
+        var apps: [String: [InstalledApplication]] = [:]
+        for footprint in footprints {
+            for item in footprint.items where items[item.path] != nil { apps[item.path, default: []].append(footprint.app) }
+        }
+        let known = Set(footprints.map(\.app.path) + otherUsers.values.joined())
         return { paths in
             let scanner = AppFootprintScanner()
+            let paths = paths.filter { items[$0] != nil }
+            let using = Dictionary(paths.flatMap { apps[$0] ?? [] }.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first }).values
+            let found = Set(OtherCopies.find(of: Array(using), besides: known).compactMap {
+                ApplicationBundleInfo.infoDictionary(ofApplication: $0)?["CFBundleIdentifier"] as? String
+            }.map { $0.lowercased() })
             var refused: [String: String] = [:]
             for path in paths {
                 guard let item = items[path] else { continue }
-                refused[path] = item.concern(scanner.inspect(path: path, category: item.category))
+                if let app = apps[path]?.first(where: { found.contains($0.bundleIdentifier?.lowercased() ?? "") }) {
+                    refused[path] = "Another copy of \(app.name) uses it. Scan again to see it."
+                } else {
+                    refused[path] = item.concern(scanner.inspect(path: path, category: item.category))
+                }
             }
             return refused
         }
@@ -1114,4 +1140,32 @@ final class ApplicationsViewModel: ObservableObject {
                 }
             }
     }
+}
+
+/// Copies of apps outside the folders Archify lists, such as one in Downloads
+/// or on another disk. They use the same data.
+enum OtherCopies {
+    static func find(of apps: [InstalledApplication], besides known: Set<String>? = nil) -> [String] {
+        let known = Set((known ?? Set(apps.map(\.path))).map(realPath))
+        let identifiers = Set(apps.filter { $0.source != .apple }.compactMap { $0.bundleIdentifier?.lowercased() })
+        let running = NSWorkspace.shared.runningApplications.filter { app in
+            app.bundleIdentifier.map { identifiers.contains($0.lowercased()) } == true && !app.isTerminated
+        }.compactMap { $0.bundleURL.map { realPath($0.path) } }
+        let registered = identifiers.flatMap { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }.map { realPath($0.path) }
+        return Set(running + registered.filter(isInstalled)).filter { path in
+            // A part of an app isn't a copy of it.
+            path.hasSuffix(".app") && !path.contains(".app/") && !known.contains(path)
+        }.sorted()
+    }
+
+    /// Not in the Trash, in a backup, on a disk image, or one of Archify's
+    /// unfinished copies. One of those counts only while it is open.
+    static func isInstalled(_ path: String) -> Bool {
+        let skipped = ["/.Trash", "/.archify-", "/Backups.backupdb/", "/.timemachine/", "/private/var/folders/"]
+        guard !skipped.contains(where: path.contains), FileManager.default.fileExists(atPath: path) else { return false }
+        var system = statfs()
+        return statfs(path, &system) == 0 && system.f_flags & UInt32(MNT_RDONLY) == 0
+    }
+
+    private static func realPath(_ path: String) -> String { TrashPolicy.realPath(path) ?? path }
 }

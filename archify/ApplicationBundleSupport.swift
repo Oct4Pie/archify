@@ -10,6 +10,7 @@ final class TransactionRegistry {
     static let shared = TransactionRegistry()
 
     private static let key = "PendingTransactions"
+    private static let disksKey = "PendingTransactionDisks"
     private let defaults: UserDefaults
     private let lock = NSLock()
 
@@ -24,19 +25,31 @@ final class TransactionRegistry {
     }
 
     func add(_ directory: URL) {
-        change { $0.insert(directory.path) }
+        let disk = FileIdentity.volume(holding: directory.deletingLastPathComponent().path)
+        change({ $0.insert(directory.path) }, disk: { $0[directory.path] = disk })
     }
 
     func remove(_ directory: URL) {
-        change { $0.remove(directory.path) }
+        change({ $0.remove(directory.path) }, disk: { $0[directory.path] = nil })
     }
 
-    private func change(_ update: (inout Set<String>) -> Void) {
+    /// Whether the work is really gone when it can't be found: the folder it
+    /// was in is there, on the same disk. Otherwise the disk isn't connected.
+    func canFind(_ directory: URL) -> Bool {
+        guard let disk = FileIdentity.volume(holding: directory.deletingLastPathComponent().path) else { return false }
+        let known = defaults.dictionary(forKey: Self.disksKey)?[directory.path] as? String
+        return known == nil || known == disk
+    }
+
+    private func change(_ update: (inout Set<String>) -> Void, disk: (inout [String: String]) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         var paths = Set(defaults.stringArray(forKey: Self.key) ?? [])
         update(&paths)
         defaults.set(paths.sorted(), forKey: Self.key)
+        var disks = defaults.dictionary(forKey: Self.disksKey) as? [String: String] ?? [:]
+        disk(&disks)
+        defaults.set(disks, forKey: Self.disksKey)
         // Recorded before the work starts, so it must survive a crash.
         defaults.synchronize()
     }
@@ -941,6 +954,8 @@ final class ApplicationThinner {
 
     static let inUseMessage =
         "A program is changing files in this app, so Archify left it as it was. Quit the program and try again."
+    static let runningMessage =
+        "A program in this app is running, maybe in the background, so Archify left the app as it was. Quit it and try again."
     static let archifyItselfMessage = "Archify can't change itself while it is open."
     static let alreadyChangingMessage = "Archify is changing this app already. Try again once that is done."
 
@@ -1038,6 +1053,10 @@ final class ApplicationThinner {
 
     /// Tests replace this one.
     var writers: () -> (open: Set<OpenFiles.Identity>, mapped: Set<OpenFiles.Identity>) = OpenFiles.writersInApps
+    var isRunning: (_ app: String, _ patience: TimeInterval) -> Bool = OpenFiles.isRunning
+    /// For a copy that has to be small wherever it goes. Compressing a file
+    /// that shares its storage with another one frees nothing on this disk.
+    var compressesSharedFiles = false
 
     private let fileManager: FileManager
     /// Where transactions are staged instead of beside the app. The
@@ -1195,6 +1214,11 @@ final class ApplicationThinner {
             completion(nil, Self.changedSinceScanMessage)
             return
         }
+        // Or been opened.
+        guard !isRunning(appPath, 3) else {
+            completion(nil, Self.runningMessage)
+            return
+        }
 
         guard let transactionDirectory = createTransactionDirectory(
             forApplicationPath: appPath,
@@ -1347,7 +1371,7 @@ final class ApplicationThinner {
                         transactionFD: transactionFD
                     )
                 case .compress:
-                    guard Self.isCompressionCandidate(atPath: fullPath) else {
+                    guard Self.isCompressionCandidate(atPath: fullPath, evenIfShared: self.compressesSharedFiles) else {
                         return
                     }
                     result = self.prepareCompressedFile(
@@ -1402,6 +1426,12 @@ final class ApplicationThinner {
         guard !isAnyInUse(prepared.map { ($0.originalIdentity, $0.originalPath) }) else {
             cleanupTransactionDirectory(transactionDirectory)
             completion(nil, Self.inUseMessage)
+            return
+        }
+
+        guard !isRunning(appPath, 0) else {
+            cleanupTransactionDirectory(transactionDirectory)
+            completion(nil, Self.runningMessage)
             return
         }
 
@@ -1679,14 +1709,21 @@ final class ApplicationThinner {
     /// A regular file, not yet compressed and not shared with another
     /// link, that is large enough to gain from compression and small enough
     /// to compress in memory. The size is checked again on the staged copy.
-    static func isCompressionCandidate(atPath path: String) -> Bool {
+    ///
+    /// Nor one that shares its storage with a copy, which would keep all of
+    /// it, or that has holes, which take no space now.
+    static func isCompressionCandidate(atPath path: String, evenIfShared: Bool = false) -> Bool {
         var info = stat()
-        guard lstat(path, &info) == 0 else { return false }
-        return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
-            && info.st_flags & UInt32(UF_COMPRESSED) == 0
-            && info.st_nlink == 1
-            && info.st_size > 8 * 1024
-            && info.st_size <= largestCompressibleFile
+        guard lstat(path, &info) == 0,
+              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              info.st_flags & UInt32(UF_COMPRESSED) == 0,
+              info.st_nlink == 1,
+              info.st_size > 8 * 1024,
+              info.st_size <= largestCompressibleFile,
+              info.st_blocks * 512 >= info.st_size
+        else { return false }
+        guard !evenIfShared, let storage = FileStorage(path: path) else { return true }
+        return storage.own >= storage.allocated
     }
 
     /// Stages a compressed copy of one file. Files that don't get smaller
@@ -1926,6 +1963,17 @@ final class ApplicationThinner {
         }
         let status = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSBasicValidateOnly), nil)
         return status == errSecCSUnsigned ? .unsigned : .invalid
+    }
+
+    /// The strongest check the signature passes, for `passes(_:_:)` later.
+    static func signatureStrength(ofApplication path: String) -> Int? {
+        SignatureCheck.strongestFirst.firstIndex { ApplicationThinner().hasValidCodeSignature(atPath: path, check: $0) }
+    }
+
+    /// Whether the signature still passes the check it passed before.
+    static func keepsSignature(ofApplication path: String, strength: Int?) -> Bool {
+        guard let strength else { return true }
+        return ApplicationThinner().hasValidCodeSignature(atPath: path, check: SignatureCheck.strongestFirst[strength])
     }
 
     private func hasValidCodeSignature(
@@ -2525,7 +2573,7 @@ final class ApplicationThinner {
         guard directory.lastPathComponent.hasPrefix(Self.transactionPrefix) else { return false }
         let transactionFD = openDirectoryNoFollow(atPath: directory.path)
         guard transactionFD >= 0 else {
-            guard errno == ENOENT else { return false }
+            guard errno == ENOENT, registry?.canFind(directory) != false else { return false }
             registry?.remove(directory)
             return true
         }
@@ -2662,9 +2710,12 @@ final class ApplicationThinner {
                     guard !OpenFiles.isRunning(in: realPath) else { continue }
                     ApplicationCopier.removeStagingFolder(at: url)
                 }
-                registry.remove(url)
+                // It may also be on a disk that isn't connected now.
+                if registry.canFind(url), lstat(path, &info) != 0 { registry.remove(url) }
             } else if name.hasPrefix(transactionPrefix) {
                 thinner.recoverTransaction(at: url)
+            } else if name.hasPrefix(SecureDirectoryRemover.stagingPrefix) {
+                SecureDirectoryRemover.recover(at: url, registry: registry)
             } else {
                 registry.remove(url)
             }
@@ -3105,34 +3156,31 @@ enum CompressionEstimate {
 
     private static let blockSize: UInt64 = 4096
 
-    /// Space saved by compressing `keptBytes` of the file at `path`, which
-    /// uses `allocatedSize` on disk. `keptBytes` is less than the file when
-    /// thinning removes part of it first.
-    func savings(
-        atPath path: String,
-        isMachO: Bool,
-        allocatedSize: UInt64,
-        keptBytes: UInt64
-    ) -> UInt64 {
+    /// Space saved by compressing the file at `path`, which uses
+    /// `allocatedSize` on disk.
+    func savings(atPath path: String, isMachO: Bool, allocatedSize: UInt64) -> UInt64 {
         let saved: UInt64
         switch self {
         case .none:
             return 0
         case .byType:
-            saved = UInt64(Double(keptBytes) * Self.typicalSavings(forPath: path, isMachO: isMachO))
+            saved = UInt64(Double(allocatedSize) * Self.typicalSavings(forPath: path, isMachO: isMachO))
         case .measured:
-            guard let compressed = TransparentCompression.compressedSize(ofFileAtPath: path) else {
-                return 0
-            }
-            let fileSize = Self.fileSize(atPath: path)
-            guard fileSize > 0 else { return 0 }
             // Only files that gain at least a block are compressed.
-            guard compressed + Self.blockSize <= fileSize else { return 0 }
+            guard let compressed = TransparentCompression.compressedSize(ofFileAtPath: path),
+                  compressed + Self.blockSize <= Self.fileSize(atPath: path) else { return 0 }
             let stored = (compressed + Self.blockSize - 1) / Self.blockSize * Self.blockSize
-            let fullSavings = allocatedSize > stored ? allocatedSize - stored : 0
-            saved = UInt64(Double(fullSavings) * Double(keptBytes) / Double(fileSize))
+            saved = allocatedSize > stored ? allocatedSize - stored : 0
         }
         return saved >= Self.blockSize ? min(saved, allocatedSize) : 0
+    }
+
+    /// What is left of a whole file's savings when thinning keeps only part
+    /// of it.
+    static func scaled(_ savings: UInt64, kept: UInt64, of size: UInt64) -> UInt64 {
+        guard size > 0, kept < size else { return savings }
+        let saved = UInt64(Double(savings) * Double(kept) / Double(size))
+        return saved >= blockSize ? saved : 0
     }
 
     /// Fraction of a file's size that compression typically saves.
@@ -3169,5 +3217,16 @@ enum CompressionEstimate {
         var info = stat()
         guard lstat(path, &info) == 0, info.st_size > 0 else { return 0 }
         return UInt64(info.st_size)
+    }
+}
+
+enum InterruptedWork {
+    /// The app a folder of unfinished work belongs to, if it had started to
+    /// change it.
+    static func application(at folder: URL) -> String? {
+        let name = folder.lastPathComponent
+        if name.hasPrefix(ApplicationThinner.transactionPrefix) { return ApplicationThinner.interruptedApplication(at: folder) }
+        if name.hasPrefix(SecureDirectoryRemover.stagingPrefix) { return SecureDirectoryRemover.interruptedApplication(at: folder) }
+        return nil
     }
 }

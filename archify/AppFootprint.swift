@@ -87,6 +87,11 @@ struct FootprintItem: Identifiable, Hashable {
 
     var name: String { URL(fileURLWithPath: path).lastPathComponent }
 
+    /// Surely the app's, and nothing in it the person may want back.
+    var isSafeToPick: Bool {
+        confidence == .exact && !mayHoldDocuments && (isComplete || category == .application)
+    }
+
     /// Why it has to stay after all: it holds something by now that the
     /// person wasn't told about when they agreed.
     func concern(_ now: AppFootprintScanner.Inspection) -> String? {
@@ -108,6 +113,7 @@ struct InstalledApplication: Hashable {
     let name: String
     let bundleIdentifier: String?
     let version: String?
+    var build: String?
     let executableName: String?
     let alternateNames: [String]
     let teamIdentifier: String?
@@ -119,17 +125,25 @@ struct InstalledApplication: Hashable {
 }
 
 extension InstalledApplication {
-    /// Of several copies of an app, the one with the highest version, then
-    /// the one opened last.
-    static func newest(of copies: [InstalledApplication]) -> InstalledApplication? {
-        copies.max { lhs, rhs in
-            let order = (lhs.version ?? "").compare(rhs.version ?? "", options: .numeric)
-            if order != .orderedSame { return order == .orderedAscending }
-            let left = lhs.lastUsed ?? .distantPast
-            let right = rhs.lastUsed ?? .distantPast
-            if left != right { return left < right }
-            return lhs.path > rhs.path
+    /// Whether one of the copies is surely newer. Copies of the same build,
+    /// and those whose versions can't be compared, are for the person to tell
+    /// apart.
+    func isOlder(than copies: [InstalledApplication]) -> Bool {
+        copies.contains { copy in
+            guard let mine = Self.numbers(version), let other = Self.numbers(copy.version) else { return false }
+            if mine != other { return mine.lexicographicallyPrecedes(other) }
+            guard let mine = Self.numbers(build), let other = Self.numbers(copy.build) else { return false }
+            return mine.lexicographicallyPrecedes(other)
         }
+    }
+
+    /// 9.10.0 is 9.10, and comes after 9.3. Nil for one like "2.0 beta".
+    private static func numbers(_ version: String?) -> [Int]? {
+        guard let parts = version?.split(separator: ".", omittingEmptySubsequences: false), !parts.isEmpty else { return nil }
+        var numbers = parts.compactMap { $0.allSatisfy(\.isNumber) ? Int($0) : nil }
+        guard numbers.count == parts.count else { return nil }
+        while numbers.last == 0 { numbers.removeLast() }
+        return numbers
     }
 }
 
@@ -141,8 +155,7 @@ struct AppFootprint: Identifiable {
     var items: [FootprintItem]
     /// Other copies of the same app found on this Mac.
     var duplicatePaths: [String] = []
-    /// Another copy of the same app is newer, or the same version and
-    /// opened more recently.
+    /// Another copy of the same app is a newer version or build.
     var isOlderCopy = false
     /// Optimize Apps made this app smaller.
     var isOptimized = false
@@ -171,6 +184,32 @@ struct AppFootprint: Identifiable {
 
     func size(of category: FootprintCategory) -> UInt64 {
         items(in: category).filter { $0.confidence != .shared }.reduce(0) { $0 + ($1.size ?? 0) }
+    }
+}
+
+/// Files with several names in a folder. Their space is free only once the
+/// last name is gone, so they count once, and only when all their names are in
+/// the folder.
+struct HardLinks {
+    private struct File: Hashable {
+        let device: dev_t
+        let number: UInt64
+    }
+
+    private var seen: [File: Int] = [:]
+
+    mutating func countsNow(device: dev_t, file: UInt64, links: Int) -> Bool {
+        guard links > 1 else { return true }
+        let file = File(device: device, number: file)
+        seen[file, default: 0] += 1
+        return seen[file] == links
+    }
+
+    mutating func countsNow(_ path: String, links: Int) -> Bool {
+        guard links > 1 else { return true }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return countsNow(device: info.st_dev, file: UInt64(info.st_ino), links: Int(info.st_nlink))
     }
 }
 
@@ -291,6 +330,7 @@ struct AppFootprintScanner {
             name: fileName,
             bundleIdentifier: bundleIdentifier,
             version: info["CFBundleShortVersionString"] as? String,
+            build: info["CFBundleVersion"] as? String,
             executableName: info["CFBundleExecutable"] as? String,
             alternateNames: Array(NSOrderedSet(array: alternateNames)) as? [String] ?? alternateNames,
             teamIdentifier: signing.teamIdentifier,
@@ -549,12 +589,17 @@ struct AppFootprintScanner {
         /// The newest change to the item or anything in it.
         var modified: Date?
         var mayHoldDocuments = false
+
+        /// Whether to warn about it. What can't be read may be a document.
+        func mayHoldDocuments(in category: FootprintCategory) -> Bool {
+            mayHoldDocuments || !isComplete && [.containers, .applicationSupport, .caches].contains(category)
+        }
     }
 
     func inspect(path: String, category: FootprintCategory) -> Inspection {
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .contentModificationDateKey
+            .isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .contentModificationDateKey, .linkCountKey
         ]
         guard let values = try? url.resourceValues(forKeys: keys) else {
             return Inspection(size: nil, isComplete: false)
@@ -569,7 +614,10 @@ struct AppFootprintScanner {
             return Inspection(size: nil, isComplete: false, modified: found.modified)
         }
 
+        // It may be the folder a website's data is in.
+        found.mayHoldDocuments = Self.isPersonal(folders: [url.lastPathComponent])
         var total: UInt64 = 0
+        var links = HardLinks()
         let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: Array(keys),
@@ -588,7 +636,9 @@ struct AppFootprintScanner {
                 found.modified = modified
             }
             if values.isRegularFile == true, values.isSymbolicLink != true {
-                total += UInt64(values.totalFileAllocatedSize ?? 0)
+                if links.countsNow(child.path, links: values.allValues[.linkCountKey] as? Int ?? 1) {
+                    total += UInt64(values.totalFileAllocatedSize ?? 0)
+                }
                 if !found.mayHoldDocuments, category == .containers || category == .applicationSupport || category == .caches {
                     found.mayHoldDocuments = Self.mayBeDocument(
                         // Not by the length of `path`, which a link can change.
@@ -607,11 +657,22 @@ struct AppFootprintScanner {
         "Caches", "Cookies", "HTTPStorages", "Logs", "Preferences", "Saved Application State", "SyncedPreferences", "WebKit"
     ].map { "Data/Library/\($0)/" } + ["Data/tmp/", "Data/SystemData/"]
 
+    /// Whether one of the folders holds what a website or a web app saved on
+    /// this Mac, or an editor's history of someone's files. No app can make
+    /// those again.
+    static func isPersonal(folders: [String]) -> Bool {
+        let names = Set(folders.map { $0.lowercased() })
+        return !names.isDisjoint(with: ["indexeddb", "localstorage", "local storage", "file system", localHistory])
+            // Too common a name anywhere else.
+            || names.contains("filesystem") && names.contains("websitedata")
+    }
+
+    static let localHistory = "localhistory"
+
     /// Whether a file may be something a person made, by where it is.
     static func mayBeDocument(_ relativePath: String, in category: FootprintCategory) -> Bool {
         let name = (relativePath as NSString).lastPathComponent
-        // What a website or a web app saved on this Mac.
-        if relativePath.contains("/IndexedDB/") || relativePath.contains("/LocalStorage/") { return true }
+        if isPersonal(folders: relativePath.split(separator: "/").dropLast().map(String.init)) { return true }
         if [".DS_Store", ".CFUserTextEncoding", ".com.apple.containermanagerd.metadata.plist", "Container.plist"].contains(name) {
             return false
         }
@@ -637,9 +698,7 @@ struct AppFootprintScanner {
                     confidence: entry.confidence,
                     size: found.size,
                     isComplete: found.isComplete,
-                    // Nothing says so when part of it can't be read.
-                    mayHoldDocuments: found.mayHoldDocuments
-                        || !found.isComplete && [.containers, .applicationSupport].contains(entry.category)
+                    mayHoldDocuments: found.mayHoldDocuments(in: entry.category)
                 )
             }
             .sorted {

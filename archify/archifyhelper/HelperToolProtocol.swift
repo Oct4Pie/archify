@@ -23,7 +23,7 @@ enum HelperService {
     static let legacyLaunchDaemonPath = "/Library/LaunchDaemons/com.oct4pie.archifyhelper.plist"
 
     /// Goes up whenever `HelperToolProtocol` changes. Archify 1.7 had none.
-    static let protocolVersion = 2
+    static let protocolVersion = 3
 
     static func answer(version: String) -> String { "\(version)/\(protocolVersion)" }
 
@@ -51,6 +51,9 @@ enum HelperService {
     /// launchd can't start from one that is busy, and one from an earlier
     /// Archify that is still running from its own.
     func ping(withReply reply: @escaping (String) -> Void)
+    /// The apps with a change that was cut short and that the helper couldn't
+    /// put back. Nil while it is changing one.
+    func interruptedApplications(withReply reply: @escaping ([String]?) -> Void)
     /// Removes language folders of one app, all of them or none. `revision`
     /// is the app's `AppRevision` when they were chosen.
     /// `authorization` is an `AuthorizationExternalForm` holding

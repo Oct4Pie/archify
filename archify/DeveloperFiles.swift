@@ -111,9 +111,15 @@ struct DeveloperFileScanner {
             title: "pip cache",
             explanation: "pip downloads packages again when it needs them."
         ),
+        // The environments projects run with are next to these.
         Location(
-            path: "Library/Caches/pypoetry",
+            path: "Library/Caches/pypoetry/cache",
             title: "Poetry cache",
+            explanation: "Poetry downloads packages again when it needs them."
+        ),
+        Location(
+            path: "Library/Caches/pypoetry/artifacts",
+            title: "Poetry downloads",
             explanation: "Poetry downloads packages again when it needs them."
         ),
         Location(

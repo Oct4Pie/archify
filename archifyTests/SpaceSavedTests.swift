@@ -48,6 +48,20 @@ final class SpaceSavedTests: XCTestCase {
         XCTAssertEqual(SpaceSaved(defaults: defaults).saved, 0)
     }
 
+    func testUndoingAChangeFromBeforeAResetTakesNothingBack() {
+        let spaceSaved = SpaceSaved(defaults: defaults)
+        let before = Date()
+        spaceSaved.record(500, as: .mergedDuplicates)
+        spaceSaved.takeBack(100, from: .mergedDuplicates, changedOn: before)
+        XCTAssertEqual(spaceSaved.saved, 400)
+        spaceSaved.reset()
+        spaceSaved.record(100, as: .mergedDuplicates)
+        spaceSaved.takeBack(500, from: .mergedDuplicates, changedOn: before)
+        XCTAssertEqual(spaceSaved.saved, 100)
+        spaceSaved.takeBack(40, from: .mergedDuplicates, changedOn: Date())
+        XCTAssertEqual(spaceSaved.saved, 60)
+    }
+
     func testTotalsStopAtTheLargestValueInsteadOfOverflowing() {
         let spaceSaved = SpaceSaved(defaults: defaults)
         spaceSaved.record(.max - 1, as: .optimizedApps)

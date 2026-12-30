@@ -13,6 +13,8 @@ struct ShrinkSummary: Equatable {
     var unchanged: [FileSwap.Reason: Int] = [:]
     var failed = 0
     var firstError: String?
+    /// For each file that has two versions now, where the other one is.
+    var kept: [String] = []
     var wasCanceled = false
     /// The Undo page doesn't list some of it.
     var isMissingFromUndo = false
@@ -26,6 +28,7 @@ struct ShrinkSummary: Equatable {
         case .failed(let message):
             failed += 1
             if firstError == nil { firstError = message }
+        case .kept(let message): kept.append(message)
         }
     }
 
@@ -37,6 +40,8 @@ struct ShrinkSummary: Equatable {
         if let count = unchanged[.changed] { parts.append("\(files(count)) changed or moved since the scan") }
         if let count = unchanged[.unsupported] { parts.append("\(files(count)) can't be replaced safely") }
         var text = parts.isEmpty ? nil : "Left as they were: " + parts.joined(separator: ", ") + "."
+        // What someone has to know comes first.
+        if !kept.isEmpty { text = (kept + [text].compactMap { $0 }).joined(separator: " ") }
         if failed > 0 {
             let message = "\(files(failed)) couldn't be changed and \(failed == 1 ? "is" : "are") as before\(firstError.map { ": \($0)" } ?? ".")"
             text = [text, message].compactMap { $0 }.joined(separator: " ")
@@ -94,8 +99,8 @@ private final class ShrinkRun {
 
     private func save() {
         // What couldn't be written is tried again the next time.
-        if journal.add(changed, size: summary.freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent) { changed = [] }
-        summary.isMissingFromUndo = journal.isMissingItems
+        if journal.add(changed, size: summary.freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent, isRetried: true) { changed = [] }
+        summary.isMissingFromUndo = journal.isMissingItems || !changed.isEmpty
         savedAt = Date()
     }
 
@@ -825,14 +830,14 @@ private struct ShrinkResult: View {
     var body: some View {
         ArchifyNotice(
             title: summary.done == 0
-                ? "Nothing changed"
+                ? summary.kept.isEmpty ? "Nothing changed" : summary.kept.count == 1 ? "1 file has two versions now" : "\(summary.kept.count.formatted()) files have two versions now"
                 : "\(verb) \(SpaceFormat.files(summary.done)) and freed \(FootprintFormat.size(summary.freed))",
             message: [
                 summary.wasCanceled ? "You stopped before the end. The rest is still listed." : nil,
                 summary.leftAlone,
                 summary.done > 0 ? "If you use Time Machine, macOS can hold on to the space for up to a day." : nil
             ].compactMap { $0 }.joined(separator: " "),
-            kind: summary.failed == 0 ? .success : .warning,
+            kind: summary.failed == 0 && summary.kept.isEmpty && !summary.isMissingFromUndo ? .success : .warning,
             onDismiss: onDismiss,
             canUndo: summary.done > 0
         )

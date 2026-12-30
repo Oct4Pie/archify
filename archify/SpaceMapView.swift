@@ -801,12 +801,25 @@ private struct SpaceSideList: View {
         .onHover { viewModel.hover($0 ? node : nil) }
         .contextMenu { SpaceItemMenu(node: node, viewModel: viewModel) }
         .accessibilityAction(named: "Show in Finder") { viewModel.showInFinder(node) }
-        .accessibilityAction(named: "Move to Trash") {
-            if viewModel.trashRefusal(node) == nil { viewModel.reviewTrash([node]) }
-        }
+        .modifier(SpaceTrashAction(refusal: viewModel.trashRefusal(node), opens: node.canOpen) { viewModel.reviewTrash([node]) })
         .accessibilityAddTraits(viewModel.selected === node ? .isSelected : [])
-        .accessibilityHint(node.canOpen ? "Shows what is in it" : "")
         .accessibilityLabel("\(node.finderName), \(FootprintFormat.size(node.size)), \(SpaceFormat.share(node.share(of: folder))), \(node.kind.title)")
+    }
+}
+
+/// Offers what the menu does to VoiceOver, or says why it can't.
+private struct SpaceTrashAction: ViewModifier {
+    let refusal: String?
+    let opens: Bool
+    let move: () -> Void
+
+    func body(content: Content) -> some View {
+        let hint = opens ? "Shows what is in it." : ""
+        if let refusal {
+            content.accessibilityHint("\(hint) It can't be moved to the Trash. \(refusal)")
+        } else {
+            content.accessibilityHint(hint).accessibilityAction(named: "Move to Trash", move)
+        }
     }
 }
 
@@ -970,7 +983,16 @@ private struct SpaceTable: View {
                 // macOS keeps this for files and apps, so a dash on every
                 // folder would only look like "never".
                 let opened = viewModel.lastOpened(row.node)
-                if opened != nil || !row.node.canOpen { date(opened) }
+                if opened != nil || !row.node.canOpen {
+                    if viewModel.knowsLastOpened(row.node) {
+                        date(opened)
+                    } else {
+                        Text("…")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Checking")
+                            .onAppear { viewModel.loadOpenedDate(of: row.node) }
+                    }
+                }
             }
                 .width(min: 80, ideal: 92)
         }
@@ -1280,6 +1302,7 @@ final class SpaceMapViewModel: ObservableObject {
     @Published private(set) var sort: Sort = .size
     @Published private(set) var isAscending = false
     @Published private var openedDates: [ObjectIdentifier: Date?] = [:] { didSet { cachedRows = nil } }
+    private var rowsWithoutDate: [SpaceNode] = []
     @Published var age: Age = .year { didSet { picked = [] } }
     @Published private(set) var picked: Set<ObjectIdentifier> = []
     @Published private var bigFiles: [ForgottenFile] = []
@@ -1455,6 +1478,14 @@ final class SpaceMapViewModel: ObservableObject {
         root.flatMap { SystemDataScanner.node(change.change.path, in: $0) }
     }
 
+    /// Of the whole folder, as a change that is listed can hold another one.
+    var totalGrown: Int64 {
+        guard !leavesOutFolders, let latest, let old = earlier.first(where: { $0.date == comparedDate }) else {
+            return changes.reduce(0) { $0 + $1.change.grown }
+        }
+        return Int64(latest.size) - Int64(old.size)
+    }
+
     /// Whether some folders are left out because only one scan read them.
     var leavesOutFolders: Bool {
         guard let latest, let old = earlier.first(where: { $0.date == comparedDate }) else { return false }
@@ -1466,6 +1497,7 @@ final class SpaceMapViewModel: ObservableObject {
         earlier = []
         changes = []
         comparedDate = nil
+        isComparing = false
         if let latest { SpaceHistory().add(latest) }
     }
 
@@ -1572,6 +1604,22 @@ final class SpaceMapViewModel: ObservableObject {
     // MARK: Dates and sorting
 
     func lastOpened(_ node: SpaceNode) -> Date? { openedDates[node.id] ?? nil }
+
+    /// Whether macOS was asked, also if it had no date.
+    func knowsLastOpened(_ node: SpaceNode) -> Bool { openedDates[node.id] != nil }
+
+    /// For a row that comes into view. Those that do so together are asked
+    /// about at once.
+    func loadOpenedDate(of node: SpaceNode) {
+        if rowsWithoutDate.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                let nodes = self.rowsWithoutDate
+                self.rowsWithoutDate = []
+                self.loadOpenedDates(for: nodes)
+            }
+        }
+        rowsWithoutDate.append(node)
+    }
 
     private func loadOpenedDates(for nodes: [SpaceNode]) {
         let wanted = nodes.filter { openedDates[$0.id] == nil }.map { ($0, $0.path) }
@@ -1694,18 +1742,19 @@ final class SpaceMapViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let read = entries.map { entry in
                 (contents: SpaceContents.read(entry.path),
-                 isInCloud: FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: entry.path)))
+                 isInCloud: FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: entry.path)),
+                 isSynced: ShrinkRules().isInSyncedFolder(entry.path))
             }
             DispatchQueue.main.async {
                 self.isChecking = false
                 self.activity = nil
                 guard self.root === root else { return }
-                self.present(zip(entries, read).map { ($0.node, $0.path, $1.contents, $1.isInCloud) })
+                self.present(zip(entries, read).map { ($0.node, $0.path, $1.contents, $1.isInCloud, $1.isSynced) })
             }
         }
     }
 
-    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?, isInCloud: Bool)]) {
+    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?, isInCloud: Bool, isSynced: Bool)]) {
         let policy = TrashPolicy(allowedDirectories: Array(Set(
             entries.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().path }
         )))
@@ -1716,13 +1765,16 @@ final class SpaceMapViewModel: ObservableObject {
                 detail: SpaceFormat.location(entry.path)
                     + (entry.node.isDirectory ? " · \(SpaceFormat.files(entry.contents?.files ?? 0))" : ""),
                 size: entry.contents?.size,
-                note: entry.contents.flatMap { SpaceTrashRules.note(for: $0, isInCloud: entry.isInCloud, format: FootprintFormat.size) },
+                note: entry.contents.flatMap { SpaceTrashRules.note(for: $0, format: FootprintFormat.size) },
                 refusal: policy.refusal(for: entry.path)
                     ?? entry.contents.flatMap { SpaceTrashRules.refusal(for: $0) }.map(TrashPolicy.Refusal.contents)
                     ?? (entry.contents == nil ? .missing : nil),
                 isPreselected: true,
+                appPaths: (entry.contents?.applications ?? []).sorted(),
                 warning: entry.contents.flatMap {
-                    SpaceTrashRules.warning(path: entry.path, isDirectory: entry.node.isDirectory, contents: $0)
+                    SpaceTrashRules.warning(
+                        path: entry.path, isDirectory: entry.node.isDirectory, contents: $0, isInCloud: entry.isInCloud, isSynced: entry.isSynced
+                    )
                 }
             )
         }
@@ -1736,7 +1788,7 @@ final class SpaceMapViewModel: ObservableObject {
                 : "Nothing was moved.",
             actionTitle: "Move to Trash",
             items: items,
-            appPaths: [],
+            appPaths: Array(Set(items.flatMap(\.appPaths))).sorted(),
             policy: policy,
             reviewed: ReviewedItem.all(entries.map(\.path))
         )
@@ -1778,7 +1830,15 @@ final class SpaceMapViewModel: ObservableObject {
         review: TrashReview
     ) {
         TrashAction.run(
-            paths, reviewed: review.reviewed, sizes: reviewed.mapValues(\.contents.freed), policy: review.policy, quitting: []
+            paths, reviewed: review.reviewed, sizes: reviewed.mapValues(\.contents.freed), policy: review.policy,
+            quitting: review.appPaths(for: Set(paths)),
+            users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }),
+            // Also one without a window, or a tool that isn't in an app.
+            check: { paths in
+                Dictionary(uniqueKeysWithValues: paths.filter { OpenFiles.isRunning(in: $0, patience: 1) }.map {
+                    ($0, "A program in it is running. Quit it and try again.")
+                })
+            }
         ) { summary in
             let moved = summary.moved.compactMap { reviewed[$0.path]?.node }
             for node in moved {
@@ -1801,7 +1861,9 @@ final class SpaceMapViewModel: ObservableObject {
                 freed: summary.freed,
                 isUndoable: summary.isUndoable,
                 isMissingFromUndo: summary.isMissingFromUndo,
-                wasCanceled: summary.wasCanceled
+                wasCanceled: summary.wasCanceled,
+                note: summary.moved.contains { (reviewed[$0.path]?.contents.shared ?? 0) > 0 }
+                    ? "A copy elsewhere still uses some of this storage. Scan again to see where it counts now." : nil
             )
             self.isRemoving = false
             self.activity = nil
@@ -1896,7 +1958,7 @@ struct WhatGrewView: View {
     }
 
     private var title: String {
-        let total = viewModel.changes.reduce(0) { $0 + $1.change.grown }
+        let total = viewModel.totalGrown
         guard !viewModel.changes.isEmpty else { return "What grew" }
         return total >= 0
             ? "\(FootprintFormat.size(UInt64(total))) more than before"

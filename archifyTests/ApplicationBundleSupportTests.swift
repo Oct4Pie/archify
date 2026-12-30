@@ -1437,13 +1437,11 @@ final class CompressionEstimateTests: XCTestCase {
         try Data(String(repeating: "{\"name\": \"archify\", \"n\": 12345}\n", count: 30_000).utf8)
             .write(to: file)
         let before = allocatedSize(file)
-        let size = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber).uint64Value
 
         let estimate = CompressionEstimate.measured.savings(
             atPath: file.path,
             isMachO: false,
-            allocatedSize: before,
-            keptBytes: size
+            allocatedSize: before
         )
         XCTAssertEqual(TransparentCompression.compressFile(atPath: file.path), .compressed)
         let actual = before - allocatedSize(file)
@@ -1460,23 +1458,31 @@ final class CompressionEstimateTests: XCTestCase {
         XCTAssertEqual(
             CompressionEstimate.measured.savings(
                 atPath: random.path, isMachO: false,
-                allocatedSize: allocatedSize(random), keptBytes: 300 * 1024
+                allocatedSize: allocatedSize(random)
             ),
             0
         )
     }
 
-    func testEstimatesScaleWithWhatThinningKeeps() throws {
-        let file = sandboxURL.appendingPathComponent("notes.txt")
+    func testEstimatesScaleWithWhatThinningKeeps() {
+        XCTAssertEqual(CompressionEstimate.scaled(1_000_000, kept: 400_000, of: 800_000), 500_000)
+        XCTAssertEqual(CompressionEstimate.scaled(1_000_000, kept: 800_000, of: 800_000), 1_000_000)
+        XCTAssertEqual(CompressionEstimate.scaled(5000, kept: 400_000, of: 800_000), 0)
+    }
+
+    func testFilesThatShareTheirStorageAreNotCompressed() throws {
+        let file = sandboxURL.appendingPathComponent("a.txt")
         try Data(String(repeating: "archify ", count: 100_000).utf8).write(to: file)
-        let allocated = allocatedSize(file)
-        let whole = CompressionEstimate.measured.savings(
-            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 800_000
-        )
-        let half = CompressionEstimate.measured.savings(
-            atPath: file.path, isMachO: false, allocatedSize: allocated, keptBytes: 400_000
-        )
-        XCTAssertEqual(Double(half), Double(whole) / 2, accuracy: Double(whole) * 0.01)
+        XCTAssertTrue(ApplicationThinner.isCompressionCandidate(atPath: file.path))
+        XCTAssertEqual(clonefile(file.path, file.path + ".copy", 0), 0)
+        XCTAssertFalse(ApplicationThinner.isCompressionCandidate(atPath: file.path))
+        XCTAssertTrue(ApplicationThinner.isCompressionCandidate(atPath: file.path, evenIfShared: true))
+
+        // Its holes take no space.
+        let sparse = sandboxURL.appendingPathComponent("sparse")
+        try Data("start".utf8).write(to: sparse)
+        XCTAssertEqual(truncate(sparse.path, 50_000_000), 0)
+        XCTAssertFalse(ApplicationThinner.isCompressionCandidate(atPath: sparse.path))
     }
 
     func testTypicalSavingsByKindOfFile() {
@@ -1486,20 +1492,20 @@ final class CompressionEstimateTests: XCTestCase {
         XCTAssertEqual(CompressionEstimate.typicalSavings(forPath: "/a/icon.png", isMachO: false), 0.05)
         XCTAssertEqual(
             CompressionEstimate.byType.savings(
-                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000
             ),
             65_000
         )
         // Savings under a disk block aren't worth counting.
         XCTAssertEqual(
             CompressionEstimate.byType.savings(
-                atPath: "/a/main.js", isMachO: false, allocatedSize: 6_000, keptBytes: 6_000
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 6_000
             ),
             0
         )
         XCTAssertEqual(
             CompressionEstimate.none.savings(
-                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000, keptBytes: 100_000
+                atPath: "/a/main.js", isMachO: false, allocatedSize: 100_000
             ),
             0
         )
@@ -1639,6 +1645,26 @@ final class TransactionRecoveryTests: XCTestCase {
         defer { close(folder) }
         let print = try XCTUnwrap(FileFingerprint(name: url.lastPathComponent, in: folder))
         return ["contents": print.contents, "details": print.details]
+    }
+
+    func testInterruptedWorkIsKeptUntilItsDiskIsBack() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let copy = root.appendingPathComponent(ApplicationCopier.stagingPrefix + "test", isDirectory: true)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        registry.add(copy)
+        let known = registry.paths
+        XCTAssertEqual(known.count, 2)
+
+        XCTAssertEqual(rename(root.path, root.path + "-away"), 0)
+        ApplicationThinner.recoverRegisteredWork(known, in: registry)
+        XCTAssertEqual(registry.paths, known)
+
+        XCTAssertEqual(rename(root.path + "-away", root.path), 0)
+        ApplicationThinner.recoverRegisteredWork(known, in: registry)
+        XCTAssertEqual(registry.paths, [])
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
     }
 
     func testRecoveryKeepsAChangeMadeAfterTheInterruption() throws {

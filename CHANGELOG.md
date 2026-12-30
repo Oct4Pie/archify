@@ -22,11 +22,13 @@
 
 ### Cleanup and Optimize Apps
 
-- Cleanup has a new Caches and Logs tab that lists what each app can make again. Open apps quit first, and files in use are left alone.
+- Cleanup has a new Caches and Logs tab that lists what apps can usually make again. Anything that may hold your work isn't selected. Open apps quit first, and files in use are left alone.
 - Space Savings is now part of Optimize Apps, under Measure Other Apps.
-- Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper, library or plug-in in an app for Apple silicon. It could break them. Those apps are still compressed.
+- Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper in an app for Apple silicon, or an arm64 library beside an arm64e one. It could break them. Those apps are still compressed.
 - If a change to an app was interrupted and Archify can't put the app back, Optimize Apps names it, so you know to install it again.
-- Languages checks each app again before removing anything, and keeps every language an app inside it needs. All the languages you chose go from an app, or none does.
+- Languages checks each app again before removing anything, and keeps every language an app inside it needs. All the languages you chose go from an app, or none does, even if your Mac turns off in the middle.
+- An app with a program running in the background is left alone, not only one you can see.
+- Compressing skips files that share their storage with a copy, as that would use more space.
 - An app is optimized only if it is still the one you were shown. One that updated in the meantime is left alone.
 - Uninstalling moves the app first. If the app can't be moved, its data stays too, unless you say otherwise.
 
@@ -38,13 +40,15 @@
 
 ### Everywhere
 
+- Moving folders with synced or cloud-only files to the Trash asks again, because it can remove them from your other devices too.
 - Large scans say when some folders couldn't be read, instead of leaving them out silently.
 - What Grew compares only scans of the same disk, and leaves out folders that one of the scans couldn't read.
 - Licenses are in the Help menu.
 
 ### Command-line tool
 
-- A run that fails, or that you stop, leaves no copy behind.
+- A run that fails, or that you stop, leaves no copy behind. The one exception is a copy opened with `--launch` that is still open. It stays in a hidden folder, and the message says where.
+- An app given twice, such as by a link to it, counts once. Apps with the same name are refused before anything is copied.
 - It no longer opens the copy unless you ask with `--launch`.
 - It no longer writes `process_log.txt`. Use `-L` to keep a log.
 - It keeps extended attributes, resource forks and access lists when it removes code.

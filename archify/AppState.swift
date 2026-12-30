@@ -123,6 +123,14 @@ class AppState: ObservableObject {
         )
     }
 
+    /// For another app or folder, the last result says nothing.
+    func clearResult() {
+        guard !isProcessing else { return }
+        result = nil
+        failure = nil
+        logMessages = ""
+    }
+
     func processApp() {
         result = nil
         failure = nil

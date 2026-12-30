@@ -591,9 +591,9 @@ struct BatchProcessingView: View {
         if batchProcessing.removesOtherArchitectures, scanned.thinSize > 0 {
             parts.append("\(scanned.thinSize.humanReadableSize()) of code for other Macs")
         }
-        if batchProcessing.compressesFiles,
-           scanned.compressSize >= UniversalApps.smallestCompressionSavings {
-            parts.append("about \(scanned.compressSize.humanReadableSize()) by compressing")
+        let compressSavings = batchProcessing.compressSavings(of: scanned)
+        if compressSavings >= UniversalApps.smallestCompressionSavings {
+            parts.append("about \(compressSavings.humanReadableSize()) by compressing")
         }
         if batchProcessing.removesOtherArchitectures, scanned.needsAllCode {
             parts.append("keeps its code for other Macs, which part of it needs")
@@ -645,7 +645,7 @@ struct BatchProcessingView: View {
     /// selection while the question is open.
     private func askToOptimize() {
         asked = batchProcessing.plannedRun()
-        openApps = batchProcessing.runningSelectedApps()
+        openApps = RunningApplications.running(in: askedPaths)
         showProcessingConfirmation = asked != nil
     }
 

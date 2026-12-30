@@ -112,7 +112,9 @@ FEED_URL="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.pl
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :SUVerifyUpdateBeforeExtraction' "$APP/Contents/Info.plist")" == "true" ]] || fail "pre-extraction update verification is disabled"
 pass "Sparkle security configuration"
 
-if strings "$HELPER" | grep -q 'healthCheck'; then
+# Read in full first: grep stops at a match, and strings would then fail.
+HELPER_STRINGS="$(strings "$HELPER")" || fail "couldn't read the helper"
+if grep -q 'healthCheck' <<<"$HELPER_STRINGS"; then
     fail "Debug-only helper health-check surface leaked into Release"
 fi
 pass "Debug helper surface absent"

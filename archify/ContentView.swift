@@ -209,10 +209,13 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ArchifyBackdrop())
         .safeAreaInset(edge: .top, spacing: 0) {
-            if selectedUtility != .batchProcessor {
-                UpdatedAppsBanner {
-                    selectedUtility = .batchProcessor
-                    batchProcessing.startCalculatingSizes()
+            VStack(spacing: 0) {
+                KeptVersionsBanner()
+                if selectedUtility != .batchProcessor {
+                    UpdatedAppsBanner {
+                        selectedUtility = .batchProcessor
+                        batchProcessing.startCalculatingSizes()
+                    }
                 }
             }
         }

@@ -113,6 +113,29 @@ final class CopyOptimizerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
 
+    func testAnAppThatChangesDuringTheCopyLeavesTheOldCopyAlone() throws {
+        let resource = app.appendingPathComponent("Contents/Resources/data")
+        try FileManager.default.createDirectory(at: resource.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("one".utf8).write(to: resource)
+        try sign(app.path)
+        let old = output.appendingPathComponent("Example.app")
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        for signing in [CopyOptions.Signing.preserve, .adHoc(keepsEntitlements: false)] {
+            try Data("one".utf8).write(to: resource)
+            var options = options(signing)
+            options.replaces = ReviewedItem(path: old.path)
+            // After it was checked, and before it is copied.
+            var optimizer = CopyOptimizer(measure: { _ in 1 }, log: { message in
+                if message.contains("Copying it") { try? Data("two".utf8).write(to: resource) }
+            })
+            optimizer.registry = nil
+            optimizer.undo = UndoStore(folder: root.appendingPathComponent("Undo"))
+            XCTAssertThrowsError(try optimizer.run(options)) { XCTAssertTrue($0.localizedDescription.contains("changed while"), "\($0)") }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), ["Example.app"])
+            XCTAssertEqual(ReviewedItem(path: old.path), options.replaces)
+        }
+    }
+
     func testACopyThatChangedItselfWhenOpenedIsNotKept() throws {
         try sign(app.path)
         XCTAssertThrowsError(try optimizer(openOnce: { copy in

@@ -271,13 +271,97 @@ final class HelperPathValidatorTests: XCTestCase {
         XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
     }
 
+    /// A removal that stops right after the first folder is out, as when the
+    /// Mac turns off.
+    private func interruptedRemoval() throws -> (app: String, remover: SecureDirectoryRemover, place: URL) {
+        let (app, targets) = try makeLanguages(["de", "fr"])
+        let remover = try remover()
+        let copy = sandboxURL.appendingPathComponent("Interrupted", isDirectory: true)
+        // What is on the disk at the end of the removal, before it is done.
+        XCTAssertNotNil(remover.remove(targets, fromApplication: app) {
+            let name = try! FileManager.default.contentsOfDirectory(atPath: remover.staging.path)[0]
+            XCTAssertEqual(try? self.languages(app), [])
+            try? FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+            try? FileManager.default.copyItem(
+                at: remover.staging.appendingPathComponent(name + "/removal.plist"), to: copy.appendingPathComponent("removal.plist")
+            )
+            return false
+        })
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+        let place = remover.staging.appendingPathComponent(SecureDirectoryRemover.stagingPrefix + "test", isDirectory: true)
+        try FileManager.default.moveItem(at: copy, to: place)
+        XCTAssertEqual(rename(app + "/Contents/Resources/de.lproj", place.path + "/0"), 0)
+        return (app, remover, place)
+    }
+
+    func testAnInterruptedRemovalIsPutBack() throws {
+        let (app, remover, place) = try interruptedRemoval()
+        XCTAssertEqual(SecureDirectoryRemover.interruptedApplication(at: place), app)
+
+        remover.recoverLeftovers()
+
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+        XCTAssertEqual(try String(contentsOfFile: app + "/Contents/Resources/de.lproj/a.strings", encoding: .utf8), "de")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), [])
+    }
+
+    func testAnInterruptedRemovalIsPutBackInARenamedApp() throws {
+        let (app, remover, _) = try interruptedRemoval()
+        XCTAssertEqual(rename(app, app + "-2"), 0)
+        remover.recoverLeftovers()
+        XCTAssertEqual(try languages(app + "-2"), ["de.lproj", "fr.lproj"])
+    }
+
+    func testAnInterruptedRemovalIsKeptUntilItsDiskIsBack() throws {
+        let (app, remover, place) = try interruptedRemoval()
+        let suite = UserDefaults.testSuiteName()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removeTestSuite(named: suite) }
+        let registry = TransactionRegistry(defaults: defaults)
+        registry.add(place)
+
+        let away = remover.staging.path + "-away"
+        XCTAssertEqual(rename(remover.staging.path, away), 0)
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(registry.paths, [place.path])
+        XCTAssertEqual(try languages(app), ["fr.lproj"])
+
+        XCTAssertEqual(rename(away, remover.staging.path), 0)
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(registry.paths, [])
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+    }
+
+    func testWhatCannotGoBackNowIsKept() throws {
+        let (app, remover, place) = try interruptedRemoval()
+        let resources = app + "/Contents/Resources"
+        XCTAssertEqual(chmod(resources, 0o555), 0)
+        remover.recoverLeftovers()
+        let removal = remover.remove([], fromApplication: app)
+        XCTAssertEqual(chmod(resources, 0o755), 0)
+
+        XCTAssertEqual(removal, ApplicationThinner.interruptedChangeMessage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: place.path + "/0/a.strings"))
+        remover.recoverLeftovers()
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+    }
+
+    func testAnAppOpenedDuringARemovalKeepsItsLanguages() throws {
+        let (app, targets) = try makeLanguages(["de", "fr"])
+        var remover = try remover()
+        remover.isRunning = { _, patience in patience == 0 }
+        XCTAssertEqual(remover.remove(targets, fromApplication: app), ApplicationThinner.runningMessage)
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), [])
+    }
+
     func testLeftoverLanguagesAreDeletedLater() throws {
         let remover = try remover()
         let left = remover.staging.appendingPathComponent(SecureDirectoryRemover.stagingPrefix + "x/0/deep")
         let other = remover.staging.appendingPathComponent("other")
         for folder in [left, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
 
-        remover.removeLeftovers()
+        remover.recoverLeftovers()
 
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), ["other"])
     }

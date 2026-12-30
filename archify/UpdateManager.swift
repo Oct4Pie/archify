@@ -302,7 +302,7 @@ struct HelperSettingsView: View {
                         title: "Full Disk Access",
                         subtitle: "macOS protects notarized apps you've opened from changes by other software. "
                             + "To optimize those apps, turn on \(HelperToolManager.appDisplayName) in Full Disk Access. "
-                            + "Archify asks only when macOS blocks a change, and uses it only on the apps you select.",
+                            + "Archify changes only what you select. With this access, its scans can also read folders macOS protects, such as other apps' data.",
                         systemImage: "hand.raised"
                     ) {
                         HStack {
@@ -558,7 +558,8 @@ struct HelperAccessSheet: View {
     @ObservedObject var access: HelperAccess
 
     /// Approval in Login Items is detected automatically; Full Disk Access
-    /// has no status API, so that path offers Try Again instead.
+    /// has no status API, so that path offers Try Again instead, if there is
+    /// something to try again.
     private let approvalPoll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -677,8 +678,8 @@ struct HelperAccessSheet: View {
             return "Archify uses a small helper to change apps in /Applications. macOS asks you to allow it once."
         case .fullDiskAccessNeeded:
             return "macOS protects notarized apps you've opened from changes by other software. "
-                + "To thin them or remove their languages, Archify needs Full Disk Access. "
-                + "It uses it only on the apps you select. Nothing was changed."
+                + "To optimize them, remove their languages or uninstall them, Archify needs Full Disk Access. "
+                + "The protected app was left as it was. With this access, scans can also read folders macOS protects, such as other apps' data."
         case .unavailable(let message):
             return message
         }
@@ -700,7 +701,7 @@ struct HelperAccessSheet: View {
                 "Click Open Full Disk Access.",
                 "Turn on \(name). If it isn’t listed, click + below the list and choose \(name) in Applications.",
                 "If macOS offers to quit and reopen \(name), choose Later.",
-                "Come back here and click Try Again."
+                access.canRetry ? "Come back here and click Try Again." : "Come back here, close this, and do it again."
             ]
         case .unavailable:
             return []

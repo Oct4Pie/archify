@@ -81,6 +81,7 @@ struct TrashSummary {
     /// Undo doesn't have all of it.
     var isMissingFromUndo = false
     var wasCanceled = false
+    var note: String?
 
     var title: String {
         if moved.isEmpty { return "Nothing was moved to the Trash" }
@@ -89,13 +90,23 @@ struct TrashSummary {
     }
 
     var message: String {
-        let missing = isMissingFromUndo ? "\nThe Undo page doesn't list all of it. Use Put Back in Finder's Trash for the rest." : ""
+        let missing = (isMissingFromUndo ? "\nThe Undo page doesn't list all of it. Use Put Back in Finder's Trash for the rest." : "")
+            + stillRunning + (note.map { "\n" + $0 } ?? "")
         guard !failed.isEmpty else {
             return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it." + missing
         }
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }
         let more = failed.count > 4 ? "\n…and \(failed.count - 4) more." : ""
         return lines.joined(separator: "\n") + more + missing
+    }
+}
+
+extension TrashSummary {
+    /// Moving the file that starts a job and ending the job are two things.
+    private var stillRunning: String {
+        let names = moved.filter { $0.job == .stillLoaded }.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }
+        guard !names.isEmpty else { return "" }
+        return "\n\(ListFormatter.localizedString(byJoining: names)) couldn't be stopped and may still run in the background until you restart your Mac."
     }
 }
 
@@ -109,9 +120,10 @@ enum TrashAction {
     ///     isn't that item anymore stays.
     ///   - owners: The app an item belongs to. When that app was to move too
     ///     and couldn't, its data stays with it.
+    ///   - users: The apps that use an item, if not all of `appPaths` do.
     ///   - control: Lets the person stop before the next item.
-    ///   - check: Why items have to stay after all, asked right before they
-    ///     move and after the apps have quit.
+    ///   - check: Why items have to stay after all, asked once the apps have
+    ///     quit, and again for an item that moves later than that.
     static func run(
         _ paths: [String],
         reviewed: [String: ReviewedItem],
@@ -119,6 +131,7 @@ enum TrashAction {
         policy: TrashPolicy,
         quitting appPaths: [String],
         owners: [String: [String]] = [:],
+        users: [String: [String]] = [:],
         control: RunControl? = nil,
         check: (([String]) -> [String: String])? = nil,
         completion: @escaping (TrashSummary) -> Void
@@ -148,6 +161,15 @@ enum TrashAction {
                     leave(paths, reason)
                 } else {
                     let refused = check?(ordered) ?? [:]
+                    let checked = Date()
+                    // The run may have been paused, or the items before this
+                    // one took a while.
+                    func reasonNow(_ path: String) -> String? {
+                        guard -checked.timeIntervalSinceNow > 1 else { return nil }
+                        let open = RunningApplications.running(in: users[path] ?? appPaths)
+                        guard open.isEmpty else { return "\(RunningApplications.names(of: open).joined(separator: ", ")) is open again." }
+                        return check?([path])[path]
+                    }
                     let trasher = Trasher(policy: policy, reviewed: reviewed)
                     var stuckApps = Set<String>()
                     // The helper stopped answering, or the password expired
@@ -155,7 +177,7 @@ enum TrashAction {
                     var stopped: String?
                     for path in ordered {
                         guard control?.checkpoint() != false else { break }
-                        if let reason = refused[path] {
+                        if let reason = refused[path] ?? reasonNow(path) {
                             leave([path], reason)
                             stuckApps.insert(path)
                         } else if let stopped {
@@ -176,7 +198,7 @@ enum TrashAction {
                             } else if let place = outcome.trashedPath {
                                 freed += sizes[path] ?? 0
                                 if var item = TrashedItem(original: path, trashed: place, size: sizes[path] ?? 0) {
-                                    item.wasLoaded = outcome.job.map { $0 != .wasNotLoaded }
+                                    if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 != .wasNotLoaded } }
                                     journal.add([item], size: freed, name: (path as NSString).lastPathComponent)
                                 } else {
                                     journal.noteMissing()
@@ -225,6 +247,11 @@ enum TrashAction {
             guard let item = TrashedItem(original: path, trashed: trashed) else { return }
             UndoStore().add(UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0), items: [item])
         }
+        // The helper ends a job once its file has moved.
+        let folder = (path as NSString).deletingLastPathComponent
+        let isDaemon = folder == "/Library/LaunchDaemons"
+        let label = isDaemon || folder == "/Library/LaunchAgents" ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
+        let wasLoaded = label.map { LaunchControl.isLoaded($0, isDaemon: isDaemon) } ?? false
         let done = DispatchSemaphore(value: 0)
         var outcome = TrashOutcome(path: path, trashedPath: nil, error: nil)
         HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: token)) { success, message in
@@ -238,6 +265,9 @@ enum TrashAction {
         // Without an answer, look where the item is instead of trying again.
         if !outcome.succeeded, let place = reviewed.currentPath, place != path, place.contains("/.Trash") {
             outcome = TrashOutcome(path: path, trashedPath: place, error: nil)
+        }
+        if outcome.succeeded, let label {
+            outcome.job = !wasLoaded ? .wasNotLoaded : LaunchControl.isGone(label, isDaemon: isDaemon) ? .stopped : .stillLoaded
         }
         if HelperToolManager.isProtectedAppRefusal(outcome.error) {
             DispatchQueue.main.async {

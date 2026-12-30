@@ -82,7 +82,12 @@ class BatchProcessing: ObservableObject {
 
     /// What optimizing the app would save with the current options.
     func savings(of app: ScannedApp) -> UInt64 {
-        (removesOtherArchitectures ? app.thinSize : 0) + (compressesFiles ? app.compressSize : 0)
+        (removesOtherArchitectures ? app.thinSize : 0) + compressSavings(of: app)
+    }
+
+    /// What compressing its files would save with the current options.
+    func compressSavings(of app: ScannedApp) -> UInt64 {
+        compressesFiles ? app.compressSavings(thinning: removesOtherArchitectures) : 0
     }
 
     /// A scan finished, or apps came from Finder, so an empty list means
@@ -103,7 +108,7 @@ class BatchProcessing: ObservableObject {
 
     private func isListed(_ app: ScannedApp) -> Bool {
         (removesOtherArchitectures && app.thinSize > 0)
-            || (compressesFiles && app.compressSize >= UniversalApps.smallestCompressionSavings)
+            || compressSavings(of: app) >= UniversalApps.smallestCompressionSavings
     }
 
     /// Lists the scanned apps the current options would change.
@@ -246,6 +251,8 @@ class BatchProcessing: ObservableObject {
         guard !isBusy else { return }
         addFromFinder(paths) { [weak self] in
             guard let self, !self.control.isCanceled else { return }
+            // Another app may have taken the place of one since it was found.
+            self.selectedApps.formIntersection(self.updatedApps.map(\.path))
             self.selectedApps.subtract(
                 RunningApplications.runningAppPaths(in: Array(self.selectedApps))
             )
@@ -391,6 +398,10 @@ class BatchProcessing: ObservableObject {
             self.processApps(run, index: index + 1, completion: completion)
         }
 
+        // Or left out in Settings while the run was paused.
+        guard !Exclusions.isExcluded(applicationAt: app.path, in: Exclusions.shared.appIdentifiers) else {
+            return finish(Outcome(error: "You left this app out in Settings."))
+        }
         // An app may have been opened since the run started; never change
         // an app while it runs.
         guard !RunningApplications.isRunning(app.path) else {
@@ -508,11 +519,6 @@ class BatchProcessing: ObservableObject {
 
     // MARK: - Open apps
 
-    /// Selected apps that are open right now.
-    func runningSelectedApps() -> [NSRunningApplication] {
-        RunningApplications.running(in: Array(selectedApps))
-    }
-
     /// Asks the open apps to quit, then starts the run. Apps that
     /// stay open (for example with unsaved work) are skipped, not changed.
     func quitAppsThenProcess(_ run: Run, quitting runningApps: [NSRunningApplication]) {
@@ -569,7 +575,7 @@ class BatchProcessing: ObservableObject {
         if outcome.isUnfinished {
             // It stays on the list for what is left to do.
             scannedApps.append(ScannedApp(
-                path: app, totalSize: finalSize, thinSize: 0, compressSize: scanned.compressSize, revision: scanned.revision
+                path: app, totalSize: finalSize, thinSize: 0, compressSize: scanned.compressSavings(thinning: outcome.sizeAfterThinning != nil), revision: scanned.revision
             ))
         }
         refreshList()

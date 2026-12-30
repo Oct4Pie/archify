@@ -172,17 +172,23 @@ struct TrashOutcome {
 enum LaunchControl {
     enum Result { case wasNotLoaded, stopped, stillLoaded }
 
-    static func isLoaded(_ label: String) -> Bool { run(["print", "gui/\(getuid())/\(label)"]) == 0 }
+    static func isLoaded(_ label: String, isDaemon: Bool = false) -> Bool {
+        run(["print", (isDaemon ? "system/" : "gui/\(getuid())/") + label]) == 0
+    }
 
     static func stop(_ label: String) -> Result {
         guard isLoaded(label) else { return .wasNotLoaded }
         _ = run(["bootout", "gui/\(getuid())/\(label)"])
-        // A job gets a moment to end.
+        return isGone(label) ? .stopped : .stillLoaded
+    }
+
+    /// A job gets a moment to end.
+    static func isGone(_ label: String, isDaemon: Bool = false) -> Bool {
         for _ in 0..<20 {
-            if !isLoaded(label) { return .stopped }
+            if !isLoaded(label, isDaemon: isDaemon) { return true }
             usleep(100_000)
         }
-        return .stillLoaded
+        return false
     }
 
     /// Starts a job whose property list was put back.
@@ -321,15 +327,18 @@ struct LeftoverGroup: Identifiable, Hashable {
     var size: UInt64 { items.reduce(0) { $0 + ($1.size ?? 0) } }
 
     /// Safe to select without the user looking closer.
-    var isRecommended: Bool { caution == nil }
+    var isRecommended: Bool { cautions.isEmpty }
 
-    var caution: String? {
-        if isRecentlyModified { return "Changed recently" }
-        if sharesDeveloper { return "Same developer as an installed app" }
-        if mayHoldDocuments { return "May hold your documents" }
-        if !hasAppEvidence { return "May belong to a tool, not an app" }
-        if !isComplete { return "Couldn't be read completely" }
-        return nil
+    /// Why it isn't selected by default. The first matters most, and none
+    /// hides another.
+    var cautions: [String] {
+        [
+            mayHoldDocuments ? "May hold your documents" : nil,
+            isRecentlyModified ? "Changed recently" : nil,
+            sharesDeveloper ? "Same developer as an installed app" : nil,
+            hasAppEvidence ? nil : "May belong to a tool, not an app",
+            isComplete ? nil : "Couldn't be read completely"
+        ].compactMap { $0 }
     }
 }
 
@@ -503,7 +512,7 @@ struct LeftoverScanner {
                     confidence: .exact,
                     size: found.size,
                     isComplete: found.isComplete,
-                    mayHoldDocuments: found.mayHoldDocuments
+                    mayHoldDocuments: found.mayHoldDocuments(in: entry.category)
                 )
             }
             return LeftoverGroup(
@@ -644,6 +653,15 @@ struct InstallerScanner {
                 return values?.isDirectory == true && values?.isSymbolicLink != true && values?.isPackage != true
             }
             return [root] + folders
+        }
+    }
+
+    /// Those of the folders Archify isn't allowed to look in.
+    func unreadDirectories() -> [URL] {
+        directories().filter { url in
+            guard let folder = opendir(url.path) else { return errno != ENOENT && errno != ENOTDIR }
+            closedir(folder)
+            return false
         }
     }
 

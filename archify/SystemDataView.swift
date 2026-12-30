@@ -76,15 +76,22 @@ struct SystemDataView: View {
                 kind: .info
             )
         }
-        if report.purgeable > 100_000_000 || report.snapshotCount > 0 {
+        if !SystemDataScanner.isHomeOnStartupDisk {
             ArchifyNotice(
-                title: "macOS can free \(FootprintFormat.size(report.purgeable)) by itself",
-                message: (report.snapshotCount == 0
-                    ? "It removes caches and files that are also in iCloud when space runs low."
-                    : "That includes \(report.snapshotCount == 1 ? "1 Time Machine snapshot" : "\(report.snapshotCount) Time Machine snapshots") on this disk. macOS removes each after a day, or sooner when space runs low.")
-                    + " Finder already counts it as available.",
+                title: "Your home folder is on another disk",
+                message: "What is in your Library is listed too, but it uses space on that disk.",
                 kind: .info
             )
+        }
+        if let purgeable = report.purgeable, purgeable > 100_000_000 {
+            ArchifyNotice(
+                title: "macOS can free \(FootprintFormat.size(purgeable)) by itself",
+                message: "On the startup disk, it removes caches and files that are also in iCloud when space runs low. Finder already counts this as available."
+                    + snapshots(report),
+                kind: .info
+            )
+        } else if !snapshots(report).isEmpty {
+            ArchifyNotice(title: "Time Machine keeps snapshots", message: snapshots(report).trimmingCharacters(in: .whitespaces), kind: .info)
         }
         ArchifyCard(
             title: (report.isIncomplete || !report.hasVolumes ? "At least " : "") + "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) parts",
@@ -92,6 +99,13 @@ struct SystemDataView: View {
         ) {
             ArchifyRowList(data: report.parts) { row($0, largest: report.parts.first?.size ?? 1) }
         }
+    }
+
+    /// macOS doesn't say how much of the space they use.
+    private func snapshots(_ report: SystemDataReport) -> String {
+        guard let count = report.snapshotCount, count > 0 else { return "" }
+        let snapshots = count == 1 ? "is 1 Time Machine snapshot" : "are \(count) Time Machine snapshots"
+        return " There \(snapshots) on the startup disk. macOS removes each after a day, or sooner when space runs low."
     }
 
     private func row(_ part: SystemDataPart, largest: UInt64) -> some View {

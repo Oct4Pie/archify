@@ -277,8 +277,13 @@ final class LeftoverScannerTests: XCTestCase {
         let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.identifier, $0) })
 
         XCTAssertEqual(byID["com.gone.Quiet"]?.isRecommended, true)
-        XCTAssertEqual(byID["com.gone.Active"]?.caution, "Changed recently")
-        XCTAssertEqual(byID["com.gone.Writer"]?.caution, "May hold your documents")
+        XCTAssertEqual(byID["com.gone.Active"]?.cautions, ["Changed recently"])
+        XCTAssertEqual(byID["com.gone.Writer"]?.cautions, ["May hold your documents"])
+        // Another reason never hides that one.
+        let related = LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: ["com.gone.other"], now: old)
+        XCTAssertEqual(related.first { $0.identifier == "com.gone.Writer" }?.cautions, [
+            "May hold your documents", "Changed recently", "Same developer as an installed app"
+        ])
         let quiet = try XCTUnwrap(byID["com.gone.Quiet"])
         XCTAssertNil(quiet.without(Set(quiet.items.map(\.path))))
     }
@@ -433,6 +438,16 @@ final class DeveloperFileScannerTests: XCTestCase {
         XCTAssertEqual(byTitle["iOS debug symbols · 17.0 (21A329)"]!.caution, "Added in the last 3 months")
         XCTAssertEqual(byTitle["iOS debug symbols · 18.0 (22A3354)"]!.caution, "Newest version",
                        "Compared as numbers, so 18 is newer than 9")
+    }
+
+    func testPoetryEnvironmentsAreNeverListed() throws {
+        try make("Library/Caches/pypoetry/virtualenvs/project-py3.12/bin")
+        XCTAssertEqual(DeveloperFileScanner(home: home).files().map(\.title), [])
+        try make("Library/Caches/pypoetry/artifacts/ab")
+        try make("Library/Caches/pypoetry/cache/repositories")
+        XCTAssertEqual(Set(DeveloperFileScanner(home: home).files().map(\.path)), [
+            home.path + "/Library/Caches/pypoetry/artifacts", home.path + "/Library/Caches/pypoetry/cache"
+        ])
     }
 
     func testBuildFilesAreNotSelectedWhileXcodeIsOpen() throws {

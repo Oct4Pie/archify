@@ -384,8 +384,12 @@ final class HelperToolManager {
             let mayHaveStopped = UserDefaults.standard.bool(forKey: Self.helperMayHaveStoppedKey)
             guard hasLegacyHelper || mayHaveStopped else { return }
             let state = self.serviceState()
-            guard state == .ready || state == .legacyReady, self.helperResponds() else { return }
-            UserDefaults.standard.removeObject(forKey: Self.helperMayHaveStoppedKey)
+            guard state == .ready || state == .legacyReady, self.helperResponds(),
+                  let answer: [String]? = self.askHelper({ $0.interruptedApplications(withReply: $1) }),
+                  let interrupted = answer else { return }
+            InterruptedChanges.shared.setFromHelper(interrupted)
+            // Asked again next time until none is left.
+            if interrupted.isEmpty { UserDefaults.standard.removeObject(forKey: Self.helperMayHaveStoppedKey) }
             if #available(macOS 13.0, *),
                !self.isLegacyHelperInstalled(), !self.isLegacyHelperJobLoaded() {
                 self.legacyHelperRetired = true
@@ -494,6 +498,17 @@ final class HelperToolManager {
     /// Whether the helper answers within `timeout`. Blocks; never call on
     /// the main thread.
     private func helperResponds(timeout: TimeInterval = 10) -> Bool {
+        // One of an earlier Archify may still run after an update. It
+        // doesn't know what this one would ask.
+        askHelper(timeout: timeout) { $0.ping(withReply: $1) }.map(HelperService.understands) ?? false
+    }
+
+    /// The helper's answer to a question that changes nothing, or nil without
+    /// one. Blocks; never call on the main thread.
+    private func askHelper<Answer>(
+        timeout: TimeInterval = 10,
+        _ ask: (HelperToolProtocol, @escaping (Answer) -> Void) -> Void
+    ) -> Answer? {
         let connection = NSXPCConnection(
             machServiceName: HelperService.currentLabel,
             options: .privileged
@@ -503,25 +518,21 @@ final class HelperToolManager {
         defer { connection.invalidate() }
 
         let lock = NSLock()
-        var answered = false
+        var answer: Answer?
         let done = DispatchSemaphore(value: 0)
-        let helper = connection.remoteObjectProxyWithErrorHandler { _ in
+        guard let helper = connection.remoteObjectProxyWithErrorHandler({ _ in
             done.signal()
-        } as? HelperToolProtocol
-        helper?.ping { answer in
-            // One of an earlier Archify may still run after an update. It
-            // doesn't know what this one would ask.
+        }) as? HelperToolProtocol else { return nil }
+        ask(helper) { given in
             lock.lock()
-            answered = HelperService.understands(answer)
+            answer = given
             lock.unlock()
             done.signal()
         }
-        guard helper != nil, done.wait(timeout: .now() + timeout) == .success else {
-            return false
-        }
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        return answered
+        return answer
     }
 
     /// A registration can outlive the app copy it came from, for example
@@ -618,6 +629,7 @@ final class HelperToolManager {
             }
 #endif
         case .removeLanguageResources(let paths, let application, let revision):
+            UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.removeLanguageResources(
                 atPaths: paths,
                 inApplication: application,

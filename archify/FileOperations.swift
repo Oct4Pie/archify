@@ -56,14 +56,15 @@ struct CopyOptimizer {
         var notes: [String] = []
         let before = measure(options.app)
         // An app that was damaged before would look like Archify did it.
-        var wasValid = false
+        let state = ApplicationThinner.signatureState(ofApplication: options.app)
         if options.signing == .preserve {
-            switch ApplicationThinner.signatureState(ofApplication: options.app) {
-            case .valid: wasValid = true
+            switch state {
+            case .valid: break
             case .unsigned: notes.append("The original app isn't signed, so the copy isn't either. macOS may not open it. To sign the copy, choose ad hoc in Advanced options.")
             case .invalid: notes.append("The original app's signature is damaged, so the copy's is too. macOS may not open it. Installing the app again usually fixes that.")
             }
         }
+        let revision = AppRevision(path: options.app)
         log("The app uses \(before) bytes. Copying it…")
         let folder = TrashPolicy.realPath(options.folder) ?? options.folder
         let path = try ApplicationCopier(registry: registry).copyApplication(
@@ -74,14 +75,25 @@ struct CopyOptimizer {
                 { path in try moveAway(path, in: folder, reviewed: reviewed) }
             }
         ) { copy in
+            // An app that updates itself during the copy leaves parts of two
+            // versions in it.
+            guard AppRevision(path: options.app) == revision,
+                  state != .valid || ApplicationThinner.signatureState(ofApplication: copy) == .valid
+            else {
+                throw Failure(message: "The app changed while Archify copied it, so there is no copy. Wait until it has finished updating, then try again.")
+            }
             if let openOnce {
                 log("Opening the copy once…")
                 try openOnce(copy)
-                if wasValid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
+                if state == .valid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
                     throw Failure(message: "The app changed itself when it was opened, so the copy's signature isn't valid anymore. Try again without opening it first.")
                 }
             }
             notes += try optimize(copy, options)
+            // Before it takes its place, or that of another app.
+            if options.signing == .preserve, state == .valid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
+                throw Failure(message: "The finished copy's signature isn't valid, so Archify didn't keep it.")
+            }
         }
         let after = measure(path)
         log("Saved the copy at \(path). It uses \(after) bytes.")
@@ -114,6 +126,7 @@ struct CopyOptimizer {
     private func optimize(_ copy: String, _ options: CopyOptions) throws -> [String] {
         var notes: [String] = []
         let thinner = ApplicationThinner(registry: registry)
+        thinner.compressesSharedFiles = true
         // An ad hoc signature covers the whole copy afterwards, so files
         // sealed as resources may change too. LDID only signs programs.
         var policy = ApplicationThinner.SignaturePolicy.preserve

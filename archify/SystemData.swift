@@ -35,9 +35,9 @@ struct SystemDataReport: Equatable {
     /// Largest first.
     let parts: [SystemDataPart]
     /// What macOS frees by itself when space runs low, already counted as
-    /// available in Finder.
-    let purgeable: UInt64
-    let snapshotCount: Int
+    /// available in Finder. Nil when macOS didn't say.
+    let purgeable: UInt64?
+    let snapshotCount: Int?
     let isIncomplete: Bool
     /// Whether macOS said how large its own parts are.
     var hasVolumes = true
@@ -102,16 +102,23 @@ struct SystemDataScanner {
         ].compactMap { $0 }
     }
 
-    private func snapshotCount() -> Int {
-        guard let data = run("/usr/bin/tmutil", ["listlocalsnapshots", "/System/Volumes/Data"]) else { return 0 }
+    static let startupDisk = FileManager.default.fileExists(atPath: "/System/Volumes/Data") ? "/System/Volumes/Data" : "/"
+
+    static var isHomeOnStartupDisk: Bool {
+        var home = stat(), disk = stat()
+        return stat(NSHomeDirectory(), &home) != 0 || stat(startupDisk, &disk) != 0 || home.st_dev == disk.st_dev
+    }
+
+    private func snapshotCount() -> Int? {
+        guard let data = run("/usr/bin/tmutil", ["listlocalsnapshots", Self.startupDisk]) else { return nil }
         return String(decoding: data, as: UTF8.self).components(separatedBy: "\n").filter { $0.hasPrefix("com.apple.TimeMachine.") }.count
     }
 
-    private static func purgeable() -> UInt64 {
+    private static func purgeable() -> UInt64? {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey]
-        guard let values = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: keys),
+        guard let values = try? URL(fileURLWithPath: startupDisk).resourceValues(forKeys: keys),
               let free = values.volumeAvailableCapacity, let available = values.volumeAvailableCapacityForImportantUsage
-        else { return 0 }
+        else { return nil }
         return UInt64(max(available - Int64(free), 0))
     }
 

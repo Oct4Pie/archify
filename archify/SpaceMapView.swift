@@ -215,14 +215,15 @@ struct SpaceMapView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .fixedSize()
-                Spacer()
+                Spacer(minLength: 0)
                 Button {
                     viewModel.scan(root.path, returningTo: folder)
                 } label: {
                     Label("Scan Again", systemImage: "arrow.clockwise")
                 }
+                .fixedSize()
                 Button("Change Location") { viewModel.close() }
+                    .fixedSize()
             }
 
             if let summary = viewModel.lastSummary {

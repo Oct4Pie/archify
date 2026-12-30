@@ -948,8 +948,8 @@ private struct FreeUpSheet: View {
             let skipped = plan.openApps == 0 ? "" : plan.openApps == 1 ? " 1 more is open and is skipped." : " \(plan.openApps) more are open and are skipped."
             return change + " To undo this, reinstall the app." + skipped
         case .duplicates: return "Every file stays where it is. Only the storage behind them is shared."
-        case .developer: return "Your apps and tools make or download them again when they need them."
-        case .leftovers, .files: return "What apps you removed left behind, and installers you picked."
+        case .developer: return "Apps may need to rebuild caches. Old logs may be lost."
+        case .leftovers, .files: return "Files that may belong to apps you removed."
         }
     }
 }

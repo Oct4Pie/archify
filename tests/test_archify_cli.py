@@ -811,6 +811,23 @@ class ArchifyCLITests(unittest.TestCase):
             archify.architecture_to_keep(app, "x86_64"), "x86_64h"
         )
 
+    def test_a_link_loop_is_reported_without_a_traceback(self):
+        app = self.make_app()
+        loop = self.root / "Loop.app"
+        loop.symlink_to(loop)
+        output = self.make_output()
+        for arguments in (
+            ("-app", loop, "-n"),
+            ("-app", loop, "-o", output, "-Ns"),
+            ("-app", app, "-o", loop, "-Ns"),
+            ("-app", app, "-n", "-L", loop / "log.txt"),
+        ):
+            with self.subTest(arguments=arguments):
+                status, log = self.run_cli(*arguments)
+                self.assertEqual(status, 1)
+                self.assertIn(loop.name, log)
+        self.assertEqual(list(output.iterdir()), [])
+
     def test_the_same_app_counts_once(self):
         app = self.make_app()
         self.make_program(

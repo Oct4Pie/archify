@@ -2155,7 +2155,8 @@ def main():
     for app_dir in sorted(set(args.app_dir)):
         try:
             source = Path(app_dir).expanduser().resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):
+            # Older Python versions report a link loop as RuntimeError.
             found[app_dir] = app_dir
         else:
             found.setdefault(file_identity(source), source)
@@ -2182,7 +2183,7 @@ def main():
     for folder, find_problem in checks:
         try:
             folder = Path(folder).expanduser().resolve(strict=True)
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             Log.append(f"Output directory is not accessible: {error}")
             return 1
         if not folder.is_dir():
@@ -2265,7 +2266,7 @@ def process_apps(app_dirs, args):
                 .expanduser()
                 .resolve(strict=True)
             )
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             Log.append(
                 f"App is not accessible: {app_dir}: {error}"
             )

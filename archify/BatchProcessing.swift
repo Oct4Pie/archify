@@ -687,7 +687,7 @@ class BatchProcessing: ObservableObject {
     func alwaysSkip(_ path: String) {
         guard !isProcessing, Exclusions.shared.exclude(applicationAt: path) else { return }
         let excluded = Exclusions.shared.appIdentifiers
-        let skipped = Set(appSizes.map(\.0).filter {
+        let skipped = Set(scannedApps.map(\.path).filter {
             Exclusions.isExcluded(applicationAt: $0, in: excluded)
         })
         scannedApps.removeAll { skipped.contains($0.path) }

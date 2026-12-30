@@ -504,7 +504,7 @@ struct OverviewView: View {
                 .font(.system(size: 40, weight: .bold))
                 .archifyWide()
                 .fixedSize()
-            text("One scan checks your apps, identical files, caches, leftovers and large files. Nothing changes until you say so.")
+            text("Scan apps, caches and possible leftovers. With Full Disk Access, Archify also looks for duplicates and large files. The scan leaves your files alone.")
                 .padding(.top, 14)
             Button("Scan This Mac") { model.scan(batch, leftovers, storage, duplicates) }
                 .buttonStyle(ArchifyMainButtonStyle())
@@ -531,9 +531,7 @@ struct OverviewView: View {
                 Text("Nothing to clear.")
                     .font(.system(size: 34, weight: .bold))
                     .archifyWide()
-                text(model.known.count == Part.allCases.count && !Part.allCases.contains(where: needsHomeScan)
-                    ? "Archify found nothing to make smaller and nothing left over."
-                    : "Archify found nothing in the places it could check.")
+                text("Archify found no space to free in the places it could check.")
                     .padding(.top, 10)
             } else {
                 Text(isScanning ? "Found so far" : "Archify found")
@@ -735,8 +733,11 @@ struct OverviewView: View {
         func count(_ number: Int, _ one: String, _ many: String) -> String { number == 1 ? "1 \(one)" : "\(number) \(many)" }
         switch part {
         case .duplicates:
-            return duplicates.groups.isEmpty ? "None over 1 MB" : count(duplicates.groups.count, "file has copies", "files have copies")
-        case .apps: return batch.appSizes.isEmpty ? "All as small as they can be" : count(batch.appSizes.count, "app", "apps")
+            let found = duplicates.groups.isEmpty ? "None to merge" : count(duplicates.groups.count, "file has copies", "files have copies")
+            return duplicates.unread.isEmpty ? found : found + ", some folders skipped"
+        case .apps:
+            let found = batch.appSizes.isEmpty ? "None to optimize" : count(batch.appSizes.count, "app", "apps")
+            return batch.scanWasStopped ? found + ", scan stopped early" : found
         case .files:
             return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title), for you to pick"
         case .developer:
@@ -950,7 +951,7 @@ private struct FreeUpSheet: View {
             return change + " To undo this, reinstall the app." + skipped
         case .duplicates: return "Every file stays where it is. Only the storage behind them is shared."
         case .developer: return "Apps may need to rebuild caches. Old logs may be lost."
-        case .leftovers, .files: return "Files that may belong to apps you removed."
+        case .leftovers, .files: return "Files that may belong to apps you removed. Check them first."
         }
     }
 }

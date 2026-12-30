@@ -104,9 +104,9 @@ struct TrashSummary {
 extension TrashSummary {
     /// Moving the file that starts a job and ending the job are two things.
     private var stillRunning: String {
-        let names = moved.filter { $0.job == .stillLoaded }.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }
+        let names = moved.filter { $0.job == .stillLoaded || $0.job == .unknown }.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }
         guard !names.isEmpty else { return "" }
-        return "\n\(ListFormatter.localizedString(byJoining: names)) couldn't be stopped and may still run in the background until you restart your Mac."
+        return "\n\(ListFormatter.localizedString(byJoining: names)) may still be running in the background. Restart your Mac if needed."
     }
 }
 
@@ -196,7 +196,7 @@ enum TrashAction {
                             } else if let place = outcome.trashedPath {
                                 freed += sizes[path] ?? 0
                                 if var item = TrashedItem(original: path, trashed: place, size: sizes[path] ?? 0) {
-                                    if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 != .wasNotLoaded } }
+                                    if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
                                     journal.add([item], size: freed, name: (path as NSString).lastPathComponent)
                                 } else {
                                     journal.noteMissing()
@@ -249,7 +249,7 @@ enum TrashAction {
         let folder = (path as NSString).deletingLastPathComponent
         let isDaemon = folder == "/Library/LaunchDaemons"
         let label = isDaemon || folder == "/Library/LaunchAgents" ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
-        let wasLoaded = label.map { LaunchControl.isLoaded($0, isDaemon: isDaemon) } ?? false
+        let wasLoaded = label.flatMap { LaunchControl.isLoaded($0, isDaemon: isDaemon) }
         let done = DispatchSemaphore(value: 0)
         var outcome = TrashOutcome(path: path, trashedPath: nil, error: nil)
         HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: token)) { success, message in
@@ -265,7 +265,11 @@ enum TrashAction {
             outcome = TrashOutcome(path: path, trashedPath: place, error: nil)
         }
         if outcome.succeeded, let label {
-            outcome.job = !wasLoaded ? .wasNotLoaded : LaunchControl.isGone(label, isDaemon: isDaemon) ? .stopped : .stillLoaded
+            if let wasLoaded {
+                outcome.job = !wasLoaded ? .wasNotLoaded : LaunchControl.isGone(label, isDaemon: isDaemon) ? .stopped : .stillLoaded
+            } else {
+                outcome.job = .unknown
+            }
         }
         if HelperToolManager.isProtectedAppRefusal(outcome.error) {
             DispatchQueue.main.async {

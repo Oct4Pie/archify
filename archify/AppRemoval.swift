@@ -170,14 +170,19 @@ struct TrashOutcome {
 
 /// Starts and stops jobs of the person who is logged in.
 enum LaunchControl {
-    enum Result { case wasNotLoaded, stopped, stillLoaded }
+    enum Result { case wasNotLoaded, stopped, stillLoaded, unknown }
 
-    static func isLoaded(_ label: String, isDaemon: Bool = false) -> Bool {
-        run(["print", (isDaemon ? "system/" : "gui/\(getuid())/") + label]) == 0
+    static func isLoaded(_ label: String, isDaemon: Bool = false, query: ([String]) -> Int32 = run) -> Bool? {
+        switch query(["print", (isDaemon ? "system/" : "gui/\(getuid())/") + label]) {
+        case 0: return true
+        case 113: return false // launchctl couldn't find the service.
+        default: return nil
+        }
     }
 
     static func stop(_ label: String) -> Result {
-        guard isLoaded(label) else { return .wasNotLoaded }
+        guard let loaded = isLoaded(label) else { return .unknown }
+        guard loaded else { return .wasNotLoaded }
         _ = run(["bootout", "gui/\(getuid())/\(label)"])
         return isGone(label) ? .stopped : .stillLoaded
     }
@@ -185,7 +190,8 @@ enum LaunchControl {
     /// A job gets a moment to end.
     static func isGone(_ label: String, isDaemon: Bool = false) -> Bool {
         for _ in 0..<20 {
-            if !isLoaded(label, isDaemon: isDaemon) { return true }
+            guard let loaded = isLoaded(label, isDaemon: isDaemon) else { return false }
+            if !loaded { return true }
             usleep(100_000)
         }
         return false
@@ -203,7 +209,7 @@ enum LaunchControl {
         // Waiting for a process that never started stops the app.
         guard (try? process.run()) != nil else { return -1 }
         process.waitUntilExit()
-        return process.terminationStatus
+        return process.terminationReason == .exit ? process.terminationStatus : -1
     }
 }
 

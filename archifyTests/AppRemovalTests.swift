@@ -156,6 +156,13 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertTrue(manager.trashed.isEmpty)
     }
 
+    func testAFailedJobLookupDoesNotMeanTheJobStopped() {
+        XCTAssertNil(LaunchControl.isLoaded("test", query: { _ in -1 }))
+        XCTAssertNil(LaunchControl.isLoaded("test", query: { _ in 1 }))
+        XCTAssertEqual(LaunchControl.isLoaded("test", query: { _ in 0 }), true)
+        XCTAssertEqual(LaunchControl.isLoaded("test", query: { _ in 113 }), false)
+    }
+
     func testOnlyTheItemThatWasReviewedMoves() throws {
         let manager = RecordingFileManager()
         var paths: [String: String] = [:]

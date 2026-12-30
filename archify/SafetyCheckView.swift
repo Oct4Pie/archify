@@ -96,9 +96,9 @@ struct SafetyCheckView: View {
             }
             if let summary = model.lastSummary {
                 ArchifyNotice(
-                    title: summary.moved.isEmpty ? summary.title : "It won't start by itself anymore",
+                    title: summary.title,
                     message: summary.moved.isEmpty ? summary.message : jobMessage(summary) + summary.message,
-                    kind: summary.failed.isEmpty ? .success : .warning,
+                    kind: summary.failed.isEmpty && !summary.moved.contains { $0.job == .stillLoaded || $0.job == .unknown } ? .success : .warning,
                     onDismiss: model.dismissSummary,
                     canUndo: summary.isUndoable
                 )
@@ -121,7 +121,7 @@ struct SafetyCheckView: View {
         switch summary.moved.first?.job {
         case .stopped: return "Archify also stopped it. "
         case .wasNotLoaded: return "It wasn't running from this file. "
-        case .stillLoaded: return ""
+        case .stillLoaded, .unknown: return ""
         case nil: return "If it is running now, it stops when you restart your Mac. "
         }
     }

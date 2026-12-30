@@ -272,7 +272,7 @@ struct UndoStore {
     }
 
     /// A move lands directly in this user’s Trash, never in a subfolder.
-    private static func isTrashItem(_ path: String) -> Bool {
+    static func isTrashItem(_ path: String) -> Bool {
         let parent = (path as NSString).deletingLastPathComponent
         if (parent as NSString).lastPathComponent == ".Trash",
            let trash = FileIdentity(path: ArchifySupport.home + "/.Trash") {

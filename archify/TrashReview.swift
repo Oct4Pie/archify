@@ -245,7 +245,7 @@ enum TrashAction {
             return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
         }
         let reply = TrashMoveReply(findMove: {
-            guard let place = reviewed.currentPath, place != path, place.contains("/.Trash") else { return nil }
+            guard let place = reviewed.currentPath, place != path, UndoStore.isTrashItem(place) else { return nil }
             return place
         }, lateMove: { trashed in
             guard let item = TrashedItem(original: path, trashed: trashed) else { return }

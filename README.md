@@ -132,22 +132,23 @@ Optimize a Copy needs room for a second app. It prepares the copy in a hidden fo
 | Option | Meaning |
 | --- | --- |
 | `-app`, `--app_dir` | One or more apps to copy and optimize |
-| `-o`, `--output_dir` | Folder for the optimized copies |
+| `-o`, `--output_dir` | Existing folder for the copies. Defaults to the current folder |
 | `-arch`, `--arch` | Architecture to keep (default: this Mac's, even under Rosetta) |
 | `-ld`, `--ldid` | Path to an `ldid` executable |
 | `-Ns`, `--no_sign` | Don't sign with `ldid` |
 | `-Ne`, `--no_entitlements` | Don't reuse entitlements when signing, with `ldid` or `codesign` |
 | `-cs`, `--codesign` | Ad-hoc sign the copy with `codesign` instead of `ldid` |
-| `--launch` | Open the copy for about 10 seconds before optimizing, then end it. This is not a normal Quit, so don't work in it. Stops if it doesn't open or stays open, and then says which hidden folder the copy is in |
+| `--launch` | Open the copy for about 10 seconds before optimizing, then send SIGTERM. Don't work in the copy. It may close without asking you to save. If it may still be open, the tool stops work on that copy and tells you where it is |
 | `-l`, `--no_launch` | Don't open the copy before optimizing (the default) |
 | `-L`, `--log_file` | Also write the messages to this new file, which only you can read (default: no log) |
-| `-n`, `--dry_run` | Only list the binaries that would be thinned and the space it would free; no app is copied or changed |
+| `-n`, `--dry_run` | List which binaries would change and estimate the space saved by removing code. No app is copied or changed |
 | `-Nc`, `--no_compress` | Don't compress the binaries |
 
 If the original app's signature is missing, not valid or can't be checked, `archify.py` says so and still makes the copy. Open the copy before you delete the original.
 
-Example:
+This example saves a copy of Example.app in a folder on your Desktop.
 
+    mkdir -p "$HOME/Desktop/Archified"
     python3 archify.py -app "/Applications/Example.app" -o "$HOME/Desktop/Archified" -Ns
 
 ## Building from source

@@ -105,6 +105,10 @@ struct CopyOptimizer {
     private func moveAway(_ path: String, in folder: String, reviewed: ReviewedItem) throws -> () -> String? {
         let policy = TrashPolicy(allowedDirectories: [folder], applicationDirectories: [folder])
         let size = measure(path)
+        // Measuring a large bundle can take a while.
+        guard !OpenFiles.isRunning(in: path, patience: 0) else {
+            throw Failure(message: ApplicationCopier.destinationOpenMessage)
+        }
         let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path])[0]
         guard let trashed = outcome.trashedPath else {
             throw Failure(message: "The app that is there now couldn't be moved to the Trash, so it was kept. \(outcome.error ?? "")")

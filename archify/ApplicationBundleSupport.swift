@@ -77,6 +77,7 @@ struct ApplicationCopier {
     }
 
     static let stagingPrefix = ".archify-copy-"
+    static let destinationOpenMessage = "The app you want to replace is open. Quit it and try again."
 
     /// The unfinished copy was opened and hasn't quit, so its folder has to
     /// stay for now.
@@ -310,6 +311,9 @@ struct ApplicationCopier {
         // away until the next step works, or it is back.
         var putBack: (() -> String?)?
         if let replacing, fileManager.fileExists(atPath: checkedOutputURL.path) {
+            guard !OpenFiles.isRunning(in: checkedOutputURL.path, patience: 0) else {
+                throw copyError(12, Self.destinationOpenMessage)
+            }
             putBack = try replacing(checkedOutputURL.path)
         }
         let originalMode = stagedInfo.st_mode & 0o7777

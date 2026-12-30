@@ -208,6 +208,24 @@ final class CopyOptimizerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged + "/Contents/Info.plist"))
     }
 
+    func testReplaceLeavesAnAppThatOpenedDuringTheCopyAlone() throws {
+        let old = output.appendingPathComponent("Example.app")
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let input = Pipe()
+        var child: Process?
+        defer {
+            input.fileHandleForWriting.closeFile()
+            child?.waitUntilExit()
+        }
+        var moved: [String] = []
+        XCTAssertThrowsError(try ApplicationCopier().copyApplication(
+            from: app.path, toDirectory: output.path, replacing: { moved.append($0); return { nil } },
+            prepare: { _ in child = try self.backgroundProgram(in: old.path, input: input) }
+        ))
+        XCTAssertEqual(moved, [])
+        XCTAssertNotNil(child)
+    }
+
     func testACopyThatIsStillOpenIsNotDeleted() throws {
         try sign(app.path)
         XCTAssertThrowsError(try optimizer(openOnce: { _ in throw ApplicationCopier.CopyStillOpen() }).run(options()))

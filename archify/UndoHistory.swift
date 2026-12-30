@@ -261,14 +261,16 @@ struct UndoStore {
     }
 
     /// Files a run had finished when Archify stopped. It may have listed them.
-    func addUnlisted(_ files: [FileSwap.Finished]) {
+    func addUnlisted(_ files: [FileSwap.Finished]) -> Bool {
         for (kind, files) in Dictionary(grouping: files, by: \.kind) {
             let listed = Set(records().filter { $0.kind == kind }.flatMap { items(of: $0.id, as: ShrunkFile.self) ?? [] }.map(\.identity))
             let missing = files.compactMap { file in ShrunkFile(path: file.path, stamp: file.new).map { (file: $0, freed: file.freed) } }
                 .filter { !listed.contains($0.file.identity) }
             let name = missing.count == 1 ? (missing[0].file.path as NSString).lastPathComponent : nil
-            add(UndoRecord(kind: kind, name: name, count: missing.count, size: missing.reduce(0) { $0 + $1.freed }), items: missing.map(\.file))
+            let record = UndoRecord(kind: kind, name: name, count: missing.count, size: missing.reduce(0) { $0 + $1.freed })
+            guard add(record, items: missing.map(\.file)) else { return false }
         }
+        return true
     }
 
     /// A move lands directly in this user’s Trash, never in a subfolder.

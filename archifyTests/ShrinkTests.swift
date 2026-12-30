@@ -956,6 +956,25 @@ final class ShrinkTests: XCTestCase {
         }
     }
 
+    func testInterruptedMergeRetriesSavingUndoWhenSpaceReturns() throws {
+        let contents = Self.random(1_500_000)
+        let first = try write("a", contents), second = try write("b", contents)
+        stopAfterTheExchange(second, first)
+        let store = store()
+        // Simulate a store that cannot accept an Undo record.
+        try Data().write(to: store.folder)
+        FileSwap.recover(writers: { [] }, undo: store)
+        XCTAssertEqual(data(second), contents)
+        try FileManager.default.removeItem(at: store.folder)
+        FileSwap.recover(writers: { [] }, undo: store)
+        FileSwap.recover(writers: { [] }, undo: store)
+        let record = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(store.records().count, 1)
+        XCTAssertEqual(store.undo(record, control: RunControl()).restored, 1)
+        XCTAssertEqual(data(second), contents)
+        XCTAssertEqual(try leftInWorkFolders(), [])
+    }
+
     func testRecoveryIgnoresOrdinaryFoldersNamedLikeTrash() throws {
         let store = store()
         for folder in [".Trashcan", ".Trash Backup", ".Trash/subfolder", ".Trashes/123/nested"] {

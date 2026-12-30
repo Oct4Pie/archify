@@ -444,7 +444,7 @@ final class FileSwap {
         settle(batch)
     }
 
-    private func settle(_ batch: [Swapped]) {
+    private func settle(_ batch: [Swapped], recoveringInto undo: UndoStore? = nil) {
         guard !batch.isEmpty else { return }
         // Everyone who could write to an original opened it before the swap.
         // Whoever isn't listed now is done writing, and what the file holds
@@ -457,9 +457,16 @@ final class FileSwap {
             isFinished ? file.kind.map { Finished(path: file.path, new: file.new, kind: $0, freed: file.freed) } : nil
         }
         if !listed.isEmpty { remember?(listed) }
+        // If the store is still unavailable after a restart, leave the
+        // interrupted exchange and its note together for the next retry.
+        let retry = !listed.isEmpty && undo?.addUnlisted(listed) == false
         var returned: [Swapped] = []
         for (file, isFinished) in zip(batch, finished) {
             if isFinished {
+                if retry, file.kind != nil {
+                    close(file.folder)
+                    continue
+                }
                 // Whatever is at the path now has all of it, and any change
                 // someone made since.
                 file.place.remove(file.waiting)
@@ -556,14 +563,13 @@ final class FileSwap {
     ) {
         for place in SwapFolder.abandoned() {
             let swap = FileSwap()
-            swap.remember = undo.addUnlisted
             swap.writers = writers
             swap.lastResort = lastResort
-            swap.recover(place)
+            swap.recover(place, undo: undo)
         }
     }
 
-    private func recover(_ place: SwapFolder) {
+    private func recover(_ place: SwapFolder, undo: UndoStore) {
         var batch: [Swapped] = []
         let writers = writers()
         place.removeOldNotes()
@@ -603,7 +609,7 @@ final class FileSwap {
             }
             close(folder)
         }
-        settle(batch)
+        settle(batch, recoveringInto: undo)
     }
 
     private static func keepingDate<Result>(of folder: Int32, _ body: () -> Result) -> Result {

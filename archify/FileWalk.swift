@@ -58,9 +58,16 @@ struct ShrinkRules {
 
     /// Whether a service syncs the item, because of a folder it is in.
     func isInSyncedFolder(_ path: String) -> Bool {
+        var markers: [String: Bool] = [:]
+        return isInSyncedFolder(path, markers: &markers)
+    }
+
+    /// Check each ancestor once per review. Start again after confirmation.
+    func isInSyncedFolder(_ path: String, markers: inout [String: Bool]) -> Bool {
         var folder = (path as NSString).deletingLastPathComponent
         while folder.count > 1, folder != home {
-            if holdsSyncMarker(folder) { return true }
+            if markers[folder] == nil { markers[folder] = holdsSyncMarker(folder) }
+            if markers[folder] == true { return true }
             folder = (folder as NSString).deletingLastPathComponent
         }
         return false

@@ -275,6 +275,14 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertNotNil(try warning("Plain", isInCloud: true))
     }
 
+    func testSyncStartingAboveAnItemChangesItsReview() throws {
+        let file = try write("Project/Work/notes", 10_000)
+        let before = try XCTUnwrap(SpaceContents.read(file.path))
+        XCTAssertEqual(SpaceContents.read(file.path), before)
+        try write("Project/.stfolder/marker", 10)
+        XCTAssertNotEqual(SpaceContents.read(file.path), before)
+    }
+
     func testRecognizedSyncFoldersWarnBelowDocuments() {
         for folder in ["Dropbox", "ownCloud", "OneDrive - Work"] {
             let warning = SpaceTrashRules.warning(

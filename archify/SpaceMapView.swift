@@ -1739,21 +1739,18 @@ final class SpaceMapViewModel: ObservableObject {
         isChecking = true
         show("Checking what will be moved…") { $0.isChecking }
         DispatchQueue.global(qos: .userInitiated).async {
-            let read = entries.map { entry in
-                (contents: SpaceContents.read(entry.path),
-                 isInCloud: FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: entry.path)),
-                 isSynced: ShrinkRules().isInSyncedFolder(entry.path))
-            }
+            var markers: [String: Bool] = [:]
+            let read = entries.map { SpaceContents.read($0.path, markers: &markers) }
             DispatchQueue.main.async {
                 self.isChecking = false
                 self.activity = nil
                 guard self.root === root else { return }
-                self.present(zip(entries, read).map { ($0.node, $0.path, $1.contents, $1.isInCloud, $1.isSynced) })
+                self.present(zip(entries, read).map { ($0.node, $0.path, $1) })
             }
         }
     }
 
-    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?, isInCloud: Bool, isSynced: Bool)]) {
+    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?)]) {
         let policy = TrashPolicy(allowedDirectories: Array(Set(
             entries.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().path }
         )))
@@ -1772,7 +1769,7 @@ final class SpaceMapViewModel: ObservableObject {
                 appPaths: (entry.contents?.applications ?? []).sorted(),
                 warning: entry.contents.flatMap {
                     SpaceTrashRules.warning(
-                        path: entry.path, isDirectory: entry.node.isDirectory, contents: $0, isInCloud: entry.isInCloud, isSynced: entry.isSynced
+                        path: entry.path, isDirectory: entry.node.isDirectory, contents: $0, isInCloud: $0.isInCloud, isSynced: $0.isSynced
                     )
                 }
             )
@@ -1812,9 +1809,10 @@ final class SpaceMapViewModel: ObservableObject {
         show("Moving to the Trash…") { $0.isRemoving }
         DispatchQueue.global(qos: .userInitiated).async {
             // Only what the review listed may move.
+            var markers: [String: Bool] = [:]
             let changed = paths.filter { path in
                 guard let expected = reviewed[path]?.contents else { return true }
-                return SpaceContents.read(path) != expected
+                return SpaceContents.read(path, markers: &markers) != expected
             }
             DispatchQueue.main.async {
                 self.move(paths.filter { !changed.contains($0) }, changed: changed, reviewed: reviewed, review: review)

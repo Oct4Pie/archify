@@ -766,6 +766,8 @@ struct SpaceContents: Equatable {
     /// Folders not on this Mac, so what is in them is unknown.
     var hasCloudFolders = false
     var hasCloudFiles = false
+    var isInCloud = false
+    var isSynced = false
     /// A folder in it has what sync services leave in the ones they sync.
     var hasSyncedFolders = false
     var isIncomplete = false
@@ -788,6 +790,11 @@ struct SpaceContents: Equatable {
 
     /// Nil when nothing is at `path`. Blocks while it reads.
     static func read(_ path: String) -> SpaceContents? {
+        var markers: [String: Bool] = [:]
+        return read(path, markers: &markers)
+    }
+
+    static func read(_ path: String, markers: inout [String: Bool]) -> SpaceContents? {
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }
         var contents: SpaceContents?
@@ -798,6 +805,8 @@ struct SpaceContents: Equatable {
             contents = SpaceScanner.contents(ofFile: path)
         }
         contents?.fileID = UInt64(info.st_ino)
+        contents?.isInCloud = FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: path))
+        contents?.isSynced = ShrinkRules().isInSyncedFolder(path, markers: &markers)
         contents?.add(Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)))
         return contents
     }

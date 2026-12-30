@@ -2068,6 +2068,11 @@ def unfinished_copy_advice(folder):
 
 
 def process_app(source_app, output_dir, args):
+    source = Path(source_app)
+    if source.suffix.lower() != ".app" or not source.is_dir():
+        Log.append(f"Input is not an application bundle: {source}")
+        return False
+
     Log.append(
         f"\nCreating a copy at {output_dir} "
         f"({os.path.basename(source_app)})"

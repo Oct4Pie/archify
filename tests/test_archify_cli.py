@@ -1454,6 +1454,23 @@ class ArchifyCLITests(unittest.TestCase):
             self.assertEqual(len(archify.get_architectures(str(copied))), 1)
             shutil.rmtree(output / app.name)
 
+    def test_non_apps_are_rejected_before_scanning(self):
+        folder = self.root / "Folder"
+        folder.mkdir()
+        file = self.root / "File.app"
+        file.touch()
+        output = self.make_output()
+        for source in (folder, file):
+            with self.subTest(source=source), \
+                 mock.patch.object(archify, "calculate_app_size", return_value=0) as size, \
+                 mock.patch.object(archify, "signature_state", return_value="unsigned") as signature:
+                status, messages = self.run_cli("-app", source, "-o", output, "-Ns")
+                self.assertEqual(status, 1)
+                self.assertIn("not an application bundle", messages)
+                size.assert_not_called()
+                signature.assert_not_called()
+        self.assertEqual(list(output.iterdir()), [])
+
     def test_refuses_untrusted_output_folder_before_writing_anything(self):
         output = self.root / "Output"
         output.mkdir()

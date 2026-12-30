@@ -232,12 +232,12 @@ struct HelperSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Archify Helper",
-                    subtitle: "A small administrator component handles only the protected app changes that macOS does not allow Archify to make directly."
+                    subtitle: "The helper can change apps in /Applications and move files they installed in /Library to the Trash."
                 )
 
                 ArchifyCard(
                     title: "Status",
-                    subtitle: "Only protected changes inside /Applications need administrator access.",
+                    subtitle: "Changes through the helper need administrator approval.",
                     systemImage: "heart.text.square"
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -278,7 +278,7 @@ struct HelperSettingsView: View {
                         } else if status == .notSetUp {
                             Divider()
                             HStack {
-                                Text("Set it up now so optimizing apps in /Applications doesn't stop to ask later.")
+                                Text("You can set up the helper now. macOS may still ask for your password when you change an app.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -675,11 +675,11 @@ struct HelperAccessSheet: View {
     private var intro: String {
         switch issue {
         case .needsApproval:
-            return "Archify uses a small helper to change apps in /Applications. macOS asks you to allow it once."
+            return "Archify uses a helper to change apps in /Applications and move files they installed in /Library to the Trash."
         case .fullDiskAccessNeeded:
             return "macOS protects notarized apps you've opened from changes by other software. "
                 + "To optimize them, remove their languages or uninstall them, Archify needs Full Disk Access. "
-                + "The protected app was left as it was. With this access, scans can also read folders macOS protects, such as other apps' data."
+                + "Check the results to see what changed. With this access, scans can also read folders macOS protects, such as other apps' data."
         case .unavailable(let message):
             return message
         }

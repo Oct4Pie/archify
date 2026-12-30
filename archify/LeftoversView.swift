@@ -97,7 +97,7 @@ struct LeftoversView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Cleanup",
-                subtitle: "Remove files you don't need: data from apps you removed, old installers, and files your apps and tools can make again.",
+                subtitle: "Review leftover files, installers, developer files, caches and logs.",
                 tone: UtilityType.leftovers.tone
             )
 
@@ -333,11 +333,11 @@ struct LeftoversView: View {
         let count = viewModel.developerFiles.count
         return ArchifyCard(
             title: count == 1 ? "1 developer folder" : "\(count) developer folders",
-            subtitle: "\(FootprintFormat.size(viewModel.developerFiles.reduce(0) { $0 + ($1.size ?? 0) })) in total. Tools download or build these again when they need them.",
+            subtitle: "\(FootprintFormat.size(viewModel.developerFiles.reduce(0) { $0 + ($1.size ?? 0) })) in total. Keep any archives you need. Tools can rebuild many of the other files.",
             systemImage: "hammer"
         ) {
             if viewModel.developerFiles.isEmpty {
-                ArchifyEmptyState(title: "No developer files found", message: "None of the developer tools Archify knows about has files to remove.", systemImage: "checkmark.circle")
+                ArchifyEmptyState(title: "No developer files found", message: "Archify found no matches in the folders it could check.", systemImage: "checkmark.circle")
             } else {
                 ArchifyRowList(data: viewModel.developerFiles, fills: true) { file in
                     developerRow(file)
@@ -388,12 +388,12 @@ struct LeftoversView: View {
     private var cachesCard: some View {
         let count = viewModel.caches.count
         return ArchifyCard(
-            title: count == 1 ? "1 app keeps files it can make again" : "\(count) apps keep files they can make again",
-            subtitle: "\(FootprintFormat.size(viewModel.size(of: .caches))) in total. Look closely at the marked ones. Some may hold more than an app can make again.",
+            title: count == 1 ? "1 group of caches and logs" : "\(count) groups of caches and logs",
+            subtitle: "\(FootprintFormat.size(viewModel.size(of: .caches))) available to select. Check the marked items. Some files may be the only copy.",
             systemImage: LeftoversViewModel.Kind.caches.systemImage
         ) {
             if viewModel.caches.isEmpty {
-                ArchifyEmptyState(title: "No caches found", message: "No app keeps 1 MB or more of files it can make again.", systemImage: "checkmark.circle")
+                ArchifyEmptyState(title: "No caches found", message: "Archify found no matching groups of 1 MB or more.", systemImage: "checkmark.circle")
             } else {
                 ArchifyRowList(data: viewModel.caches, fills: true) { cacheRow($0) }
             }
@@ -484,8 +484,8 @@ final class LeftoversViewModel: ObservableObject {
             switch self {
             case .leftovers: return "Find files from apps you removed"
             case .installers: return "Find installers you no longer need"
-            case .developer: return "Find files developer tools can make again"
-            case .caches: return "Find files your apps can make again"
+            case .developer: return "Find developer files"
+            case .caches: return "Find caches and logs"
             }
         }
 

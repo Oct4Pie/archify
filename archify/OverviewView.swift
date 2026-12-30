@@ -723,7 +723,7 @@ struct OverviewView: View {
             return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title), for you to pick"
         case .developer:
             let number = leftovers.developerFiles.count + leftovers.caches.count
-            return number == 0 ? "None" : "\(count(number, "app or tool", "apps and tools")), remade when needed"
+            return number == 0 ? "None found" : count(number, "item", "items")
         case .leftovers:
             let parts = [
                 leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "removed app", "removed apps"),
@@ -858,7 +858,7 @@ private struct FreeUpSheet: View {
                 ? "1 thing you picked on the Cleanup page isn't included, as it needs a closer look there."
                 : "\(plan.leftOut) things you picked on the Cleanup page aren't included, as they need a closer look there.")
         }
-        parts.append("Anything that changed or is in use by then is left alone.")
+        parts.append("Close apps that might use these files before you start.")
         return parts.joined(separator: " ")
     }
 

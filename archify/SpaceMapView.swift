@@ -1832,9 +1832,17 @@ final class SpaceMapViewModel: ObservableObject {
             users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }),
             // Also one without a window, or a tool that isn't in an app.
             check: { paths in
-                Dictionary(uniqueKeysWithValues: paths.filter { OpenFiles.isRunning(in: $0, patience: 1) }.map {
-                    ($0, "A program in it is running. Quit it and try again.")
-                })
+                var refused: [String: String] = [:]
+                for path in paths {
+                    if OpenFiles.isRunning(in: path, patience: 1) {
+                        refused[path] = "A program in it is running. Quit it and try again."
+                    } else if let item = reviewed[path], item.node.isDirectory,
+                              SpaceContents.read(path) != item.contents {
+                        // An app can save a document while quitting.
+                        refused[path] = ReviewedItem.changedMessage
+                    }
+                }
+                return refused
             }
         ) { summary in
             let moved = summary.moved.compactMap { reviewed[$0.path]?.node }

@@ -2245,7 +2245,7 @@ def process_apps(app_dirs, args):
         return 1
 
     LDID = ""
-    if not args.no_sign:
+    if not args.no_sign and not args.codesign:
         LDID = find_compatible_ldid(args.ldid)
         if args.ldid and not LDID:
             Log.append(

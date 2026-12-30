@@ -1165,6 +1165,15 @@ class ArchifyCLITests(unittest.TestCase):
         status, _ = self.run_cli("-app", self.make_app(), "-arch", "arm46")
         self.assertEqual(status, 1)
 
+    def test_codesign_does_not_look_for_ldid(self):
+        app = self.make_signed_app(tool="/bin/ls")
+        output = self.make_output()
+        with mock.patch.object(archify, "find_compatible_ldid", return_value=None) as find:
+            status, messages = self.run_cli("-app", app, "-o", output, "-cs")
+        self.assertEqual(status, 0, messages)
+        find.assert_not_called()
+        self.assertNotIn("ldid", messages.lower())
+
     def test_failed_signing_leaves_no_copy(self):
         app = self.make_signed_app(tool="/bin/ls")
         output = self.make_output()

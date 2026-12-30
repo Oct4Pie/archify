@@ -1275,7 +1275,8 @@ final class ShrinkTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(atPath: store.folder.path)
         XCTAssertEqual(files.count, UndoStore.maximumCount)
         XCTAssertEqual(info(store.folder.path).st_mode & 0o777, 0o700)
-        XCTAssertEqual(info(store.folder.path + "/" + files[0]).st_mode & 0o777, 0o600)
+        let first = try XCTUnwrap(files.first)
+        XCTAssertEqual(info(store.folder.path + "/" + first).st_mode & 0o777, 0o600)
     }
 
     // MARK: Caches

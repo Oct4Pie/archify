@@ -265,6 +265,9 @@ struct Trasher {
             if let reviewed, reviewed[path]?.matches(path) != true {
                 return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
             }
+            if path.lowercased().hasSuffix(".app"), OpenFiles.isRunning(in: path, patience: 0) {
+                return TrashOutcome(path: path, trashedPath: nil, error: ApplicationThinner.runningMessage)
+            }
             // Read first: the Trash may be closed to launchctl and Archify.
             let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
             do {

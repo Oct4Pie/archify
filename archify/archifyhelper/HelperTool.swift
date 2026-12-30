@@ -462,6 +462,10 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
            !label.lowercased().hasPrefix("com.apple.") {
             jobTarget = (isDaemon ? "system/" : "gui/\(uid)/") + label
         }
+        if case .application = kind, OpenFiles.isRunning(in: target.path, patience: 0) {
+            reply(false, ApplicationThinner.runningMessage)
+            return
+        }
         let outcome = SecureTrashMover().move(target, toTrashOfUser: uid, homeDirectory: home)
         switch outcome {
         case .moved(let trashedPath):

@@ -130,6 +130,32 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertEqual(policy.refusal(for: locked.path), .needsAdministrator)
     }
 
+    func testAnAppWithABackgroundProgramCannotMove() throws {
+        let app = applications.appendingPathComponent("Tool.app")
+        try makeDirectory(app)
+        let program = app.appendingPathComponent("Background")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/cat"), to: program)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", program.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+        let pipe = Pipe(), child = Process()
+        child.executableURL = program
+        child.standardInput = pipe
+        try child.run()
+        defer {
+            pipe.fileHandleForWriting.closeFile()
+            child.waitUntilExit()
+        }
+        XCTAssertTrue(OpenFiles.isRunning(in: app.path))
+        let manager = RecordingFileManager()
+        let result = Trasher(policy: policy, fileManager: manager).moveToTrash([app.path])
+        XCTAssertFalse(result[0].succeeded)
+        XCTAssertTrue(manager.trashed.isEmpty)
+    }
+
     func testOnlyTheItemThatWasReviewedMoves() throws {
         let manager = RecordingFileManager()
         var paths: [String: String] = [:]

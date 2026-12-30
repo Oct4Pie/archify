@@ -255,7 +255,10 @@ struct UndoStore {
         return items
     }
 
-    func remove(_ id: UUID) { try? FileManager.default.removeItem(at: url(id)) }
+    @discardableResult
+    func remove(_ id: UUID) -> Bool {
+        unlink(url(id).path) == 0 || errno == ENOENT
+    }
 
     /// Forgets what went to the Trash once none of it is there anymore.
     func removeEmptied() {
@@ -338,7 +341,7 @@ struct UndoStore {
         func finish<Item: Encodable>(_ left: [Item], size: UInt64) {
             summary.wasCanceled = control.isCanceled
             guard !left.isEmpty else {
-                remove(record.id)
+                if !remove(record.id) { summary.problems.append("Archify couldn't remove this entry from Undo.") }
                 return
             }
             // If this can't be saved, the old list stays. What is back

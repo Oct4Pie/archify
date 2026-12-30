@@ -987,6 +987,21 @@ final class ShrinkTests: XCTestCase {
         XCTAssertTrue(TransparentCompression.isCompressed(atPath: second))
     }
 
+    func testUndoReportsARecordItCannotRemove() throws {
+        let path = try write("a", Self.text(1_000))
+        let file = try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        let store = store(), record = UndoRecord(kind: .compress, name: "a", count: 1, size: 9)
+        XCTAssertTrue(store.add(record, items: [file]))
+        try write("a", Data("changed".utf8))
+        XCTAssertEqual(chmod(store.folder.path, 0o500), 0)
+        defer { chmod(store.folder.path, 0o700) }
+
+        let summary = store.undo(record, control: RunControl())
+        XCTAssertEqual(summary.skipped, 1)
+        XCTAssertEqual(summary.problems.count, 1)
+        XCTAssertEqual(store.records(), [record])
+    }
+
     func testADamagedUndoListIsReportedAndKept() throws {
         let store = store()
         for kind in [UndoRecord.Kind.trash, .merge] {

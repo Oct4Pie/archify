@@ -14,7 +14,7 @@ final class UndoViewModel: ObservableObject {
     @Published private(set) var undoing: UndoRecord?
     @Published private(set) var progress = 0.0
     @Published private(set) var result: (record: UndoRecord, summary: UndoSummary)?
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: (title: String, message: String)?
     /// A record to confirm, with the space undoing it uses, and what has to
     /// be free for that.
     @Published var asked: (record: UndoRecord, used: UInt64, free: UInt64)?
@@ -61,7 +61,7 @@ final class UndoViewModel: ObservableObject {
                 let problem = "This needs \(FootprintFormat.size(space.needed)) of free space while it works, and only \(FootprintFormat.size(space.free)) is free."
                 DispatchQueue.main.async {
                     control.finish()
-                    self.problem = problem
+                    self.problem = ("Not enough space", problem)
                     self.undoing = nil
                 }
                 return
@@ -90,8 +90,10 @@ final class UndoViewModel: ObservableObject {
     func forget(_ forgotten: [UndoRecord]) {
         guard undoing == nil else { return }
         let store = UndoStore()
-        forgotten.forEach { store.remove($0.id) }
-        records.removeAll { record in forgotten.contains { $0.id == record.id } }
+        let removed = Set(forgotten.filter { store.remove($0.id) }.map(\.id))
+        records.removeAll { removed.contains($0.id) }
+        problem = removed.count == forgotten.count ? nil
+            : ("Couldn't clear Undo", "Archify couldn't remove every entry you chose. The rest are still listed.")
     }
 
     func dismissResult() { result = nil }
@@ -106,7 +108,7 @@ struct UndoView: View {
         ArchifyPage {
             ArchifyPageHeader(title: "Undo", subtitle: "Take back what Archify moved, merged, or compressed.")
             if let problem = model.problem {
-                ArchifyNotice(title: "Not enough space", message: problem, kind: .warning, onDismiss: model.dismissProblem)
+                ArchifyNotice(title: problem.title, message: problem.message, kind: .warning, onDismiss: model.dismissProblem)
             }
             if let result = model.result { notice(result.record, result.summary) }
             if let record = model.undoing {

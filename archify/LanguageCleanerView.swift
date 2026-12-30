@@ -43,7 +43,7 @@ struct LanguageCleanerView: View {
             } else {
                 resultNotices
 
-                if viewModel.apps.isEmpty {
+                if viewModel.apps.isEmpty && (viewModel.progress < 1 || viewModel.scanWasStopped) {
                     introCard
                 } else if summaries.isEmpty {
                     ArchifyNotice(
@@ -118,7 +118,7 @@ struct LanguageCleanerView: View {
                 tone: UtilityType.langCleaner.tone
             )
 
-            if !viewModel.apps.isEmpty {
+            if !viewModel.apps.isEmpty || (viewModel.progress == 1 && !viewModel.scanWasStopped) {
                 Button {
                     viewModel.scanForAppsAndLanguages()
                 } label: {

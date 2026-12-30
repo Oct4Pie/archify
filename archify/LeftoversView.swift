@@ -640,9 +640,15 @@ final class LeftoversViewModel: ObservableObject {
     }
 
     private static func cacheScanner() -> AppCacheScanner {
-        AppCacheScanner(
+        // The copy macOS would open may not be the one using these files.
+        var running: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            if let id = app.bundleIdentifier, let path = app.bundleURL?.path { running[id.lowercased()] = path }
+        }
+        return AppCacheScanner(
             includesContainers: SpaceMapViewModel.checkFullDiskAccess(),
             appPath: { name in
+                if let path = running[name.lowercased()] { return path }
                 if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return app.path }
                 let path = "/Applications/\(name).app"
                 return !name.contains("/") && FileManager.default.fileExists(atPath: path) ? path : nil
@@ -825,8 +831,11 @@ final class LeftoversViewModel: ObservableObject {
                     refuse(Array(builds), "Xcode or a build is running now.")
                 }
             case .caches:
+                let running = Set(NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.compactMap { $0.bundleIdentifier?.lowercased() })
                 for cache in caches where !Set(cache.paths).isDisjoint(with: paths) {
-                    if let app = cache.appPath, RunningApplications.isRunning(app) {
+                    let id = cache.appPath.flatMap { ApplicationBundleInfo.infoDictionary(ofApplication: $0)?["CFBundleIdentifier"] as? String }
+                    if running.contains(cache.id.lowercased()) || id.map({ running.contains($0.lowercased()) }) == true
+                        || cache.appPath.map(RunningApplications.isRunning) == true {
                         refuse(cache.paths, "\(cache.name) is open now.")
                     }
                 }

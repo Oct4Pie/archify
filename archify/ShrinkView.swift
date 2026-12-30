@@ -404,7 +404,7 @@ struct DuplicatesView: View {
         return HStack(alignment: .top, spacing: 10) {
             Button { model.setSelected(group.id, !isSelected) } label: { ArchifySelectionMark(isSelected: isSelected) }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Merge \(group.files.count.formatted()) copies of \(group.name), frees \(FootprintFormat.size(group.savings))")
+                .accessibilityLabel("Merge \(group.copies.count.formatted()) \(group.copies.count == 1 ? "copy" : "copies") of \(group.name), frees \(FootprintFormat.size(group.savings))")
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
                 .padding(.top, 13)
             ArchifyDisclosure(isExpanded: Binding(
@@ -426,6 +426,7 @@ struct DuplicatesView: View {
                             }
                             .buttonStyle(.link)
                             .font(.caption)
+                            .accessibilityLabel("Show \(file.path.abbreviatedPath) in Finder")
                         }
                     }
                     if group.files.count > 50 {

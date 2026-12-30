@@ -304,6 +304,16 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).copyCount, 1)
     }
 
+    func testAnOutsideLinkAndCloneDoNotDiscountUnrelatedFiles() throws {
+        let file = try write("chosen/shared.bin", 300_000)
+        let other = try write("chosen/own.bin", 100_000)
+        XCTAssertEqual(link(file.path, root.path + "/link.bin"), 0)
+        XCTAssertEqual(clonefile(file.path, root.path + "/clone.bin", 0), 0)
+        let chosen = try XCTUnwrap(SpaceContents.read(root.path + "/chosen"))
+        XCTAssertEqual(chosen.shared, try XCTUnwrap(SpaceContents.read(file.path)).size)
+        XCTAssertEqual(chosen.freed, try XCTUnwrap(SpaceContents.read(other.path)).size)
+    }
+
     func testOtherDisksWithAMacOnThem() {
         func kind(_ path: String) -> SpaceKind { SpaceKind.ofRoot("/Volumes/Old Mac" + path) }
         XCTAssertEqual(kind("/System/Library"), .system)

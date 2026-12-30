@@ -388,8 +388,14 @@ final class SpaceScanner {
         condition.lock()
         defer { condition.unlock() }
         var contents = contents
+        var sharedClones = Set<FileIdentity>()
         for copies in [linkedFiles, clonedFiles] {
-            for copy in copies.values where copy.found < copy.total { contents.shared += copy.entry.size }
+            for copy in copies.values where copy.found < copy.total {
+                // Both a hard link and a clone can point to the same storage.
+                if copy.entry.clones > 1, copy.entry.cloneID != 0,
+                   !sharedClones.insert(FileIdentity(device: copy.device, file: copy.entry.cloneID)).inserted { continue }
+                contents.shared += copy.entry.size
+            }
         }
         return contents
     }

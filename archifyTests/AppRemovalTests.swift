@@ -367,6 +367,17 @@ final class InstallerScannerTests: XCTestCase {
         XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Arc-1.2.3-universal.dmg", appNames: ["Arc"]), "Arc")
     }
 
+    func testAnInstallerWithAnotherLinkDoesNotPromiseFreeSpace() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("Tool.dmg")
+        try Data(repeating: 1, count: 120_000).write(to: file)
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("kept"))
+        let found = InstallerScanner(roots: [root]).installers(installedAppNames: [])
+        XCTAssertEqual(found.first?.size, 0)
+    }
+
     func testFindsInstallersInTheRootAndOneFolderDown() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("InstallerScannerTests-\(UUID().uuidString)", isDirectory: true)

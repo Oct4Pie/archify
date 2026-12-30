@@ -666,7 +666,7 @@ struct InstallerScanner {
     }
 
     func installers(installedAppNames: [String]) -> [InstallerFile] {
-        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .totalFileAllocatedSizeKey, .contentModificationDateKey, .isDirectoryKey]
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .contentModificationDateKey]
         let scanner = AppFootprintScanner(lastUsedDate: { _ in nil })
         var result: [InstallerFile] = []
         for directory in directories() {
@@ -677,10 +677,7 @@ struct InstallerScanner {
             )) ?? []
             for url in entries where Self.extensions.contains(url.pathExtension.lowercased()) {
                 guard let values = try? url.resourceValues(forKeys: keys), values.isSymbolicLink != true else { continue }
-                // Some installer packages are folders.
-                let size = values.isDirectory == true
-                    ? scanner.measure(path: url.path).size ?? 0
-                    : UInt64(values.totalFileAllocatedSize ?? 0)
+                let size = scanner.measure(path: url.path).size ?? 0
                 result.append(
                     InstallerFile(
                         path: url.path,

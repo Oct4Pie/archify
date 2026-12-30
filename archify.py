@@ -1814,11 +1814,14 @@ def open_and_quit_app(app_path, open_time=10.0, quit_time=10.0):
         try:
             started = bool(processes_in(app_path)) or started
             end_processes(app_path, quit_time)
-        except CopyStillOpen:
+        except (CopyStillOpen, OSError):
             started = False
         if started:
             raise
         raise StoppedWhileOpen(*interruption.args) from None
+    except OSError as error:
+        # The process list or the log may fail while the copy is running.
+        raise CopyStillOpen(f"Couldn't tell if the copy quit: {error}") from error
 
 
 def end_processes(app_path, quit_time):

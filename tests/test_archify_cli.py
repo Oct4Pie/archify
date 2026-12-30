@@ -561,6 +561,25 @@ class ArchifyCLITests(unittest.TestCase):
         (hidden,) = output.iterdir()
         self.assertTrue(hidden.name.startswith(".archify-copy-"))
 
+    def test_keeps_the_copy_when_checking_for_processes_fails(self):
+        app = self.make_app()
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                output = self.root / str(interrupted)
+                output.mkdir()
+                errors = [OSError("could not start ps")]
+                expected = archify.CopyStillOpen
+                if interrupted:
+                    errors.insert(0, KeyboardInterrupt(signal.SIGINT))
+                    expected = archify.StoppedWhileOpen
+                with mock.patch.object(archify, "OPEN", "/usr/bin/true"), \
+                        mock.patch.object(archify, "processes_in", side_effect=errors), \
+                        self.assertRaises(expected) as caught:
+                    archify.duplicate_app(app, output, archify.open_and_quit_app)
+                (folder,) = output.iterdir()
+                self.assertEqual(folder.resolve(), caught.exception.folder)
+                self.assertTrue((folder / app.name).is_dir())
+
     def test_quits_only_what_it_started_and_never_by_force(self):
         app = self.make_app()
         runner = app / "Contents" / "MacOS" / "Runner"

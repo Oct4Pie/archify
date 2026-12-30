@@ -166,7 +166,7 @@ struct SpaceMapView: View {
                 HStack(spacing: 12) {
                     ArchifyNotice(
                         title: "macOS may ask before Archify looks in some folders",
-                        message: "To skip the questions and see everything, turn on Archify in Full Disk Access, then open Archify again.",
+                        message: "To let Archify read more folders, turn it on in Full Disk Access, then reopen it.",
                         kind: .info
                     )
                     Button("Open Full Disk Access") {
@@ -288,7 +288,7 @@ struct SpaceMapView: View {
 
     private func emptyFolder(_ folder: SpaceNode) -> some View {
         ArchifyEmptyState(
-            title: "Nothing here takes up space",
+            title: folder.isIncomplete ? "Couldn’t read everything here" : "Nothing here takes up space",
             message: folder.isIncomplete
                 ? "macOS doesn't let Archify read this folder. Turning on Archify in Full Disk Access may help."
                 : folder.fileCount > 0 || folder.cloudFolderCount > 0

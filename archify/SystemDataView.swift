@@ -65,7 +65,7 @@ struct SystemDataView: View {
         if report.isIncomplete {
             ArchifyNotice(
                 title: "Some folders couldn't be read",
-                message: "Turn on Archify in Full Disk Access, then open Archify again, to see all of it.",
+                message: "Full Disk Access may let Archify read more folders. Reopen Archify after you turn it on.",
                 kind: .info
             )
         }

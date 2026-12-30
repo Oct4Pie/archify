@@ -17,7 +17,7 @@ struct LeftoversView: View {
         ArchifyPage(fillsHeight: showsActionBar) {
             header
 
-            Picker("", selection: $viewModel.kind) {
+            Picker("Cleanup category", selection: $viewModel.kind) {
                 ForEach(LeftoversViewModel.Kind.allCases, id: \.self) { kind in
                     Text(kind.title).tag(kind)
                 }

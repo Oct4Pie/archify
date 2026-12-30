@@ -35,38 +35,49 @@ struct KeptVersions {
         self.file = file
     }
 
-    private func read() -> [KeptVersion] {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([KeptVersion].self, from: $0) } ?? []
+    private func read() throws -> [KeptVersion] {
+        do {
+            return try JSONDecoder().decode([KeptVersion].self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
-    private func change(_ update: (inout [KeptVersion]) -> Void) {
+    @discardableResult
+    private func change(_ update: (inout [KeptVersion]) -> Void, then finish: () -> Bool = { true }) -> Bool {
         Self.lock.lock()
-        var versions = read()
+        defer { Self.lock.unlock() }
+        // Don't overwrite an unreadable list. The swap notes allow a retry.
+        guard var versions = try? read() else { return false }
         update(&versions)
         try? FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
-        try? JSONEncoder().encode(versions).write(to: file, options: .atomic)
+        guard (try? JSONEncoder().encode(versions).write(to: file, options: .atomic)) != nil else { return false }
         chmod(file.path, 0o600)
-        Self.lock.unlock()
-        NotificationCenter.default.post(name: Self.changed, object: nil)
+        return finish()
     }
 
-    func add(_ place: String, of original: String) {
-        guard let identity = FileIdentity(path: place) else { return }
-        change { versions in
+    /// Record the destination before moving. Until the move succeeds the
+    /// file and its original note stay together for the next recovery.
+    func add(_ source: String, at place: String, of original: String, move: () -> Bool) -> Bool {
+        guard let identity = FileIdentity(path: source) else { return false }
+        return change({ versions in
             versions.removeAll { $0.identity == identity }
             versions.append(KeptVersion(original: original, place: place, identity: identity, date: Date()))
-        }
+        }, then: move)
     }
 
-    func remove(_ version: KeptVersion) { change { $0.removeAll { $0.identity == version.identity } } }
+    func remove(_ version: KeptVersion) {
+        change { $0.removeAll { $0.identity == version.identity } }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
 
     /// Newest first, without those someone moved or deleted.
     func all() -> [KeptVersion] {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        return read().filter { version in
+        return ((try? read()) ?? []).filter { version in
             UndoStore.isOnMissingDisk(version.place, version.identity) || FileIdentity(path: version.place) == version.identity
         }.reversed()
     }
@@ -476,18 +487,34 @@ final class FileSwap {
         // A name can be too long already.
         let short = "Recovered \(UUID().uuidString)" + (type.isEmpty || type.count > 20 ? "" : "." + type)
         let names = ["Recovered \(file.name)"] + (2...99).map { "Recovered \($0) \(file.name)" } + [short]
-        for name in names where renameatx_np(AT_FDCWD, file.original, file.folder, name, UInt32(RENAME_EXCL)) == 0 {
-            file.place.forget(file.waiting)
-            KeptVersions().add((file.path as NSString).deletingLastPathComponent + "/" + name, of: file.path)
-            return "“\(file.name)” was saved at the same moment. The other version is next to it, as “\(name)”."
+        let list = KeptVersions()
+        defer { NotificationCenter.default.post(name: KeptVersions.changed, object: nil) }
+        if let parent = ApplicationThinner.realPath(ofFileDescriptor: file.folder) {
+            for name in names {
+                var info = stat()
+                guard fstatat(file.folder, name, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { continue }
+                var collision = false
+                let moved = list.add(file.original, at: parent + "/" + name, of: file.path) {
+                    if renameatx_np(AT_FDCWD, file.original, file.folder, name, UInt32(RENAME_EXCL)) == 0 { return true }
+                    collision = errno == EEXIST
+                    return false
+                }
+                if moved {
+                    file.place.forget(file.waiting)
+                    return "“\(file.name)” was saved at the same moment. The other version is at \(parent)/\(name)."
+                }
+                if !collision { break }
+            }
         }
         // Its folder can't be used anymore.
-        if renamex_np(file.original, lastResort + "/" + short, UInt32(RENAME_EXCL)) == 0 {
+        let rescue = lastResort + "/" + short
+        if list.add(file.original, at: rescue, of: file.path, move: {
+            renamex_np(file.original, rescue, UInt32(RENAME_EXCL)) == 0
+        }) {
             file.place.forget(file.waiting)
-            KeptVersions().add(lastResort + "/" + short, of: file.path)
             return "“\(file.name)” was saved at the same moment. The other version is in your home folder, as “\(short)”."
         }
-        KeptVersions().add(file.original, of: file.path)
+        _ = list.add(file.original, at: file.original, of: file.path) { true }
         return "“\(file.name)” was saved at the same moment. The other version is at \(file.original)."
     }
 

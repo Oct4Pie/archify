@@ -336,6 +336,26 @@ final class ShrinkTests: XCTestCase {
         }
     }
 
+    func testRecoveryCanRetryWhenTheKeptVersionsListCannotBeSaved() throws {
+        let contents = Self.random(1_500_000)
+        let first = try write("source", contents), second = try write("original", contents)
+        let file = open(second, O_RDWR)
+        stopAfterTheExchange(second, first)
+        XCTAssertEqual(pwrite(file, "EDIT", 4, 0), 4)
+        close(file)
+        try Data("new".utf8).write(to: URL(fileURLWithPath: second))
+        let list = KeptVersions().file
+        try FileManager.default.createDirectory(at: list, withIntermediateDirectories: false)
+        FileSwap.recover(writers: { [] }, lastResort: home)
+        try FileManager.default.removeItem(at: list)
+        FileSwap.recover(writers: { [] }, lastResort: home)
+        XCTAssertEqual(data(second), Data("new".utf8))
+        let kept = try XCTUnwrap(KeptVersions().all().first)
+        XCTAssertEqual(kept.original, second)
+        XCTAssertEqual(data(kept.place)?.prefix(4), Data("EDIT".utf8))
+        XCTAssertEqual(try leftInWorkFolders(), [])
+    }
+
     func testAStopWithoutASaveLeavesTheNewFile() throws {
         let contents = Self.random(1_500_000)
         let first = try write("a", contents), second = try write("Folder/b", contents)

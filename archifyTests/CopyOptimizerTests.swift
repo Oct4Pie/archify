@@ -177,6 +177,37 @@ final class CopyOptimizerTests: XCTestCase {
         XCTAssertEqual(registry.paths, [])
     }
 
+    /// Runs only a test program, which exits as soon as its input closes.
+    private func backgroundProgram(in folder: String, input: Pipe) throws -> Process {
+        let program = folder + "/Background"
+        try FileManager.default.copyItem(atPath: "/bin/cat", toPath: program)
+        try sign(program)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: program)
+        process.standardInput = input
+        try process.run()
+        XCTAssertTrue(OpenFiles.isRunning(in: folder))
+        return process
+    }
+
+    func testFailedPreparationKeepsTheCopyWhileItsBackgroundProgramRuns() throws {
+        let input = Pipe()
+        var child: Process?
+        defer {
+            input.fileHandleForWriting.closeFile()
+            child?.waitUntilExit()
+        }
+        var staged = ""
+        XCTAssertThrowsError(try ApplicationCopier().copyApplication(
+            from: app.path, toDirectory: output.path, prepare: { copy in
+                staged = copy
+                child = try self.backgroundProgram(in: copy, input: input)
+                throw CopyOptimizer.Failure(message: "Stopped")
+            }
+        )) { XCTAssertTrue($0 is ApplicationCopier.CopyStillOpen) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged + "/Contents/Info.plist"))
+    }
+
     func testACopyThatIsStillOpenIsNotDeleted() throws {
         try sign(app.path)
         XCTAssertThrowsError(try optimizer(openOnce: { _ in throw ApplicationCopier.CopyStillOpen() }).run(options()))

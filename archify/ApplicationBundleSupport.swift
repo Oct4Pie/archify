@@ -292,9 +292,12 @@ struct ApplicationCopier {
 
         do {
             try prepare?(stagedURL.path)
-        } catch let error as CopyStillOpen {
+            // The main app can quit before a program it started.
+            if OpenFiles.isRunning(in: stagingURL.path) { throw CopyStillOpen() }
+        } catch {
+            guard error is CopyStillOpen || OpenFiles.isRunning(in: stagingURL.path) else { throw error }
             keepsStaging = true
-            throw error
+            throw CopyStillOpen()
         }
         // Moving a folder to another parent needs write permission on the
         // folder itself, which some apps don't give their owner. Lend it

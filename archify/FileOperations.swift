@@ -114,7 +114,8 @@ struct CopyOptimizer {
             throw Failure(message: "The app that is there now couldn't be moved to the Trash, so it was kept. \(outcome.error ?? "")")
         }
         let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: size)
-        let item = TrashedItem(original: path, trashed: trashed, size: size)
+        // Replace doesn't add to the Trash counter, so Undo mustn't subtract from it.
+        let item = TrashedItem(original: path, trashed: trashed)
         if let item, undo.add(record, items: [item]) {
             log("Moved the app that was there to the Trash.")
         } else {

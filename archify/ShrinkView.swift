@@ -384,7 +384,7 @@ struct DuplicatesView: View {
                 ArchifyCard {
                     ArchifyEmptyState(
                         title: "No duplicates to merge",
-                        message: "No files of 1 MB or more in \(SpaceFormat.location(model.root + "/x")) are identical, or they share their storage already.",
+                        message: "Archify found no files of 1 MB or more that it could merge in \(SpaceFormat.location(model.root + "/x")).",
                         systemImage: "checkmark.circle"
                     )
                 }
@@ -523,10 +523,10 @@ final class FoldersViewModel: ObservableObject {
                 self.scan([path]) { found in
                     guard let folder = found.first else {
                         self.problem = (
-                            "“\((path as NSString).lastPathComponent)” has nothing to gain",
+                            "Nothing to compress in “\((path as NSString).lastPathComponent)”",
                             self.unread.contains { $0 == path || $0.hasPrefix(path + "/") }
-                                ? "Archify couldn't read all of it. The files it could read are compressed already, or changed in the last 30 days."
-                                : "Its files are compressed already, or changed in the last 30 days."
+                                ? "Archify couldn’t read the whole folder. It found less than 1 MB to save in the files it could check."
+                                : "Archify found less than 1 MB to save in this folder."
                         )
                         return
                     }
@@ -688,7 +688,7 @@ struct FoldersView: View {
             points: [
                 ("doc.text", "Files stay files", "This isn't a zip. macOS unpacks a file as an app reads it, the way it does for its own apps."),
                 ("clock", "Only files you left alone", "Archify picks files unchanged for 30 days, because compressed files open a little slower. A file you change goes back to full size."),
-                ("photo", "Photos, music, and videos stay out", "They are compressed already. Text, code, and data gain the most.")
+                ("photo", "Common media formats are skipped", "Many photos, songs and videos are already compressed. Text and code tend to compress well.")
             ],
             action: "Scan Your Home Folder",
             start: { model.scan() },
@@ -701,13 +701,13 @@ struct FoldersView: View {
         if model.folders.isEmpty {
             if model.summary == nil {
                 ArchifyCard {
-                    ArchifyEmptyState(title: "Nothing to compress", message: "The files Archify could read are compressed already, or changed in the last 30 days.", systemImage: "checkmark.circle")
+                    ArchifyEmptyState(title: "Nothing to compress", message: "Archify found no folder likely to save at least 1 MB. It skips files changed in the last 30 days.", systemImage: "checkmark.circle")
                 }
             }
         } else {
             ArchifyCard(
                 title: "About \(FootprintFormat.size(model.savings)) to gain",
-                subtitle: "Measured on some files of every kind, so the result can differ a little. Your Library, apps, and folders Archify knows are synced aren't included."
+                subtitle: "Based on a sample of files. Actual savings may differ. Your Library, apps, and folders Archify knows are synced aren't included."
             ) {
                 ArchifyRowList(data: model.folders, fills: true) { row($0) }
             }

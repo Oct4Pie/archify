@@ -810,7 +810,10 @@ private struct FreeUpSheet: View {
     @State private var expanded: Part?
     @Environment(\.dismiss) private var dismiss
 
-    private var chosen: Set<Part> { Set(Self.parts.filter { !skipped.contains($0) && plan.size($0, in: Set(Self.parts)) > 0 }) }
+    private var chosen: Set<Part> {
+        let offered = Set(Self.parts.filter { !skipped.contains($0) })
+        return offered.filter { plan.size($0, in: offered) > 0 }
+    }
 
     /// Skipping one part can add to another, so each size is the one it has
     /// with what is picked now.

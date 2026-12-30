@@ -1047,7 +1047,8 @@ final class ApplicationsViewModel: ObservableObject {
                     footprint.items.removeAll { moved.contains($0.path) }
                     return footprint
                 })
-            self.selectedItems.subtract(moved)
+            // Data left behind after its app moved no longer has a row to select.
+            self.selectedItems.formIntersection(self.footprints.flatMap { $0.items.map(\.path) })
             self.lastSummary = summary
             self.isRemoving = false
         }

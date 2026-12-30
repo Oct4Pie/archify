@@ -308,10 +308,12 @@ final class OverviewModel: ObservableObject {
         let open = RunningApplications.runningAppPaths(in: picked.map(\.0))
         let kinds = [Part.leftovers, .developer].filter(known.contains).flatMap(Plan.kinds)
         let closed = picked.filter { !open.contains($0.0) }
+        let optimizing = closed.isEmpty ? nil : batch.plannedRun(only: Set(closed.map(\.0)))
+        let planned = Set(optimizing?.paths ?? [])
         return Plan(
             run: run,
-            apps: closed.map { ($0.0, $0.2) },
-            optimizing: closed.isEmpty ? nil : batch.plannedRun(only: Set(closed.map(\.0))),
+            apps: closed.filter { planned.contains($0.0) }.map { ($0.0, $0.2) },
+            optimizing: optimizing,
             openApps: open.count,
             groups: known.contains(.duplicates) && isComplete(duplicates) ? duplicates.selected : [],
             cleanups: kinds.compactMap { leftovers.plan(for: $0, onlyRecommended: true) },

@@ -432,7 +432,7 @@ struct LanguageCleanerView: View {
     private var appsDisclosureTitle: String {
         let total = viewModel.affectedApps.count
         let excluded = viewModel.affectedApps.filter { viewModel.excludedApps.contains($0.id) }.count
-        let base = "Show the \(total) \(total == 1 ? "app" : "apps") that will change"
+        let base = "Show \(total) \(total == 1 ? "app" : "apps") with the selected languages"
         return excluded == 0 ? base : base + " (\(excluded) unchecked)"
     }
 

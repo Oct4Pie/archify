@@ -734,10 +734,10 @@ struct OverviewView: View {
         switch part {
         case .duplicates:
             let found = duplicates.groups.isEmpty ? "None to merge" : count(duplicates.groups.count, "file has copies", "files have copies")
-            return duplicates.unread.isEmpty ? found : found + ", some folders skipped"
+            return duplicates.unread.isEmpty ? found : "Folders skipped. " + found
         case .apps:
             let found = batch.appSizes.isEmpty ? "None to optimize" : count(batch.appSizes.count, "app", "apps")
-            return batch.scanWasStopped ? found + ", scan stopped early" : found
+            return batch.scanWasStopped ? "Scan stopped. " + found : found
         case .files:
             return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title), for you to pick"
         case .developer:
@@ -749,7 +749,7 @@ struct OverviewView: View {
                 leftovers.installers.isEmpty ? nil : count(leftovers.installers.count, "installer", "installers")
             ].compactMap { $0 }
             guard leftovers.unreadFolders.isEmpty else {
-                return (parts.isEmpty ? "None found" : parts.joined(separator: ", ")) + ", not every folder could be checked"
+                return "Folders skipped. " + (parts.isEmpty ? "None found" : parts.joined(separator: ", "))
             }
             return parts.isEmpty ? "None" : parts.joined(separator: ", ")
         }
@@ -812,6 +812,7 @@ private struct OverviewRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(detail)
         .disabled(isScanning)
         .opacity(isScanning ? 0.55 : 1)
         .onHover { isHovered = $0 }

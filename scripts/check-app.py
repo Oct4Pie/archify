@@ -70,12 +70,14 @@ def problems(app, version, build):
     project = plistlib.loads((ROOT / "archify/Info.plist").read_bytes())
     if info.get("SUPublicEDKey") != project["SUPublicEDKey"]:
         yield "the app checks updates with another key than the project's"
-    oldest = tuple(
-        int(part) for part in info["LSMinimumSystemVersion"].split(".")[:2]
-    )
+    if info.get("LSMinimumSystemVersion") != "12.0":
+        yield "the app's LSMinimumSystemVersion must be 12.0"
+    oldest = (12, 0)
 
     helper = app / HELPER
     binaries = [Path(path) for path in archify.mach_files(app)]
+    if app / "Contents/MacOS/archify" not in binaries:
+        yield "the main executable is missing"
     if helper not in binaries:
         yield "the helper is missing"
     for path in binaries:
@@ -116,7 +118,10 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", required=True)
     args = parser.parse_args()
-    found = list(problems(args.app, args.version, args.build))
+    try:
+        found = list(problems(args.app, args.version, args.build))
+    except OSError as error:
+        raise SystemExit(f"FAIL: {error}") from None
     for problem in found:
         print(f"FAIL: {problem}", file=sys.stderr)
     if found:

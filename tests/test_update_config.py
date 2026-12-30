@@ -514,10 +514,12 @@ class ReleaseScriptTests(unittest.TestCase):
             plistlib.dumps(
                 {
                     "SUPublicEDKey": built["key"],
-                    "LSMinimumSystemVersion": "12.0",
+                    "LSMinimumSystemVersion": built.get("minimum_system", "12.0"),
                 }
             )
         )
+        if built.get("missing_main"):
+            (app / "Contents/MacOS/archify").unlink()
         return subprocess.run(
             [
                 sys.executable, str(ROOT / "scripts" / "check-app.py"),
@@ -526,6 +528,16 @@ class ReleaseScriptTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_release_requires_the_main_program_and_macos_12(self):
+        for change, problem in (
+            ({"missing_main": True}, "main executable"),
+            ({"minimum_system": "13.0"}, "LSMinimumSystemVersion"),
+        ):
+            with self.subTest(change=change):
+                result = self.check_app(**change)
+                self.assertEqual(result.returncode, 1, change)
+                self.assertIn(problem, result.stderr)
 
     def test_built_app_has_to_match_the_project(self):
         for fine in ({}, {"minimum": (11, 0)}):

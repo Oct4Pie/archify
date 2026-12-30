@@ -956,6 +956,19 @@ final class ShrinkTests: XCTestCase {
         }
     }
 
+    func testRecoveryIgnoresOrdinaryFoldersNamedLikeTrash() throws {
+        let store = store()
+        for folder in [".Trashcan", ".Trash Backup", ".Trash/subfolder", ".Trashes/123/nested"] {
+            let path = try write("before", Data("text".utf8))
+            _ = try XCTUnwrap(PendingMove(path, size: 4, store: store))
+            let destination = home + "/" + folder
+            try FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: true)
+            XCTAssertEqual(rename(path, destination + "/after"), 0)
+            store.recoverMoves()
+            XCTAssertEqual(store.records(), [])
+        }
+    }
+
     func testAMergeThatWasTakenBackIsNotListed() throws {
         let contents = Self.random(1_500_000)
         let first = try write("a", contents), second = try write("b", contents)

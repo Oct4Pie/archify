@@ -271,12 +271,23 @@ struct UndoStore {
         }
     }
 
+    /// A move lands directly in this user’s Trash, never in a subfolder.
+    private static func isTrashItem(_ path: String) -> Bool {
+        let parent = (path as NSString).deletingLastPathComponent
+        if (parent as NSString).lastPathComponent == ".Trash",
+           let trash = FileIdentity(path: ArchifySupport.home + "/.Trash") {
+            return FileIdentity(path: parent) == trash
+        }
+        guard parent.hasSuffix("/.Trashes/\(geteuid())"), let mount = SwapFolder.mount(of: parent) else { return false }
+        return parent == mount + "/.Trashes/\(geteuid())"
+    }
+
     /// Lists what had just moved to the Trash when Archify stopped.
     func recoverMoves() {
         for note in PendingMove.abandoned(in: folder) {
             switch note.identity.place(from: note.original) {
             case .unknown: continue
-            case .at(let place) where place != note.original && place.contains("/.Trash"):
+            case .at(let place) where place != note.original && Self.isTrashItem(place):
                 guard let item = TrashedItem(original: note.original, trashed: place), item.identity == note.identity else { continue }
                 let isListed = records().contains { record in
                     record.kind == .trash && items(of: record.id, as: TrashedItem.self)?.contains {

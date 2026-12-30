@@ -1051,6 +1051,9 @@ final class ApplicationsViewModel: ObservableObject {
             self.selectedItems.formIntersection(self.footprints.flatMap { $0.items.map(\.path) })
             self.lastSummary = summary
             self.isRemoving = false
+            if let vendor = self.vendor, !self.vendors.contains(where: { $0.name == vendor }) {
+                self.vendor = nil
+            }
         }
     }
 

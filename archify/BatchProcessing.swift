@@ -378,7 +378,8 @@ class BatchProcessing: ObservableObject {
             self.processApp(at: index, of: run, completion: completion)
         }, orStop: {
             self.notStartedApps = run.apps[index...].map(\.path)
-            self.logMessages += "Canceled. \(run.apps.count - index) selected apps were not started and are unchanged.\n"
+            let left = run.apps.count - index
+            self.logMessages += "Canceled. \(left) selected \(left == 1 ? "app was" : "apps were") left unchanged.\n"
             self.finishRun(run, completion: completion)
         })
     }

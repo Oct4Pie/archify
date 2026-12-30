@@ -38,7 +38,15 @@ struct AppCache: Identifiable, Equatable {
     /// The cache without the items that are gone, or nil if none is left.
     func without(_ paths: Set<String>) -> AppCache? {
         var cache = self
-        cache.items.removeAll { paths.contains($0.path) }
+        cache.items.removeAll { item in
+            // Cleanup may have moved the whole app container.
+            var path = item.path
+            while path.count > 1 {
+                if paths.contains(path) { return true }
+                path = (path as NSString).deletingLastPathComponent
+            }
+            return false
+        }
         return cache.items.isEmpty ? nil : cache
     }
 

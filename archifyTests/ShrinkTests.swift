@@ -1409,6 +1409,17 @@ final class ShrinkTests: XCTestCase {
 
     // MARK: Caches
 
+    func testMovingAContainerAlsoRemovesItsCacheRows() {
+        let app = "/Library/Containers/com.example.app"
+        let cache = AppCache(id: "com.example.app", name: "Example", appPath: nil, items: [
+            .init(path: app + "/Data/Library/Caches/cache", size: 100, isLog: false),
+            .init(path: app + "/Data/Library/Logs/log", size: 30, isLog: true)
+        ], state: .unknown)
+        XCTAssertEqual(cache.without(["/Library/Containers/com.example"]), cache)
+        XCTAssertEqual(cache.without([app + "/Data/Library/Caches"])?.size, 30)
+        XCTAssertNil(cache.without([app]))
+    }
+
     func testFindsCachesAppByApp() throws {
         let big = Self.random(1_200_000)
         try write("Library/Caches/com.example.app/data", big)

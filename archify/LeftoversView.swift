@@ -898,8 +898,11 @@ final class LeftoversViewModel: ObservableObject {
             self.installers.removeAll { moved.contains($0.path) }
             self.developerFiles.removeAll { moved.contains($0.path) }
             self.caches = self.caches.compactMap { $0.without(moved) }
-            let left = Set(self.leftovers.map(\.id) + self.installers.map(\.id) + self.developerFiles.map(\.id) + self.caches.map(\.id))
-            self.selections[plan.kind] = (self.selections[plan.kind] ?? []).intersection(left)
+            // An app can have the same ID in Leftover Files and Caches and Logs.
+            for kind in Kind.allCases {
+                let left = self.sizes(of: kind).map(\.id)
+                self.selections[kind]?.formIntersection(left)
+            }
             self.lastSummary = summary
             self.control.finish()
             self.isRemoving = false

@@ -23,7 +23,7 @@ extension SpaceKind {
     /// The color of a block, and of everything that explains or repeats the
     /// map, so they match. Soft enough to read the names drawn on it.
     func fill(_ scheme: ColorScheme) -> Color {
-        color(scheme).opacity(scheme == .dark ? 0.65 : 0.8)
+        color(scheme).opacity(scheme == .dark ? 0.56 : 0.8)
     }
 }
 
@@ -610,8 +610,8 @@ private struct SpaceTreemapLevel: View {
         // Folders open with a click, so they look different from files.
         let isFolder = !isHeader && block.node?.canOpen == true && rect.width >= 74
         let title = (isFolder ? Text("\(Image(systemName: "folder.fill")) \(name)") : Text(name))
-            .font(.caption.weight(isHeader ? .semibold : .medium)).foregroundColor(.primary)
-        let amount = Text(FootprintFormat.size(block.size)).font(.caption).foregroundColor(.primary.opacity(0.9))
+            .font(.caption.weight(isHeader ? .semibold : .medium)).foregroundColor(scheme == .dark ? .white : .black)
+        let amount = Text(FootprintFormat.size(block.size)).font(.caption).foregroundColor(scheme == .dark ? .white : .black)
 
         if isHeader {
             let amount = context.resolve(amount)

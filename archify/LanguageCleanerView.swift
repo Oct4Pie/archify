@@ -48,7 +48,7 @@ struct LanguageCleanerView: View {
                 } else if summaries.isEmpty {
                     ArchifyNotice(
                         title: "Nothing to remove",
-                        message: "Every language found is one you use or one an app needs.",
+                        message: "Archify found no language folders to remove in the apps it checked.",
                         kind: .success
                     )
                 } else {
@@ -99,7 +99,7 @@ struct LanguageCleanerView: View {
                 openAppsMessage
                     + "Languages: \(Self.list(selectedLanguageNames)).\nApps: \(Self.list(viewModel.selectedAppNames)).\n\n"
                     + "This frees about \(formatSize(viewModel.selectedSize)). "
-                    + "Your languages and each app's main language are kept. "
+                    + "Check for languages you use in individual apps. "
                     + "Apps in /Applications require an administrator password. "
                     + "To get a language back, reinstall the app."
             )
@@ -114,7 +114,7 @@ struct LanguageCleanerView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Remove Languages",
-                subtitle: "Free up space by removing translations you don't need. Your own languages are always kept.",
+                subtitle: "Free up space by removing translations you don't need. Archify keeps your preferred languages.",
                 tone: UtilityType.langCleaner.tone
             )
 
@@ -256,9 +256,8 @@ struct LanguageCleanerView: View {
                         }
                         ArchifyInfoButton(
                             title: "Removing languages",
-                            message: "Apps carry translations into many languages. Archify removes the ones you select "
-                                + "and keeps the languages set in System Settings and each app's main language, so apps "
-                                + "look and work as before. When an app updates, its languages may come back. "
+                            message: "Archify keeps your preferred languages and each app's main language. "
+                                + "Check for languages you use in individual apps. An update may bring back languages you remove. "
                                 + "To get a language back sooner, reinstall the app."
                         )
                     }

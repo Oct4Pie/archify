@@ -193,6 +193,11 @@ final class OverviewModel: ObservableObject {
     /// An old installer is also an old large file, and either can have
     /// copies. Each counts once.
     func countFiles(_ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel) {
+        guard storage.root?.path == SpaceKind.home, !storage.isFindingForgotten else {
+            fileCount = 0
+            fileSize = 0
+            return
+        }
         let listed = Set(leftovers.listedPaths)
         let groups = isComplete(duplicates) ? duplicates.groups : []
         countCopies(leftovers, duplicates)
@@ -205,7 +210,7 @@ final class OverviewModel: ObservableObject {
 
     /// What the page lists is from the home folder, not another one that
     /// was scanned there.
-    private func isComplete(_ duplicates: DuplicatesViewModel) -> Bool {
+    fileprivate func isComplete(_ duplicates: DuplicatesViewModel) -> Bool {
         duplicates.root == SpaceKind.home && (duplicates.phase == .found || duplicates.phase == .merging)
     }
 
@@ -416,6 +421,8 @@ struct OverviewView: View {
         .onAppear { recountFiles() }
         .onChange(of: storage.revision) { _ in recountFiles() }
         .onChange(of: storage.age) { _ in recountFiles() }
+        .onChange(of: storage.isFindingForgotten) { _ in recountFiles() }
+        .onChange(of: duplicates.phase) { _ in recountFiles() }
         .onChange(of: duplicates.savings) { _ in recountFiles() }
         // What Cleanup lists decides what of the rest counts twice.
         .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
@@ -426,13 +433,23 @@ struct OverviewView: View {
 
     private func recountFiles() {
         model.countCopies(leftovers, duplicates)
-        guard model.known.contains(.files), !model.skippedFiles, !storage.isScanning, storage.root?.name == SpaceKind.home else { return }
+        guard model.known.contains(.files), !model.skippedFiles else { return }
         model.countFiles(leftovers, storage, duplicates)
     }
 
     // MARK: Pyramid
 
-    private func size(_ part: Part) -> UInt64 { model.size(part, batch, leftovers, duplicates) }
+    /// Another page may have replaced the home results with a different folder.
+    private func needsHomeScan(_ part: Part) -> Bool {
+        guard model.known.contains(part) else { return false }
+        switch part {
+        case .files: return storage.root?.path != SpaceKind.home || storage.isFindingForgotten
+        case .duplicates: return !model.isComplete(duplicates)
+        default: return false
+        }
+    }
+
+    private func size(_ part: Part) -> UInt64 { needsHomeScan(part) ? 0 : model.size(part, batch, leftovers, duplicates) }
     private var total: UInt64 { model.known.reduce(0) { $0 + size($1) } }
 
     private var pyramid: some View {
@@ -495,7 +512,7 @@ struct OverviewView: View {
                 Text("Nothing to clear.")
                     .font(.system(size: 34, weight: .bold))
                     .archifyWide()
-                text(model.known.count == Part.allCases.count
+                text(model.known.count == Part.allCases.count && !Part.allCases.contains(where: needsHomeScan)
                     ? "Archify found nothing to make smaller and nothing left over."
                     : "Archify found nothing in the places it could check.")
                     .padding(.top, 10)
@@ -516,9 +533,10 @@ struct OverviewView: View {
                     OverviewRow(
                         part: part,
                         detail: detail(part),
-                        size: model.known.contains(part) ? size(part) : nil,
+                        size: model.known.contains(part) && !needsHomeScan(part) ? size(part) : nil,
                         isScanning: isScanning && !model.known.contains(part) && !model.missed.contains(part)
                     ) { show(part) }
+                    .disabled(needsHomeScan(part))
                     .onHover { isInside in
                         if isInside { focus = part } else if focus == part { focus = nil }
                     }
@@ -682,6 +700,7 @@ struct OverviewView: View {
     // MARK: Parts
 
     private func detail(_ part: Part) -> String {
+        if needsHomeScan(part) { return "Scan again to check your home folder." }
         guard model.known.contains(part) else {
             if model.missed.contains(part) { return model.skippedFiles ? "Needs Full Disk Access" : "Couldn’t be checked" }
             return phase == .scanning ? "Checking…" : "Not checked"

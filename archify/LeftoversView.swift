@@ -757,7 +757,7 @@ final class LeftoversViewModel: ObservableObject {
     /// - Parameter onlyRecommended: Leaves out what needs a closer look.
     func plan(for kind: Kind, onlyRecommended: Bool = false) -> CleanupPlan? {
         let chosen = onlyRecommended ? (selections[kind] ?? []).intersection(recommended(for: kind)) : selections[kind] ?? []
-        guard scanned.contains(kind), !chosen.isEmpty else { return nil }
+        guard scanned.contains(kind), let started = scanDates[kind], !chosen.isEmpty else { return nil }
         var entries: [CleanupPlan.Entry] = []
         var documents = Set<String>()
         let policy: TrashPolicy
@@ -793,7 +793,7 @@ final class LeftoversViewModel: ObservableObject {
             documents = Set(caches.flatMap(\.items).filter(\.mayHoldDocuments).map(\.path))
             policy = TrashPolicy(allowedDirectories: Self.cacheScanner().allowedDirectories(for: caches))
         }
-        return entries.isEmpty ? nil : CleanupPlan(kind: kind, entries: entries, policy: policy, reviewed: reviewed[kind] ?? [:], knownDocuments: documents)
+        return entries.isEmpty ? nil : CleanupPlan(kind: kind, scannedAt: started, entries: entries, policy: policy, reviewed: reviewed[kind] ?? [:], knownDocuments: documents)
     }
 
     /// How many of the selected things need a closer look first.
@@ -803,7 +803,12 @@ final class LeftoversViewModel: ObservableObject {
 
     /// Why things in the plan have to stay, now that they are about to move.
     private func check(_ plan: CleanupPlan) -> ([String]) -> [String: String] {
-        let started = scanDates[plan.kind] ?? .distantPast
+        // Free Up can wait for a merge while Cleanup runs a new search.
+        // The new list may no longer say which app owns an old selection.
+        let started = plan.scannedAt
+        guard scanDates[plan.kind] == started else {
+            return { paths in Dictionary(paths.map { ($0, ReviewedItem.changedMessage) }, uniquingKeysWith: { first, _ in first }) }
+        }
         let groups = leftovers, caches = caches
         let builds = Set(developerFiles.filter { $0.belongsToXcode && $0.isRecommended }.map(\.path))
         return { paths in
@@ -821,10 +826,13 @@ final class LeftoversViewModel: ObservableObject {
                 }
                 let date = Date()
                 for path in paths where refused[path] == nil {
-                    let item = groups.lazy.flatMap(\.items).first { $0.path == path }
-                    let now = AppFootprintScanner().inspect(path: path, category: item?.category ?? .applicationSupport)
+                    guard let item = groups.lazy.flatMap(\.items).first(where: { $0.path == path }) else {
+                        refuse([path], ReviewedItem.changedMessage)
+                        continue
+                    }
+                    let now = AppFootprintScanner().inspect(path: path, category: item.category)
                     if let modified = now.modified, modified > started, modified <= date { refuse([path], ReviewedItem.changedMessage) }
-                    if let reason = item?.concern(now) { refuse([path], reason) }
+                    if let reason = item.concern(now) { refuse([path], reason) }
                 }
             case .developer:
                 if !builds.isDisjoint(with: paths), DeveloperFileScanner.isXcodeOrBuildRunning() {
@@ -914,6 +922,7 @@ struct CleanupPlan {
     }
 
     let kind: LeftoversViewModel.Kind
+    let scannedAt: Date
     let entries: [Entry]
     let policy: TrashPolicy
     let reviewed: [String: ReviewedItem]

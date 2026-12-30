@@ -184,7 +184,11 @@ final class ShrinkTests: XCTestCase {
     /// The app is done before Archify looks, so only the original shows it.
     func testAFinishedSaveToTheOriginalIsFound() throws {
         let contents = Self.random(1_500_000)
-        for (index, change) in [{ (file: Int32) in _ = pwrite(file, "EDIT", 4, 0) }, { fsetxattr($0, "com.example.tag", "x", 1, 0, 0) }].enumerated() {
+        let changes: [(Int32) -> Void] = [
+            { file in _ = pwrite(file, "EDIT", 4, 0) },
+            { file in _ = fsetxattr(file, "com.example.tag", "x", 1, 0, 0) },
+        ]
+        for (index, change) in changes.enumerated() {
             let first = try write("a\(index)", contents), second = try write("b\(index)", contents)
             let file = open(second, O_RDWR)
             defer { close(file) }

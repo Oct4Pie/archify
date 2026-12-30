@@ -2540,8 +2540,10 @@ final class ApplicationThinner {
     /// started to.
     static func interruptedApplication(at directory: URL) -> String? {
         var info = stat()
-        guard lstat(directory.appendingPathComponent(manifestName).path, &info) == 0 else { return nil }
-        return owner(at: directory)?.path
+        guard lstat(directory.appendingPathComponent(manifestName).path, &info) == 0 else {
+            return errno == ENOENT ? nil : InterruptedWork.unknown
+        }
+        return owner(at: directory)?.path ?? InterruptedWork.unknown
     }
 
     private enum Original {
@@ -3234,6 +3236,9 @@ enum CompressionEstimate {
 }
 
 enum InterruptedWork {
+    /// A record we couldn't read still needs attention. App paths are absolute.
+    static let unknown = "Unknown app"
+
     /// The app a folder of unfinished work belongs to, if it had started to
     /// change it.
     static func application(at folder: URL) -> String? {

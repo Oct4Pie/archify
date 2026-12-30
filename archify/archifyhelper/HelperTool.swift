@@ -289,7 +289,9 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 
     func interruptedApplications(withReply reply: @escaping ([String]?) -> Void) {
         guard activityQueue.sync(execute: { runningOperations == 0 }) else { return reply(nil) }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.stagingDirectory.path)) ?? []
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: Self.stagingDirectory.path) else {
+            return reply([InterruptedWork.unknown])
+        }
         reply(names.compactMap { name in
             InterruptedWork.application(at: Self.stagingDirectory.appendingPathComponent(name, isDirectory: true))
         })

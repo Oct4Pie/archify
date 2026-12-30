@@ -318,6 +318,13 @@ final class HelperPathValidatorTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("a.strings"), encoding: .utf8), "de")
     }
 
+    func testAnUnreadableRemovalStillNeedsAttention() throws {
+        let (_, _, place) = try interruptedRemoval()
+        try Data("cut short".utf8).write(to: place.appendingPathComponent("removal.plist"))
+        XCTAssertFalse(SecureDirectoryRemover.recover(at: place))
+        XCTAssertNotNil(InterruptedWork.application(at: place))
+    }
+
     func testAnInterruptedRemovalIsPutBackInARenamedApp() throws {
         let (app, remover, _) = try interruptedRemoval()
         XCTAssertEqual(rename(app, app + "-2"), 0)

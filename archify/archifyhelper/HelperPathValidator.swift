@@ -164,10 +164,13 @@ struct SecureDirectoryRemover {
     /// The app a removal that was cut short took folders out of.
     static func interruptedApplication(at place: URL) -> String? {
         let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard placeFD >= 0 else { return nil }
+        guard placeFD >= 0 else { return errno == ENOENT ? nil : InterruptedWork.unknown }
         defer { close(placeFD) }
-        guard case .found(let record) = record(in: placeFD) else { return nil }
-        return record.application
+        switch record(in: placeFD) {
+        case .found(let record): return record.application
+        case .unreadable: return InterruptedWork.unknown
+        case .none: return nil
+        }
     }
 
     /// Puts back what earlier removals were cut short in, and deletes what

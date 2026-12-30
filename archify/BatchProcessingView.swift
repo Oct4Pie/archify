@@ -66,12 +66,15 @@ struct BatchProcessingView: View {
                 }
 
                 if !interrupted.apps.isEmpty, !batchProcessing.isProcessing {
+                    let unknown = interrupted.apps.contains(InterruptedWork.unknown)
                     ArchifyNotice(
-                        title: interrupted.apps.count == 1
+                        title: unknown ? "Archify couldn't check an interrupted change" : interrupted.apps.count == 1
                             ? "A change to “\((interrupted.apps[0] as NSString).lastPathComponent)” was interrupted"
                             : "Changes to \(interrupted.apps.count) apps were interrupted",
-                        message: "Archify couldn't put back everything it had changed. Installing the app again fixes this.\n"
-                            + interrupted.apps.joined(separator: "\n"),
+                        message: (unknown
+                            ? "Archify couldn't read all its recovery records. Check the apps you were changing before trying again."
+                            : "Archify couldn't put back everything it changed. You may need to reinstall these apps.")
+                            + interrupted.apps.filter { $0 != InterruptedWork.unknown }.map { "\n" + $0 }.joined(),
                         kind: .warning
                     )
                 }

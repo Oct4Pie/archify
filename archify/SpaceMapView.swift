@@ -1479,10 +1479,8 @@ final class SpaceMapViewModel: ObservableObject {
     }
 
     /// Of the whole folder, as a change that is listed can hold another one.
-    var totalGrown: Int64 {
-        guard !leavesOutFolders, let latest, let old = earlier.first(where: { $0.date == comparedDate }) else {
-            return changes.reduce(0) { $0 + $1.change.grown }
-        }
+    var totalGrown: Int64? {
+        guard !leavesOutFolders, let latest, let old = earlier.first(where: { $0.date == comparedDate }) else { return nil }
         return Int64(latest.size) - Int64(old.size)
     }
 
@@ -1958,8 +1956,7 @@ struct WhatGrewView: View {
     }
 
     private var title: String {
-        let total = viewModel.totalGrown
-        guard !viewModel.changes.isEmpty else { return "What grew" }
+        guard !viewModel.changes.isEmpty, let total = viewModel.totalGrown else { return "What grew" }
         return total >= 0
             ? "\(FootprintFormat.size(UInt64(total))) more than before"
             : "\(FootprintFormat.size(UInt64(-total))) less than before"

@@ -1903,10 +1903,10 @@ struct WhatGrewView: View {
     var body: some View {
         if viewModel.earlier.isEmpty {
             empty(
-                viewModel.isComparing ? "One moment" : "This is the first scan to compare with",
+                viewModel.isComparing ? "One moment" : "No earlier scan to compare",
                 viewModel.isComparing
                     ? "Reading earlier scans."
-                    : "Archify noted how large each folder is. Scan again in a few days to see what grew and which app is behind it.",
+                    : "Archify compares folders of 10 MB or more on the same disk with the same access. Try scanning here again in a few days.",
                 "clock"
             )
         } else {
@@ -1942,8 +1942,8 @@ struct WhatGrewView: View {
             }
             if viewModel.changes.isEmpty {
                 empty(
-                    viewModel.isComparing ? "One moment" : "Nothing large changed",
-                    viewModel.isComparing ? "Comparing the two scans." : "No folder grew or shrank by 50 MB or more since then.",
+                    viewModel.isComparing ? "One moment" : "No large changes in subfolders",
+                    viewModel.isComparing ? "Comparing the two scans." : "No comparable subfolder grew or shrank by 50 MB or more.",
                     viewModel.isComparing ? "clock" : "checkmark.circle"
                 )
             } else {
@@ -1963,7 +1963,8 @@ struct WhatGrewView: View {
     }
 
     private var title: String {
-        guard !viewModel.changes.isEmpty, let total = viewModel.totalGrown else { return "What grew" }
+        guard !viewModel.isComparing, let total = viewModel.totalGrown else { return "What grew" }
+        if total == 0 { return "Same total size as before" }
         return total >= 0
             ? "\(FootprintFormat.size(UInt64(total))) more than before"
             : "\(FootprintFormat.size(UInt64(-total))) less than before"

@@ -656,7 +656,7 @@ struct ArchifySpeedControl: View {
                 in: Double(range.lowerBound)...Double(max(range.upperBound, range.lowerBound + 1)),
                 step: 1
             )
-            .frame(width: 140)
+            .frame(minWidth: 72, idealWidth: 140, maxWidth: 140)
             .disabled(range.upperBound == range.lowerBound)
             .accessibilityLabel("Speed")
             .accessibilityValue(description(value))

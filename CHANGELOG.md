@@ -15,7 +15,7 @@
 
 ### See and undo
 
-- Undo puts back what you moved to the Trash, and reverses merging and compressing, even after Archify was closed. It never replaces a newer file.
+- Undo can put back items still in the Trash and reverse merging and compression. It skips changed files. If Archify stops suddenly, the last changes may be missing from Undo.
 - What Grew, in Storage, compares a scan with an earlier one and names the app a folder belongs to.
 - System Data explains what macOS counts as System Data, and what to leave alone.
 - Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.
@@ -25,8 +25,8 @@
 - Cleanup has a new Caches and Logs tab that lists what apps can usually make again. Anything that may hold your work isn't selected. Open apps quit first, and files in use are left alone.
 - Space Savings is now part of Optimize Apps, under Measure Other Apps.
 - Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper in an app for Apple silicon, or an arm64 library beside an arm64e one. It could break them. Those apps are still compressed.
-- If a change to an app was interrupted and Archify can't put the app back, Optimize Apps names it, so you know to install it again.
-- Languages checks each app again before removing anything, and keeps every language an app inside it needs. All the languages you chose go from an app, or none does, even if your Mac turns off in the middle.
+- Optimize Apps warns you if Archify detects an unfinished repair. It names the app when it can read the record.
+- Languages checks the app again before removal. After an interruption, Archify tries to put back moved languages and keeps the original folder if another has taken its place.
 - An app with a program running in the background is left alone, not only one you can see.
 - Compressing skips files that share their storage with a copy, as that would use more space.
 - An app is optimized only if it is still the one you were shown. One that updated in the meantime is left alone.

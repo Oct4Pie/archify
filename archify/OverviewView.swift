@@ -279,7 +279,22 @@ final class OverviewModel: ObservableObject {
 
         func cleanups(in parts: Set<Part>) -> [CleanupPlan] {
             let kinds = parts.flatMap(Self.kinds)
-            return cleanups.filter { kinds.contains($0.kind) }
+            let plans = cleanups.filter { kinds.contains($0.kind) }
+            let listed = Set(plans.filter { $0.kind == .leftovers }.flatMap(\.paths))
+            guard !listed.isEmpty else { return plans }
+            // A cache that goes with a leftover must not move a second time.
+            return plans.compactMap { plan in
+                guard plan.kind == .developer || plan.kind == .caches else { return plan }
+                let entries = plan.entries.compactMap { entry -> CleanupPlan.Entry? in
+                    let sizes = entry.sizes.filter { !OverviewModel.holds(listed, $0.path) }
+                    guard !sizes.isEmpty else { return nil }
+                    return .init(title: entry.title, size: sizes.reduce(0) { $0 + $1.size }, cautions: entry.cautions,
+                                 mayHoldDocuments: entry.mayHoldDocuments, sizes: sizes, appToQuit: entry.appToQuit)
+                }
+                guard !entries.isEmpty else { return nil }
+                return CleanupPlan(kind: plan.kind, scannedAt: plan.scannedAt, entries: entries, policy: plan.policy,
+                                   reviewed: plan.reviewed, knownDocuments: plan.knownDocuments)
+            }
         }
 
         /// Files that go to the Trash in the same run aren't merged first.
@@ -294,7 +309,9 @@ final class OverviewModel: ObservableObject {
             case .apps: return apps.map { (FileManager.default.displayName(atPath: $0.path), $0.savings) }
             case .duplicates: return duplicates(in: parts).map { ($0.name, $0.savings) }
             case .files: return []
-            case .developer, .leftovers: return cleanups(in: [part]).flatMap(\.entries).map { ($0.title, $0.size) }
+            case .developer, .leftovers:
+                let kinds = Self.kinds(of: part)
+                return cleanups(in: parts).filter { kinds.contains($0.kind) }.flatMap(\.entries).map { ($0.title, $0.size) }
             }
         }
 

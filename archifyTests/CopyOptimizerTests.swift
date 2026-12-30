@@ -158,6 +158,25 @@ final class CopyOptimizerTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
 
+    func testAStoppedCopyIsRememberedUntilItsDestinationReturns() throws {
+        let suite = UserDefaults.testSuiteName()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removeTestSuite(named: suite) }
+        let registry = TransactionRegistry(defaults: defaults)
+        let away = root.appendingPathComponent("Away")
+        XCTAssertThrowsError(try ApplicationCopier(registry: registry).copyApplication(
+            from: app.path, toDirectory: output.path, prepare: { _ in
+                try FileManager.default.moveItem(at: self.output, to: away)
+                throw CopyOptimizer.Failure(message: "Disconnected")
+            }
+        ))
+        XCTAssertEqual(registry.paths.count, 1)
+        try FileManager.default.moveItem(at: away, to: output)
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+        XCTAssertEqual(registry.paths, [])
+    }
+
     func testACopyThatIsStillOpenIsNotDeleted() throws {
         try sign(app.path)
         XCTAssertThrowsError(try optimizer(openOnce: { _ in throw ApplicationCopier.CopyStillOpen() }).run(options()))

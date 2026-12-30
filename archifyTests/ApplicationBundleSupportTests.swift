@@ -1667,6 +1667,22 @@ final class TransactionRecoveryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
     }
 
+    func testCleanupRemembersWorkIfTheDiskGoesAwayDuringCompression() throws {
+        let thinner = ApplicationThinner(registry: registry)
+        let away = root.path + "-away"
+        thinner.isRunning = { _, patience in
+            guard patience == 0 else { return false }
+            XCTAssertEqual(rename(self.root.path, away), 0)
+            return true
+        }
+        XCTAssertEqual(compress(thinner).error, ApplicationThinner.runningMessage)
+        XCTAssertEqual(rename(away, root.path), 0)
+        XCTAssertEqual(registry.paths.count, 1)
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(registry.paths, [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Example.app"])
+    }
+
     func testRecoveryKeepsAChangeMadeAfterTheInterruption() throws {
         let transaction = try interruptedTransaction(["one", "two"], swapped: 2)
         let file = app.appendingPathComponent("Contents/MacOS/one")

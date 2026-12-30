@@ -33,6 +33,12 @@ final class TransactionRegistry {
         change({ $0.remove(directory.path) }, disk: { $0[directory.path] = nil })
     }
 
+    /// Cleanup can fail if the disk goes away while Archify is working.
+    func removeIfGone(_ directory: URL) {
+        var info = stat()
+        if lstat(directory.path, &info) != 0, errno == ENOENT, canFind(directory) { remove(directory) }
+    }
+
     /// Whether the work is really gone when it can't be found: the folder it
     /// was in is there, on the same disk. Otherwise the disk isn't connected.
     func canFind(_ directory: URL) -> Bool {
@@ -227,7 +233,7 @@ struct ApplicationCopier {
         defer {
             if !keepsStaging {
                 Self.removeStagingFolder(at: stagingURL)
-                registry?.remove(stagingURL)
+                registry?.removeIfGone(stagingURL)
             }
         }
         let stagedURL = stagingURL.appendingPathComponent(
@@ -2270,7 +2276,7 @@ final class ApplicationThinner {
 
     private func cleanupTransactionDirectory(_ directory: URL) {
         guard fileManager.fileExists(atPath: directory.path) else {
-            registry?.remove(directory)
+            registry?.removeIfGone(directory)
             return
         }
         do {
@@ -2711,7 +2717,7 @@ final class ApplicationThinner {
                     ApplicationCopier.removeStagingFolder(at: url)
                 }
                 // It may also be on a disk that isn't connected now.
-                if registry.canFind(url), lstat(path, &info) != 0 { registry.remove(url) }
+                registry.removeIfGone(url)
             } else if name.hasPrefix(transactionPrefix) {
                 thinner.recoverTransaction(at: url)
             } else if name.hasPrefix(SecureDirectoryRemover.stagingPrefix) {

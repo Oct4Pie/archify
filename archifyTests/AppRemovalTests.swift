@@ -288,6 +288,17 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertFalse(LeftoverScanner.isKnown("com.example.Application", known: known))
     }
 
+    func testCatalystAppsKeepTheirDataWithEitherIdentifier() throws {
+        try make("Containers/maccatalyst.com.example.App", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
+        let scanner = LeftoverScanner(homeLibrary: library)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: ["com.example.app"]).isEmpty)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: ["maccatalyst.com.example.app"]).isEmpty)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: [], isInstalled: { $0 == "maccatalyst.com.example.App" }).isEmpty)
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.App.Helper", known: ["maccatalyst.com.example.app"]))
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.Suite", known: ["maccatalyst.com.example.suite.editor"]))
+        XCTAssertEqual(scanner.leftovers(knownIdentifiers: []).map(\.identifier), ["com.example.App"])
+    }
+
     func testFindsDataOfRemovedAppsAndMarksRecentChanges() throws {
         let old = Date(timeIntervalSinceNow: -60 * 24 * 60 * 60)
         try make("Preferences/com.gone.App.plist", modified: old)

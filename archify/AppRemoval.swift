@@ -469,11 +469,14 @@ struct LeftoverScanner {
         let lowered = identifier.lowercased()
         var parts = lowered.split(separator: ".")
         while parts.count >= 2 {
-            if known.contains(parts.joined(separator: ".")) { return true }
+            // A Catalyst app may be registered with the prefix the scanner strips.
+            let candidate = parts.joined(separator: ".")
+            if known.contains(candidate) || known.contains("maccatalyst." + candidate) { return true }
             parts.removeLast()
         }
         let prefix = lowered + "."
-        return known.contains { $0.hasPrefix(prefix) }
+        let catalystPrefix = "maccatalyst." + prefix
+        return known.contains { $0.hasPrefix(prefix) || $0.hasPrefix(catalystPrefix) }
     }
 
     /// True when `isInstalled` knows an app with `identifier` or with an
@@ -483,7 +486,8 @@ struct LeftoverScanner {
     static func isRegistered(_ identifier: String, isInstalled: (String) -> Bool) -> Bool {
         var parts = identifier.split(separator: ".")
         while parts.count >= 2 {
-            if isInstalled(parts.joined(separator: ".")) { return true }
+            let candidate = parts.joined(separator: ".")
+            if isInstalled(candidate) || isInstalled("maccatalyst." + candidate) { return true }
             parts.removeLast()
         }
         return false

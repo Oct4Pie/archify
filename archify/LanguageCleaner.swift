@@ -249,6 +249,8 @@ final class LanguageCleaner: ObservableObject {
         selectedLanguages.removeAll()
         excludedApps.removeAll()
         lastRemoval = nil
+        notStartedCount = 0
+        removedFilesLog = ""
         removalFailures = []
 
         let excludedIdentifiers = Exclusions.shared.appIdentifiers

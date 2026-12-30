@@ -1137,6 +1137,15 @@ final class ShrinkTests: XCTestCase {
         if case .unreadable = try item(shrunk, "path", volume: "another").state {} else { XCTFail("forgot another disk") }
     }
 
+    func testUndoCannotIdentifyADiskByItsNameAlone() throws {
+        let mount = "/Volumes/Backup"
+        for value in [mount, "00000000-0000-0000-0000-000000000000"] {
+            let data = try JSONSerialization.data(withJSONObject: ["volume": value, "file": 1])
+            let identity = try JSONDecoder().decode(FileIdentity.self, from: data)
+            XCTAssertTrue(UndoStore.isOnMissingDisk(mount + "/a", identity, volume: { _ in value }))
+        }
+    }
+
     func testAFailedFlushDoesNotBreakTheList() throws {
         let store = store()
         let files = try ["a", "b"].map { name -> ShrunkFile in

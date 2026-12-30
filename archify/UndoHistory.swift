@@ -55,6 +55,7 @@ struct TrashedItem: Codable, Equatable {
     enum State { case inTrash, gone, unknown }
 
     var state: State {
+        guard !UndoStore.isOnMissingDisk(trashed, identity) else { return .unknown }
         var info = stat()
         guard lstat(trashed, &info) == 0 else {
             return (errno == ENOENT || errno == ENOTDIR) && !UndoStore.isOnMissingDisk(trashed, identity) ? .gone : .unknown
@@ -69,7 +70,7 @@ struct TrashedItem: Codable, Equatable {
         let name = (original as NSString).lastPathComponent
         switch state {
         case .gone: return "“\(name)” is no longer in the Trash."
-        case .unknown where UndoStore.isOnMissingDisk(trashed, identity): return "The disk “\(name)” was on isn't connected."
+        case .unknown where UndoStore.isOnMissingDisk(trashed, identity): return "Archify can't identify the disk “\(name)” was on. If it's connected, use Put Back in Finder."
         case .unknown: return "macOS doesn't let Archify take “\(name)” out of the Trash. Use Put Back in Finder."
         case .inTrash: break
         }
@@ -264,10 +265,15 @@ struct UndoStore {
     }
 
     /// The disk isn't connected, or another one has its name now.
-    static func isOnMissingDisk(_ path: String, _ identity: FileIdentity) -> Bool {
+    static func isOnMissingDisk(
+        _ path: String, _ identity: FileIdentity, volume: (String) -> String? = FileIdentity.volume(holding:)
+    ) -> Bool {
         let parts = path.split(separator: "/")
         guard parts.count > 2, parts[0] == "Volumes" else { return false }
-        return FileIdentity.volume(holding: "/Volumes/" + parts[1]) != identity.volume
+        // Some disks report no UUID, or one made up entirely of zeros.
+        // Their mount path can belong to a different disk after reconnecting.
+        guard UUID(uuidString: identity.volume) != nil, identity.volume != "00000000-0000-0000-0000-000000000000" else { return true }
+        return volume("/Volumes/" + parts[1]) != identity.volume
     }
 
     /// What undoing takes on every disk the files are on.
@@ -406,7 +412,7 @@ struct UndoStore {
             }
             FileWalk.each(files, cores: cores, control: control) { file in
                 if Self.isOnMissingDisk(file.path, file.identity) {
-                    add(.failed("The disk it is on isn't connected."), file.path)
+                    add(.failed("Archify can't identify the disk this file was on."), file.path)
                     return
                 }
                 switch file.state {

@@ -42,7 +42,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 
 ### Clean
 
-- **Cleanup** finds data left by apps you removed, old installers, files developer tools can make again, and each app's caches and logs.
+- **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files you no longer use, and **What Grew** compares a scan with an earlier one.
 - **System Data** explains what macOS counts as System Data, and what to leave alone.
 
@@ -62,7 +62,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 
 ### Safety
 
-- **Safety Check** lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus: it doesn't look for known malware.
+- **Safety Check** lists startup items, running apps, their signatures and the status of macOS protections. It doesn't scan for malware.
 - **Undo** lists saved changes. It can restore items from the Trash and make merged or compressed files full size again.
 
 You can exclude apps from optimizing, or select apps in Finder and choose **Services → Optimize with Archify**.
@@ -84,18 +84,18 @@ Found an app that breaks? Please [open an issue](https://github.com/Oct4Pie/arch
 
 ## Permissions
 
-Apps in /Applications belong to the system, so Archify uses a small helper to change them:
+Archify uses a helper for changes that need administrator access.
 
-- **Helper.** The first time you change an app in /Applications, macOS asks you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you. Optimizing and removing languages continue once you approve. To move an app to the Trash, try again after you approve. The helper runs only while it has work to do.
+- **Helper.** On macOS 13 and later, macOS may ask you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you. Optimizing and removing languages continue once you approve. To move an app to the Trash, try again after you approve.
 - **On macOS 12**, macOS asks for an administrator password to install the helper instead, and again when an update of Archify brings a new one.
-- **Administrator password.** Every change in /Applications needs an administrator's approval, just as it would in Finder. The approval is reused for five minutes.
+- **Administrator password.** The helper asks for approval before making changes. It can reuse that approval for five minutes.
 - **Full Disk Access (macOS 13 and later).** macOS protects apps that have been opened at least once. To change one of them, Archify needs Full Disk Access. Archify asks only when macOS actually blocks a change, and links straight to the right setting. App Management alone is not enough, because the helper acts for all users of the Mac.
 
-Apps in ~/Applications belong to you and need none of these.
+Apps in your own Applications folder usually need no helper.
 
 Looking through your files needs no permission of its own, but macOS may ask before Archify opens folders such as Documents. With Full Disk Access it doesn't ask and sees more. Some folders of macOS stay closed to every app, and Archify says when it couldn't read something. Without Full Disk Access, Overview skips identical and large files.
 
-The helper can do only three things: optimize an app in /Applications, remove a language folder inside one, and move an app or its system files to the Trash of the user who asked. It never moves a part of macOS or Archify itself. It accepts requests only from Archify signed by the same developer, checks every path without following symbolic links, and never leaves the app it was asked to change.
+The helper can optimize apps in /Applications, remove languages inside them, and move selected apps and related files in /Library to your Trash. It also handles interrupted changes. Archify and the helper check each other's signatures.
 
 ## Privacy
 
@@ -109,7 +109,7 @@ The helper notes what it did in the Mac's own log, which can include the path of
 
 Universal binaries hold one slice of code per architecture, and each slice carries its own signature. Archify keeps the slice your Mac needs, byte for byte, so that signature still matches.
 
-The files that remain are stored with macOS's transparent compression, the format Apple's own installers use. Apps read them unchanged; they only take less space on disk. Archify always shows sizes as space on disk.
+Archify uses macOS compression where it saves space. Apps read the same contents. Sizes are estimates. Shared storage and files macOS won't let Archify read can affect the result.
 
 Merged files are APFS clones, the same thing Finder makes when you duplicate a file. Both files use the same blocks on disk until one of them changes. A copy on another disk takes its full size.
 

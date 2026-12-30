@@ -22,7 +22,7 @@
 
 ### Cleanup and Optimize Apps
 
-- Cleanup has a new Caches and Logs tab that lists what apps can usually make again. Anything that may hold your work isn't selected. Open apps quit first, and files in use are left alone.
+- Cleanup has a new Caches and Logs tab. It flags possible offline data and leaves those folders out of the recommended selection. Review what you choose, especially logs you may need later.
 - Space Savings is now part of Optimize Apps, under Measure Other Apps.
 - Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper in an app for Apple silicon, or an arm64 library beside an arm64e one. It could break them. Those apps are still compressed.
 - Optimize Apps warns you if Archify detects an unfinished repair. It names the app when it can read the record.

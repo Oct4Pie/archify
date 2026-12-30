@@ -3,7 +3,6 @@ import XCTest
 
 final class ShrinkTests: XCTestCase {
     private var home = ""
-    private var support = ArchifySupport.folder
     private let swap = FileSwap()
     private var rules: ShrinkRules {
         var rules = ShrinkRules(home: home, includesHidden: true)
@@ -14,15 +13,18 @@ final class ShrinkTests: XCTestCase {
     override func setUpWithError() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("archify-shrink-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let previous = (ArchifySupport.folder, ArchifySupport.volumes, ArchifySupport.home)
+        let support = folder.appendingPathExtension("support")
+        addTeardownBlock {
+            (ArchifySupport.folder, ArchifySupport.volumes, ArchifySupport.home) = previous
+            try? FileManager.default.removeItem(at: support)
+            try? FileManager.default.removeItem(at: folder)
+        }
         home = try XCTUnwrap(TrashPolicy.realPath(folder.path))
-        support = ArchifySupport.folder
-        ArchifySupport.folder = URL(fileURLWithPath: home + "-support")
-    }
-
-    override func tearDown() {
-        try? FileManager.default.removeItem(at: ArchifySupport.folder)
-        ArchifySupport.folder = support
-        try? FileManager.default.removeItem(atPath: home)
+        ArchifySupport.folder = support.resolvingSymlinksInPath()
+        ArchifySupport.volumes = home + "/Volumes"
+        ArchifySupport.home = home
+        swap.lastResort = home
     }
 
     // MARK: Helpers

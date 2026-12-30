@@ -8,6 +8,8 @@ import Foundation
 
 /// Where Archify keeps what it has to remember. Tests use another place.
 enum ArchifySupport {
+    static var volumes = "/Volumes"
+    static var home = NSHomeDirectory()
     static var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Archify", isDirectory: true)
 }
@@ -160,8 +162,8 @@ final class SwapFolder {
 
     /// Those no running Archify uses, on every disk that is connected.
     static func abandoned() -> [SwapFolder] {
-        let disks = (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []
-        return ([folderOnStartupDisk] + disks.map { folder(onDiskAt: "/Volumes/" + $0) }).flatMap { parent -> [SwapFolder] in
+        let disks = (try? FileManager.default.contentsOfDirectory(atPath: ArchifySupport.volumes)) ?? []
+        return ([folderOnStartupDisk] + disks.map { folder(onDiskAt: ArchifySupport.volumes + "/" + $0) }).flatMap { parent -> [SwapFolder] in
             var info = stat()
             guard lstat(parent.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else { return [] }
             return ((try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []).compactMap { name in
@@ -296,7 +298,7 @@ final class FileSwap {
     /// Tests replace these two.
     var writers: () -> Set<OpenFiles.Identity> = OpenFiles.writers
     /// Where a version goes whose own folder can't be used anymore.
-    var lastResort = NSHomeDirectory()
+    var lastResort = ArchifySupport.home
     var exchange: (_ prepared: String, _ folder: Int32, _ name: String) -> Int32 = {
         renameatx_np(AT_FDCWD, $0, $1, $2, UInt32(RENAME_SWAP)) == 0 ? 0 : errno
     }
@@ -550,7 +552,7 @@ final class FileSwap {
     /// way it would have ended then. Call before anything new starts, and
     /// when a disk is connected.
     static func recover(
-        writers: @escaping () -> Set<OpenFiles.Identity> = OpenFiles.writers, lastResort: String = NSHomeDirectory(), undo: UndoStore = UndoStore()
+        writers: @escaping () -> Set<OpenFiles.Identity> = OpenFiles.writers, lastResort: String = ArchifySupport.home, undo: UndoStore = UndoStore()
     ) {
         for place in SwapFolder.abandoned() {
             let swap = FileSwap()

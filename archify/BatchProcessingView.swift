@@ -92,8 +92,8 @@ struct BatchProcessingView: View {
                 } else if batchProcessing.hasScanned {
                     ArchifyCard {
                         ArchifyEmptyState(
-                            title: "Your apps are as small as they can be",
-                            message: "None of them can be made smaller with the options that are on. Apps that update can grow again, and Archify lets you know when they do.",
+                            title: "No apps listed",
+                            message: "Archify found no savings to show for the apps it checked with these options.",
                             systemImage: "checkmark.circle"
                         )
                     }

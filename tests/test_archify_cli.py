@@ -1024,6 +1024,52 @@ class ArchifyCLITests(unittest.TestCase):
         self.assertIn("signature is not valid", messages)
         self.assertEqual(list(output.iterdir()), [])
 
+    def test_a_damaged_copy_is_neither_opened_nor_signed(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        run = archify.run_process
+
+        def change_copy(arguments, **options):
+            result = run(arguments, **options)
+            if arguments[0] == archify.DITTO:
+                Path(arguments[-1], "Contents", "extra.txt").write_text("x")
+            return result
+
+        with mock.patch.object(archify, "run_process", side_effect=change_copy), \
+                mock.patch.object(archify, "open_and_quit_app") as launch, \
+                mock.patch.object(archify, "sign_app_with_codesign") as sign:
+            status, log = self.run_cli(
+                "-app", app, "-o", output, "-Ns", "-cs", "--launch"
+            )
+        self.assertEqual(status, 1, log)
+        launch.assert_not_called()
+        sign.assert_not_called()
+        self.assertEqual(list(output.iterdir()), [])
+
+    def test_a_finished_copy_must_keep_the_original_strict_signature(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        self.assertTrue(archify.has_valid_code_signature(str(app), deep=True))
+
+        def add_finder_info(copy, *_, **__):
+            subprocess.run(
+                [
+                    "/usr/bin/xattr", "-wx", "com.apple.FinderInfo",
+                    "00000000000000000000FFFFFFFF0000" + "0" * 32, copy,
+                ],
+                check=True,
+            )
+            self.assertEqual(archify.signature_state(copy), "valid")
+            self.assertFalse(archify.has_valid_code_signature(copy, deep=True))
+            return []
+
+        with mock.patch.object(
+            archify, "thin_app_transactionally", side_effect=add_finder_info
+        ):
+            status, log = self.run_cli("-app", app, "-o", output, "-Ns")
+        self.assertEqual(status, 1, log)
+        self.assertEqual(list(output.iterdir()), [])
+
     def test_mixed_app_is_only_compressed(self):
         app = self.make_signed_app()
         helper = app / "Contents" / "Helpers" / "Helper"

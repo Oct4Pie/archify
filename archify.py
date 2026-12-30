@@ -903,12 +903,15 @@ def signature_baseline(app, will_resign):
     return None
 
 
-def signature_state(app):
+def signature_state(app, strict=False):
     """Whether macOS accepts the app's signature, nested code included:
     "valid", "unsigned", "invalid", or "unchecked" if codesign can't tell."""
+    arguments = [CODESIGN, "--verify", "--deep", "--all-architectures"]
+    if strict:
+        arguments.append("--strict")
     try:
         result = run_process(
-            [CODESIGN, "--verify", "--deep", "--all-architectures", str(app)],
+            [*arguments, str(app)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             env={**os.environ, "LC_ALL": "C"},
@@ -1998,11 +2001,26 @@ def parse_arguments():
     return parser.parse_args()
 
 
-def finish_copy(app, args, source_state):
+def finish_copy(app, args, source_state, strict):
     """Optimize and check the still hidden copy. Raises if any step fails.
     ``source_state`` is the ``signature_state`` of the original app."""
+    def check_signature():
+        state = signature_state(app, strict=strict)
+        if state != "valid":
+            raise RuntimeError(
+                "The copy's signature could not be checked."
+                if state == "unchecked"
+                else "The copy's signature is not valid."
+            )
+
+    # An update during the copy can leave parts of two versions. Don't
+    # launch that copy or give it a fresh signature.
+    if source_state == "valid":
+        check_signature()
     if args.launch:
         open_and_quit_app(app)
+        if source_state == "valid":
+            check_signature()
 
     compress = not args.no_compress
     if architecture_to_keep(app, args.arch) is None:
@@ -2043,13 +2061,7 @@ def finish_copy(app, args, source_state):
 
     # A signature that was not valid before is reported, not a failure.
     if args.codesign or source_state == "valid":
-        state = signature_state(app)
-        if state != "valid":
-            raise RuntimeError(
-                "The copy's signature could not be checked."
-                if state == "unchecked"
-                else "The copy's signature is not valid."
-            )
+        check_signature()
 
 
 def unfinished_copy_advice(folder):
@@ -2068,12 +2080,15 @@ def process_app(source_app, output_dir, args):
     initial_size = calculate_app_size(source_app)
     Log.append(f"Initial App Size: {human_readable_size(initial_size)}")
     source_state = signature_state(source_app)
+    strict = source_state == "valid" and has_valid_code_signature(
+        source_app, deep=True
+    )
 
     try:
         output_app = duplicate_app(
             source_app,
             output_dir,
-            finish=lambda copy: finish_copy(copy, args, source_state),
+            finish=lambda copy: finish_copy(copy, args, source_state, strict),
         )
     except CopyStillOpen as error:
         Log.append(

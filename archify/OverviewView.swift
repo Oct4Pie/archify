@@ -240,9 +240,9 @@ final class OverviewModel: ObservableObject {
         case .duplicates: return isComplete(duplicates) ? duplicates.savings - min(countedTwice, duplicates.savings) : 0
         case .files: return fileSize
         case .developer:
-            let caches = leftovers.size(of: .caches)
+            let caches = leftovers.size(of: .caches) + leftovers.size(of: .developer)
             // Those of a removed app count among the leftovers.
-            return leftovers.size(of: .developer) + caches - (known.contains(.leftovers) ? min(leftovers.cachesAmongLeftovers, caches) : 0)
+            return caches - (known.contains(.leftovers) ? min(leftovers.cachesAmongLeftovers, caches) : 0)
         case .leftovers: return leftovers.size(of: .leftovers) + leftovers.size(of: .installers)
         }
     }

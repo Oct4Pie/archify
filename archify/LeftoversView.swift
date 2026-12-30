@@ -731,10 +731,12 @@ final class LeftoversViewModel: ObservableObject {
         }
     }
 
-    /// What the caches take that is listed among the leftovers as well.
+    /// App and developer caches listed among the leftovers as well.
     var cachesAmongLeftovers: UInt64 {
         let listed = Set(leftovers.flatMap { $0.items.map(\.path) })
-        return caches.filter(\.canSelect).flatMap(\.items).filter { OverviewModel.holds(listed, $0.path) }.reduce(0) { $0 + $1.size }
+        let apps = caches.filter(\.canSelect).flatMap(\.items).filter { OverviewModel.holds(listed, $0.path) }
+        let tools = developerFiles.filter { OverviewModel.holds(listed, $0.path) }
+        return apps.reduce(0) { $0 + $1.size } + tools.reduce(0) { $0 + ($1.size ?? 0) }
     }
 
     /// Everything listed, whether selected or not.

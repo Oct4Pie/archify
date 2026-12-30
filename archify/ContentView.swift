@@ -37,23 +37,23 @@ enum UtilityType: String, CaseIterable {
     var summary: String {
         switch self {
         case .overview:
-            return "Scan everything at once"
+            return "Check for ways to free space"
         case .appProcessor:
             return "Create a smaller copy of one app"
         case .sizeCalculation:
-            return "See exactly how much optimizing would save"
+            return "Estimate how much optimizing could save"
         case .langCleaner:
             return "Remove unused localization files"
         case .batchProcessor:
             return "Make installed apps smaller in place"
         case .applications:
-            return "See everything each app stores on your Mac"
+            return "Review apps and the files Archify could match to them"
         case .leftovers:
             return "Remove leftovers, old installers, caches, and logs"
         case .storage:
             return "See what fills your disk, what grew, and files you forgot about"
         case .systemData:
-            return "See what macOS counts as System Data, in plain words"
+            return "Explore files that can count as System Data"
         case .duplicates:
             return "Free the space identical files take without deleting any"
         case .folders:

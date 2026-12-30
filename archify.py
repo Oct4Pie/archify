@@ -1877,9 +1877,9 @@ def calculate_app_size(app_path):
 def human_readable_size(size, decimal_places=2):
     size = max(0, size)
     for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size < 1024:
+        if size < 1000:
             return f"{size:.{decimal_places}f} {unit}"
-        size /= 1024
+        size /= 1000
     return f"{size:.{decimal_places}f} PB"
 
 

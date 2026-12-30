@@ -769,6 +769,11 @@ class ArchifyCLITests(unittest.TestCase):
         self.assertIn("Unfinished files are still at", messages.getvalue())
         self.assertNotIn("copy was removed", messages.getvalue())
 
+    def test_sizes_use_decimal_units_like_finder(self):
+        self.assertEqual(archify.human_readable_size(1_000), "1.00 KB")
+        self.assertEqual(archify.human_readable_size(1_000_000), "1.00 MB")
+        self.assertEqual(archify.human_readable_size(1_000_000_000_000_000), "1.00 PB")
+
     def test_stopping_a_run_leaves_no_copy(self):
         app = self.make_app()
         program = app / "Contents" / "MacOS" / "Runner"

@@ -104,7 +104,7 @@ struct SafetyCheckView: View {
                 )
             }
             if model.isChecking {
-                ArchifyProgressCard(title: "Checking who made what is running…", detail: "Nothing changes.")
+                ArchifyProgressCard(title: "Checking startup items and running programs…", detail: "Nothing changes.")
             } else if model.checked == nil {
                 intro
             } else {
@@ -153,10 +153,10 @@ struct SafetyCheckView: View {
             let unread = model.items.filter(\.isUnread).count
             let isWhole = unread == 0 && model.unread.isEmpty
             ArchifyNotice(
-                title: isWhole ? "Nothing stands out" : "Nothing stands out in what Archify could check",
+                title: isWhole ? "Startup and program checks finished" : "Some items couldn’t be checked",
                 message: (unread == 0 ? "" : unread == 1 ? "1 item couldn't be read. " : "\(unread) items couldn't be read. ")
                     + "Archify checked \(model.items.count - unread) \(model.items.count - unread == 1 ? "item" : "items"). This isn’t a malware scan. Check Login Items for other startup apps.",
-                kind: isWhole ? .success : .warning
+                kind: isWhole ? (notices.isEmpty ? .success : .info) : .warning
             )
         } else {
             section(

@@ -16,6 +16,12 @@ struct ScannedApp: Equatable {
     let thinSize: UInt64
     /// Estimated savings from compressing what's left.
     let compressSize: UInt64
+    /// Parts of the app run on different kinds of Mac, so no code is removed.
+    var needsAllCode = false
+    /// What the app was when it was scanned.
+    var revision: AppRevision?
+    /// Some of its files couldn't be looked at, so it holds more than this.
+    var isIncomplete = false
 
     /// For an app optimized before: an update put back code for other Macs
     /// or replaced many compressed files, and the options that are on would
@@ -33,6 +39,8 @@ struct ApplicationArchitectureScanResult {
     let fileCount: Int
     /// Space compression would save on top of thinning, as estimated.
     var compressibleSize: UInt64 = 0
+    var needsAllCode = false
+    var isIncomplete = false
 }
 
 class UniversalApps {
@@ -130,6 +138,8 @@ class UniversalApps {
     /// What thinning and compression would save in one app. Compression is
     /// estimated by file type, so this stays as fast as a thinning scan.
     func scan(_ appPath: String, systemArch: String) -> ScannedApp {
+        // First, so an update in the middle of this shows.
+        let revision = AppRevision(path: appPath)
         let analysis = analyzeApplication(
             appPath: appPath,
             systemArch: systemArch,
@@ -141,7 +151,10 @@ class UniversalApps {
             path: appPath,
             totalSize: analysis.totalSize,
             thinSize: analysis.removableSize,
-            compressSize: analysis.compressibleSize
+            compressSize: analysis.compressibleSize,
+            needsAllCode: analysis.needsAllCode,
+            revision: revision,
+            isIncomplete: analysis.isIncomplete
         )
     }
 
@@ -162,6 +175,7 @@ class UniversalApps {
         }
 
         var totalSize: UInt64 = 0
+        var linked = Set<FileSystemIdentity>()
         for case let url as URL in enumerator {
             guard let values = try? url.resourceValues(
                 forKeys: Set(keys)
@@ -171,9 +185,17 @@ class UniversalApps {
             else {
                 continue
             }
+            guard Self.isFirstName(url.path, in: &linked) else { continue }
             totalSize += UInt64(values.totalFileAllocatedSize ?? 0)
         }
         return totalSize
+    }
+
+    /// False for another name of a file that was already counted.
+    private static func isFirstName(_ path: String, in linked: inout Set<FileSystemIdentity>) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_nlink > 1 else { return true }
+        return FileSystemUtilities.identity(atPath: path).map { linked.insert($0).inserted } ?? true
     }
 
     func analyzeApplication(
@@ -188,42 +210,55 @@ class UniversalApps {
             .isRegularFileKey,
             .isSymbolicLinkKey,
             .fileSizeKey,
+            .linkCountKey,
             .totalFileAllocatedSizeKey
         ]
+        var isIncomplete = false
         guard let enumerator = fileManager.enumerator(
             at: root,
             includingPropertiesForKeys: keys,
-            options: []
+            options: [],
+            errorHandler: { _, _ in
+                isIncomplete = true
+                return true
+            }
         ) else {
             return ApplicationArchitectureScanResult(
                 totalSize: 0,
                 removableSize: 0,
-                fileCount: 0
+                fileCount: 0,
+                isIncomplete: true
             )
         }
 
         var files: [(path: String, size: UInt64, allocatedSize: UInt64, thinnable: Bool, compressible: Bool)] = []
+        var codeSized: [String] = []
         var totalSize: UInt64 = 0
         // Match ApplicationThinner: binaries sealed as resources are left
         // alone in signed apps, so they are not removable savings.
         let sealedResources = SealedResourceIndex(applicationPath: root.path)
 
+        var linked = Set<FileSystemIdentity>()
         for case let url as URL in enumerator {
             guard let values = try? url.resourceValues(
                 forKeys: Set(keys)
-            ),
-            values.isRegularFile == true,
-            values.isSymbolicLink != true
-            else {
+            ) else {
+                isIncomplete = true
                 continue
             }
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
 
+            guard Self.isFirstName(url.path, in: &linked) else { continue }
             let size = UInt64(values.fileSize ?? 0)
             let allocatedSize = UInt64(values.totalFileAllocatedSize ?? Int(size))
             totalSize += allocatedSize
+            if size >= Self.minimumUniversalBinarySize {
+                codeSized.append(url.path)
+            }
             // Slices in a universal binary are page aligned, so anything
             // smaller than a page cannot have a removable slice.
             let thinnable = size >= Self.minimumUniversalBinarySize
+                && values.linkCount == 1
                 && !sealedResources.isSealedResource(url.path)
             let compressible = compression != .none
                 && ApplicationThinner.isCompressionCandidate(atPath: url.path)
@@ -231,6 +266,11 @@ class UniversalApps {
                 files.append((url.path, size, allocatedSize, thinnable, compressible))
             }
         }
+
+        // The same choice ApplicationThinner makes for the whole app.
+        let keptArchitecture = files.contains(where: \.thinnable)
+            ? ArchitectureUtilities.keptArchitecture(forFiles: codeSized, target: systemArch)
+            : systemArch
 
         let totalFiles = files.count
         guard totalFiles > 0 else {
@@ -242,7 +282,8 @@ class UniversalApps {
             return ApplicationArchitectureScanResult(
                 totalSize: totalSize,
                 removableSize: 0,
-                fileCount: 0
+                fileCount: 0,
+                isIncomplete: isIncomplete
             )
         }
 
@@ -264,6 +305,7 @@ class UniversalApps {
         let lock = NSLock()
         var removableSize: UInt64 = 0
         var compressibleSize: UInt64 = 0
+        var heldBackSize: UInt64 = 0
         var processedFiles = 0
 
         if let progressHandler {
@@ -282,6 +324,7 @@ class UniversalApps {
                 }
 
                 var removable: UInt64 = 0
+                var removableForTarget: UInt64 = 0
                 let architectureSizes = file.size >= Self.minimumUniversalBinarySize
                     ? MachOInspector.architectureSizes(atPath: file.path, fileSize: file.size)
                     : nil
@@ -289,10 +332,17 @@ class UniversalApps {
                    let architectureSizes,
                    architectureSizes.count > 1,
                    MachOInspector.holdsOnlyCode(atPath: file.path) {
-                    removable = ArchitectureUtilities.removableSize(
-                        architectureSizes: architectureSizes,
-                        targetArchitecture: systemArch
-                    )
+                    if let keptArchitecture {
+                        removable = ArchitectureUtilities.removableSize(
+                            architectureSizes: architectureSizes,
+                            targetArchitecture: keptArchitecture
+                        )
+                    } else {
+                        removableForTarget = ArchitectureUtilities.removableSize(
+                            architectureSizes: architectureSizes,
+                            targetArchitecture: systemArch
+                        )
+                    }
                     // Report space on disk: a binary macOS stores compressed
                     // frees proportionally less than its slice sizes suggest.
                     if file.allocatedSize < file.size, file.size > 0 {
@@ -318,6 +368,7 @@ class UniversalApps {
                 lock.lock()
                 removableSize += removable
                 compressibleSize += compressible
+                heldBackSize += removableForTarget
                 processedFiles += 1
                 let processed = processedFiles
                 let shouldReport = processed == totalFiles
@@ -337,7 +388,9 @@ class UniversalApps {
             totalSize: totalSize,
             removableSize: removableSize,
             fileCount: totalFiles,
-            compressibleSize: compressibleSize
+            compressibleSize: compressibleSize,
+            needsAllCode: heldBackSize > 0,
+            isIncomplete: isIncomplete
         )
     }
 }

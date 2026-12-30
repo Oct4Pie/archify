@@ -30,8 +30,12 @@ class AppState: ObservableObject {
     }
     private static let compressCopyKey = "OptimizeAppCompressesCopy"
     @Published var logMessages: String = ""
-    @Published var initialAppSize: UInt64 = 0
-    @Published var finalAppSize: UInt64 = 0
+    /// Set once the copy is finished, checked, and in its place.
+    @Published private(set) var result: CopyResult?
+    /// Why there is no copy.
+    @Published private(set) var failure: String?
+    /// The app with the copy's name that the person agreed to replace.
+    @Published var replaces: ReviewedItem?
     @Published var isProcessing: Bool = false
     
     let architectures = ["arm64", "arm64e", "x86_64"]
@@ -103,122 +107,90 @@ class AppState: ObservableObject {
         )
     }
     
+    /// Reads the choices on the main thread, where SwiftUI writes them, so
+    /// changing one later doesn't change the run.
+    private var options: CopyOptions? {
+        var signing = CopyOptions.Signing.preserve
+        if useLDID {
+            guard let ldid = findLdid() else { return nil }
+            signing = .ldid(path: ldid, keepsEntitlements: entitlements)
+        } else if useCodesign {
+            signing = .adHoc(keepsEntitlements: entitlements)
+        }
+        return CopyOptions(
+            app: inputDir, folder: outputDir, name: outputName, architecture: selectedArch,
+            compresses: compressCopy, signing: signing, parallelFiles: OptimizeSpeed.parallelFiles, replaces: replaces
+        )
+    }
+
     func processApp() {
-        // Read the user's choices on the main thread, where SwiftUI writes
-        // them, before handing the work to a background queue.
-        let inputDir = self.inputDir
-        let outputDir = self.outputDir
-        let selectedArch = self.selectedArch
-        let entitlements = self.entitlements
-        let launchSign = self.launchSign
-        let outputName = self.outputName
-
-        DispatchQueue.global().async {
-            guard !inputDir.isEmpty, !outputDir.isEmpty else {
-                DispatchQueue.main.async {
-                    self.appendLog("Please select both input and output directories.")
-                    self.isProcessing = false
+        result = nil
+        failure = nil
+        logMessages = ""
+        guard let options else {
+            failure = "Archify couldn't find an LDID program that runs on this Mac."
+            return
+        }
+        let opensOnce = launchSign
+        isProcessing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let optimizer = CopyOptimizer(
+                measure: { UniversalApps().calculateDirectorySize(path: $0) },
+                log: self.appendLog,
+                openOnce: opensOnce ? self.openOnce : nil
+            )
+            let outcome = Result { try optimizer.run(options) }
+            DispatchQueue.main.async {
+                switch outcome {
+                case .success(let result):
+                    self.result = result
+                    self.lastCopyPath = result.path
+                case .failure(let error):
+                    self.failure = error.localizedDescription
+                    self.appendLog(error.localizedDescription)
                 }
-                return
-            }
-            self.appendLog("Starting...")
-            
-            let fileOps = FileOperations(appState: self)
-            do {
-                let duplicatedDir = try fileOps.duplicateApp(
-                    appDir: inputDir,
-                    outputDir: outputDir,
-                    named: outputName
-                )
-
-                self.appendLog("Created copy at \(duplicatedDir)")
-                DispatchQueue.main.async {
-                    self.lastCopyPath = duplicatedDir
-                }
-                let initialSize = UniversalApps().calculateDirectorySize(path: inputDir)
-                DispatchQueue.main.async {
-                    self.initialAppSize = initialSize
-                }
-                self.appendLog("Initial App Size: \(initialSize) bytes")
-                self.appendLog("Processing...")
-
-                let processDuplicatedApp = {
-                    fileOps.extractAndSignBinaries(
-                        in: duplicatedDir,
-                        targetArch: selectedArch,
-                        noSign: false,
-                        noEntitlements: !entitlements
-                    )
-                }
-
-                if launchSign {
-                    self.openApp(at: duplicatedDir) { success in
-                        if success {
-                            self.appendLog("App launched and closed successfully.")
-                            DispatchQueue.global().async(execute: processDuplicatedApp)
-                        } else {
-                            self.appendLog("Failed to launch or close the copied app.")
-                            self.isProcessing = false
-                        }
-                    }
-                } else {
-                    processDuplicatedApp()
-                }
-            } catch {
-                self.appendLog("Failed to duplicate app: \(error.localizedDescription)")
-                DispatchQueue.main.async {
-                    self.lastCopyPath = nil
-                    self.isProcessing = false
-                }
+                self.replaces = nil
+                self.isProcessing = false
             }
         }
     }
-    
-    private func openApp(at path: String, completion: @escaping (Bool) -> Void) {
-        let workspace = NSWorkspace.shared
-        let appURL = URL(fileURLWithPath: path)
+
+    /// Opens the copy for its first launch, and waits for it to quit. Only
+    /// ever asks it to, as it may be asking to save something.
+    private func openOnce(_ path: String) throws {
+        let copy = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         let configuration = NSWorkspace.OpenConfiguration()
-
-        workspace.openApplication(at: appURL, configuration: configuration) { app, error in
-            if let error {
-                self.appendLog("Failed to launch app: \(error.localizedDescription)")
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-
-            guard let app else {
-                self.appendLog("Failed to obtain app reference.")
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-
-            // Preserve the existing cache-warmup delay, but retain the actual
-            // NSRunningApplication object. Killing a remembered PID later can
-            // target an unrelated process if the launched app exits and macOS
-            // reuses that PID.
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
-                if app.isTerminated {
-                    DispatchQueue.main.async { completion(true) }
-                    return
-                }
-
-                _ = app.terminate()
-                if self.waitForTermination(of: app, timeout: 5) {
-                    DispatchQueue.main.async { completion(true) }
-                    return
-                }
-
-                _ = app.forceTerminate()
-                let terminated = self.waitForTermination(of: app, timeout: 5)
-                DispatchQueue.main.async { completion(terminated) }
-            }
+        // The original may be open. Without these, macOS could hand back
+        // that one instead of opening the copy.
+        configuration.createsNewApplicationInstance = true
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.addsToRecentItems = false
+        let before = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let opened = DispatchSemaphore(value: 0)
+        var app: NSRunningApplication?
+        var problem: String?
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: configuration) {
+            app = $0
+            problem = $1?.localizedDescription
+            opened.signal()
+        }
+        guard opened.wait(timeout: .now() + 60) == .success else { throw ApplicationCopier.CopyStillOpen() }
+        guard let app else {
+            throw CopyOptimizer.Failure(message: "The copy couldn't be opened. \(problem ?? "")")
+        }
+        guard !before.contains(app.processIdentifier),
+              app.bundleURL?.resolvingSymlinksInPath().path == copy
+        else {
+            throw CopyOptimizer.Failure(message: "macOS opened another copy of the app instead, so Archify stopped. Quit the app and try again.")
+        }
+        // Time for what an app does the first time it opens.
+        if !waitForTermination(of: app, timeout: 10) {
+            _ = app.terminate()
+            guard waitForTermination(of: app, timeout: 60) else { throw ApplicationCopier.CopyStillOpen() }
         }
     }
 
-    private func waitForTermination(
-        of app: NSRunningApplication,
-        timeout: TimeInterval
-    ) -> Bool {
+    private func waitForTermination(of app: NSRunningApplication, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !app.isTerminated, Date() < deadline {
             Thread.sleep(forTimeInterval: 0.1)

@@ -217,19 +217,22 @@ struct ContentView: View {
             }
         }
         .onAppear { UpdatedAppsCheck.shared.runOnce() }
-        .onReceive(UndoViewModel.shared.$isRequested) { isRequested in
+        .onReceive(UndoViewModel.shared.$isRequested.receive(on: DispatchQueue.main)) { isRequested in
             guard isRequested else { return }
             selectedUtility = .undo
             UndoViewModel.shared.isRequested = false
         }
-        .onReceive(FinderService.shared.$pendingApps) { _ in takeFinderApps() }
-        .onReceive(UpdatedAppsCheck.shared.$paths) { _ in optimizeUpdatedAppsIfWanted() }
+        // A published value is stored only after its subscribers get it.
+        .onReceive(FinderService.shared.$pendingApps.receive(on: DispatchQueue.main)) { _ in takeFinderApps() }
+        .onReceive(UpdatedAppsCheck.shared.$paths.receive(on: DispatchQueue.main)) { _ in optimizeUpdatedAppsIfWanted() }
         .onChange(of: batchProcessing.isScanning) { isScanning in
             // A scan lists the updated apps in Optimize Apps.
             if isScanning { UpdatedAppsCheck.shared.dismiss() }
             whenOptimizeAppsIsFree()
         }
         .onChange(of: batchProcessing.isProcessing) { _ in whenOptimizeAppsIsFree() }
+        // Quitting can end without anything starting.
+        .onChange(of: batchProcessing.isQuittingApps) { _ in whenOptimizeAppsIsFree() }
     }
 
     /// Apps from Finder wait while Optimize Apps is busy, rather than being

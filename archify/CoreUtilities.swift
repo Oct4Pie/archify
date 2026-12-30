@@ -2,7 +2,7 @@ import Combine
 import Darwin
 import Foundation
 
-struct FileSystemIdentity: Equatable {
+struct FileSystemIdentity: Hashable {
     let device: UInt64
     let inode: UInt64
 }
@@ -329,6 +329,29 @@ enum MachOInspector {
         return result.isEmpty ? nil : result
     }
 
+    /// Code macOS starts, or loads into a program.
+    struct Image {
+        let isProgram: Bool
+        let architectures: [String]
+    }
+
+    /// Nil for object files, debug symbols, static libraries and anything
+    /// else that never runs.
+    static func image(atPath path: String) -> Image? {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard let slices = slices(ofFileDescriptor: fd), let first = slices.first,
+              first.offset <= UInt64(off_t.max)
+        else { return nil }
+        let header = readStart(of: fd, length: 16, offset: off_t(first.offset))
+        guard case .thin(let order) = headerKind(in: header),
+              let type = readUInt32(header, offset: 12, order: order),
+              [UInt32(MH_EXECUTE), UInt32(MH_DYLIB), UInt32(MH_BUNDLE)].contains(type)
+        else { return nil }
+        return Image(isProgram: type == UInt32(MH_EXECUTE), architectures: slices.map(\.architecture))
+    }
+
     /// Whether every architecture in a universal file is code. Those in a
     /// universal static library are archives, which stay as they are.
     static func holdsOnlyCode(atPath path: String) -> Bool {
@@ -599,12 +622,51 @@ enum ArchitectureUtilities {
             return "x86_64h"
         }
 
-        if ["arm64", "arm64e"].contains(targetArchitecture),
-           architectures.contains("x86_64") {
-            return "x86_64"
-        }
-
         return nil
+    }
+
+    /// The code to keep in a whole app, or nil when nothing can be removed:
+    /// a program, library or plug-in in it lacks the kind the others would
+    /// keep. A program and what it loads need the same kind, so the choice
+    /// is made once for the app, never file by file.
+    static func keptArchitecture(for images: [MachOInspector.Image], target: String) -> String? {
+        func isApple(_ image: MachOInspector.Image) -> Bool {
+            image.architectures.contains { $0.hasPrefix("arm64") && $0 != "arm64_32" }
+        }
+        func isIntel(_ image: MachOInspector.Image) -> Bool {
+            image.architectures.contains { $0 == "x86_64" || $0 == "x86_64h" }
+        }
+        // macOS can't run i386 or PowerPC code, so it doesn't count.
+        let images = images.filter { isApple($0) || isIntel($0) }
+        let programs = images.filter(\.isProgram)
+        let wantsApple = target.hasPrefix("arm64")
+        let has = wantsApple ? isApple : isIntel
+        // An app only for the other kind of Mac keeps that kind throughout.
+        let isForOther = !images.isEmpty && !(programs.isEmpty ? images : programs).contains(where: has)
+        guard images.allSatisfy(isForOther ? (wantsApple ? isIntel : isApple) : has) else { return nil }
+        guard !isForOther else { return wantsApple ? "x86_64" : "arm64" }
+        guard wantsApple else { return target }
+        // A program can't load a library for the other Apple silicon
+        // instruction set, so all of the app has to keep the same one.
+        let kept = Set(programs.compactMap { preferredSlice(from: $0.architectures + ["none"], targetArchitecture: target) })
+        return kept.count > 1 ? nil : kept.first ?? target
+    }
+
+    /// `keptArchitecture` for the files of an app.
+    static func keptArchitecture(forFiles paths: [String], target: String) -> String? {
+        let lock = NSLock()
+        var images: [MachOInspector.Image] = []
+        // A few hundred at a time, so each step is worth a thread.
+        let step = 256
+        DispatchQueue.concurrentPerform(iterations: (paths.count + step - 1) / step) { index in
+            let found = paths[(index * step)..<min((index + 1) * step, paths.count)]
+                .compactMap(MachOInspector.image)
+            guard !found.isEmpty else { return }
+            lock.lock()
+            images += found
+            lock.unlock()
+        }
+        return keptArchitecture(for: images, target: target)
     }
 
     static func executableSupportsHost(
@@ -738,6 +800,14 @@ struct OptimizationHistory {
 
     var isEmpty: Bool {
         storedRecords().isEmpty
+    }
+
+    static let wasForgotten = Notification.Name("ArchifyOptimizedAppsWereForgotten")
+
+    /// Call on the main thread.
+    func forgetAll() {
+        defaults.removeObject(forKey: Self.key)
+        NotificationCenter.default.post(name: Self.wasForgotten, object: nil)
     }
 
     /// Stored records, after dropping those of apps that are gone.

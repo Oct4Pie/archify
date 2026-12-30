@@ -1,9 +1,14 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import os
+import plistlib
 import shutil
+import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +37,104 @@ class ArchifyCLITests(unittest.TestCase):
         app = self.root / name
         (app / "Contents" / "MacOS").mkdir(parents=True)
         return app
+
+    def make_signed_app(
+        self, name="Test.app", folder=None, tool="/usr/bin/true"
+    ):
+        """A signed app whose program holds code for both kinds of Mac."""
+        app = (folder or self.root) / name
+        runner = app / "Contents" / "MacOS" / "Runner"
+        runner.parent.mkdir(parents=True)
+        self.copy_tool(tool, runner)
+        (app / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleExecutable": "Runner",
+                    "CFBundleIdentifier": f"test.archify.{Path(name).stem}",
+                    "CFBundlePackageType": "APPL",
+                }
+            )
+        )
+        self.sign(app)
+        return app
+
+    def copy_tool(self, tool, path, architecture=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if architecture:
+            self.assertTrue(
+                archify.extract_slice(tool, architecture, str(path))
+            )
+        else:
+            shutil.copyfile(tool, path)
+        path.chmod(0o755)
+
+    def sign(self, path, entitlements=None):
+        options = []
+        if entitlements:
+            file = self.root / "entitlements.plist"
+            file.write_bytes(plistlib.dumps(entitlements))
+            options = ["--entitlements", str(file)]
+        subprocess.run(
+            [archify.CODESIGN, "--force", "--sign", "-", *options, str(path)],
+            check=True,
+            capture_output=True,
+        )
+
+    def make_mach(self, path, architectures, file_type):
+        """A Mach-O file that is only headers: enough to read, not to run."""
+        processors = {
+            "i386": (7, 3),
+            "x86_64": (0x01000007, 3),
+            "arm64": (0x0100000C, 0),
+            "arm64e": (0x0100000C, 2),
+        }
+        size = 8192
+        slices = [
+            struct.pack("<IIII", 0xFEEDFACF, *processors[name], file_type)
+            .ljust(size, b"\0")
+            for name in architectures
+        ]
+        data = slices[0]
+        if len(slices) > 1:
+            data = struct.pack(">II", 0xCAFEBABE, len(slices))
+            for index, name in enumerate(architectures):
+                data += struct.pack(
+                    ">IIIII", *processors[name], size * (index + 1), size, 13
+                )
+            data = data.ljust(size, b"\0") + b"".join(slices)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def make_program(self, path, *architectures):
+        self.make_mach(path, architectures, archify.MH_EXECUTE)
+
+    def make_library(self, path, *architectures):
+        self.make_mach(path, architectures, 6)
+
+    def run_cli(self, *arguments):
+        """Runs main and returns its exit status and printed messages."""
+        output = io.StringIO()
+        with mock.patch(
+            "sys.argv", ["archify.py", *map(str, arguments)]
+        ), contextlib.redirect_stdout(output):
+            status = archify.main()
+        return status, output.getvalue()
+
+    def make_output(self):
+        output = self.root / "Output"
+        output.mkdir()
+        return output
+
+    @staticmethod
+    def tree(folder):
+        return {
+            str(path.relative_to(folder)): (
+                path.lstat().st_mode,
+                path.lstat().st_mtime_ns,
+                path.read_bytes() if path.is_file() else None,
+            )
+            for path in [folder, *folder.rglob("*")]
+        }
 
     def test_is_mach_uses_header_not_executable_bit(self):
         binary = self.root / "binary"
@@ -67,9 +170,16 @@ class ArchifyCLITests(unittest.TestCase):
         self.assertEqual(
             archify.preferred_architecture(
                 ["i386", "x86_64"],
-                "arm64",
+                "x86_64",
             ),
             "x86_64",
+        )
+        # Never code for the other kind of Mac.
+        self.assertIsNone(
+            archify.preferred_architecture(
+                ["i386", "x86_64"],
+                "arm64",
+            )
         )
         self.assertIsNone(
             archify.preferred_architecture(
@@ -227,35 +337,37 @@ class ArchifyCLITests(unittest.TestCase):
     def test_failed_run_removes_only_its_own_copy(self):
         app = self.make_app()
         (app / "Contents" / "MacOS" / "Runner").write_bytes(b"payload")
-        output = self.root / "Output"
-        output.mkdir()
-        arguments = [
-            "archify.py", "-app", str(app), "-o", str(output), "-l", "-Ns",
-        ]
+        before = self.tree(app)
+        output = self.make_output()
+        other = output / "Other.app"
+        other.mkdir()
         copy = output / app.name
 
         def fail(*_args, **_kwargs):
+            # The copy has no visible name until every step succeeded.
+            self.assertFalse(copy.exists())
             raise RuntimeError("failed")
 
-        with mock.patch("sys.argv", arguments), mock.patch.object(
+        with mock.patch.object(
             archify, "thin_app_transactionally", side_effect=fail
         ):
-            self.assertEqual(archify.main(), 1)
-        self.assertFalse(copy.exists())
-        self.assertTrue((app / "Contents" / "MacOS" / "Runner").exists())
+            status, messages = self.run_cli("-app", app, "-o", output, "-Ns")
+        self.assertEqual(status, 1)
+        self.assertIn("No optimized copy was made", messages)
+        self.assertEqual(list(output.iterdir()), [other])
+        self.assertEqual(self.tree(app), before)
 
-        def replace_and_fail(path, *_args, **_kwargs):
-            os.rename(path, path + ".moved")
-            os.mkdir(path)
-            raise RuntimeError("failed")
+        def take_the_name(*_args, **_kwargs):
+            copy.mkdir()
+            return []
 
-        with mock.patch("sys.argv", arguments), mock.patch.object(
-            archify,
-            "thin_app_transactionally",
-            side_effect=replace_and_fail,
+        with mock.patch.object(
+            archify, "thin_app_transactionally", side_effect=take_the_name
         ):
-            self.assertEqual(archify.main(), 1)
-        self.assertTrue(copy.exists())
+            status, _ = self.run_cli("-app", app, "-o", output, "-Ns")
+        self.assertEqual(status, 1)
+        self.assertEqual(sorted(output.iterdir()), [other, copy])
+        self.assertEqual(list(copy.iterdir()), [])
 
     def test_duplicate_app_cleans_partial_on_failure(self):
         app = self.make_app()
@@ -339,33 +451,790 @@ class ArchifyCLITests(unittest.TestCase):
         archify.duplicate_app(str(app), str(output))
         self.assertTrue((output / app.name).is_dir())
 
-    def test_log_is_never_written_through_a_link(self):
+    def test_log_is_a_new_private_file(self):
+        app = self.make_signed_app()
         target = self.root / "target.txt"
         target.write_text("keep", encoding="utf-8")
-        archify.Log.log_buffer = ["message"]
+        symlink = self.root / "symlink-log.txt"
+        symlink.symlink_to(target)
+        dangling = self.root / "dangling-log.txt"
+        dangling.symlink_to(self.root / "missing.txt")
+        hardlink = self.root / "hardlink-log.txt"
+        os.link(target, hardlink)
+        output = self.make_output()
+        for existing in (target, symlink, dangling, hardlink):
+            status, _ = self.run_cli(
+                "-app", app, "-o", output, "-Ns", "--log_file", existing
+            )
+            self.assertEqual(status, 1)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+        self.assertFalse((self.root / "missing.txt").exists())
+        self.assertEqual(list(output.iterdir()), [])
+
+        log = self.root / "new-log.txt"
+        previous = os.umask(0)
         try:
-            fifo = self.root / "fifo-log.txt"
-            os.mkfifo(fifo)
-            with self.assertRaises(OSError):
-                archify.Log.save_log_to_file(str(fifo))
-
-            symlink = self.root / "symlink-log.txt"
-            symlink.symlink_to(target)
-            with self.assertRaises(OSError):
-                archify.Log.save_log_to_file(str(symlink))
-
-            hardlink = self.root / "hardlink-log.txt"
-            os.link(target, hardlink)
-            with self.assertRaises(OSError):
-                archify.Log.save_log_to_file(str(hardlink))
-            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
-
-            log = self.root / "process_log.txt"
-            log.write_text("old contents that are longer", encoding="utf-8")
-            archify.Log.save_log_to_file(str(log))
-            self.assertEqual(log.read_text(encoding="utf-8"), "message\n")
+            status, messages = self.run_cli(
+                "-app", app, "-o", output, "-Ns", "-L", log
+            )
         finally:
-            archify.Log.log_buffer = []
+            os.umask(previous)
+        self.assertEqual(status, 0, messages)
+        self.assertEqual(log.read_text(encoding="utf-8"), messages)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_no_log_by_default_and_existing_files_are_kept(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        notes = output / "process_log.txt"
+        notes.write_text("mine", encoding="utf-8")
+        status, _ = self.run_cli("-app", app, "-o", output, "-Ns", "-l")
+        self.assertEqual(status, 0)
+        self.assertEqual(notes.read_text(encoding="utf-8"), "mine")
+        self.assertEqual(sorted(output.iterdir()), [output / app.name, notes])
+
+    def test_never_writes_inside_an_original_app(self):
+        first = self.make_signed_app("First.app")
+        second = self.make_signed_app("Second.app")
+        nested = self.make_signed_app(
+            "Nested.app", second / "Contents" / "Helpers"
+        )
+        output = self.make_output()
+        before = self.tree(first), self.tree(second)
+        link = self.root / "link"
+        link.symlink_to(second / "Contents")
+
+        for apps, folder in (
+            ([first], first),
+            ([first], first / "Contents" / "MacOS"),
+            # Every app counts, not only the one being copied.
+            ([first, second], second / "Contents"),
+            ([first, second], link),
+            # So does an app around the one being copied.
+            ([nested], second / "Contents"),
+            # And an app that is already where the copies go.
+            ([nested, second], self.root),
+        ):
+            with mock.patch.object(archify, "duplicate_app") as duplicate:
+                status, messages = self.run_cli("-app", *apps, "-o", folder)
+            self.assertEqual(status, 1, (apps, folder))
+            self.assertIn("Choose another output folder", messages)
+            duplicate.assert_not_called()
+        with self.assertRaises(RuntimeError):
+            archify.duplicate_app(str(first), str(first / "Contents"))
+
+        status, _ = self.run_cli(
+            "-app", first, "-o", output, "-L", second / "Contents" / "log.txt"
+        )
+        self.assertEqual(status, 1)
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual((self.tree(first), self.tree(second)), before)
+
+    def test_launching_is_opt_in_and_stops_on_failure(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        with mock.patch.object(archify, "open_and_quit_app") as launch:
+            status, _ = self.run_cli("-app", app, "-o", output, "-Ns")
+            self.assertEqual(status, 0)
+            launch.assert_not_called()
+            shutil.rmtree(output / app.name)
+
+            launch.side_effect = RuntimeError("did not open")
+            with mock.patch.object(
+                archify, "thin_app_transactionally"
+            ) as thin:
+                status, _ = self.run_cli(
+                    "-app", app, "-o", output, "-Ns", "--launch"
+                )
+                self.assertEqual(status, 1)
+                self.assertEqual(list(output.iterdir()), [])
+
+                # A copy that is still open stays, but never looks finished.
+                launch.side_effect = archify.CopyStillOpen("still open")
+                status, messages = self.run_cli(
+                    "-app", app, "-o", output, "-Ns", "--launch"
+                )
+                self.assertEqual(status, 1)
+                self.assertIn("still open", messages)
+                thin.assert_not_called()
+        (hidden,) = output.iterdir()
+        self.assertTrue(hidden.name.startswith(".archify-copy-"))
+
+    def test_quits_only_what_it_started_and_never_by_force(self):
+        app = self.make_app()
+        runner = app / "Contents" / "MacOS" / "Runner"
+        outside = self.root / "Outside"
+        for tool in (runner, outside):
+            self.copy_tool("/bin/sleep", tool)
+            # macOS stops a plain copy of its own tools.
+            self.sign(tool)
+        opener = self.root / "open"
+        opener.write_text(
+            "#!/bin/sh\n"
+            '"$2/Contents/MacOS/Runner" 60 >/dev/null 2>&1 &\n',
+            encoding="utf-8",
+        )
+        opener.chmod(0o755)
+        other = subprocess.Popen([str(outside), "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+
+        with mock.patch.object(archify, "OPEN", str(opener)):
+            archify.open_and_quit_app(str(app), 1, 5)
+            self.assertEqual(archify.processes_in(str(app)), set())
+
+            opener.write_text(
+                "#!/bin/sh\ntrap '' TERM\n"
+                '"$2/Contents/MacOS/Runner" 60 >/dev/null 2>&1 &\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(archify.CopyStillOpen):
+                archify.open_and_quit_app(str(app), 1, 1)
+            running = archify.processes_in(str(app))
+            self.assertEqual(len(running), 1)
+            for pid in running:
+                os.kill(pid, signal.SIGKILL)
+
+            # Nothing opened, so there is nothing it may quit.
+            opener.write_text("#!/bin/sh\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                archify.open_and_quit_app(str(app), 0.5, 1)
+            opener.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                archify.open_and_quit_app(str(app), 0.5, 1)
+        self.assertIsNone(other.poll())
+
+    def test_keeps_one_cpu_family_for_the_whole_app(self):
+        def kept(target="arm64"):
+            return archify.architecture_to_keep(app, target)
+
+        app = self.make_app()
+        contents = app / "Contents"
+        library = contents / "Frameworks" / "Library.dylib"
+        self.make_library(library, "x86_64", "arm64")
+        self.assertEqual(kept(), "arm64")
+
+        # Every program has the wanted family. What macOS can't run or load
+        # anymore, object files and debug symbols don't count.
+        program = contents / "MacOS" / "Runner"
+        self.make_program(program, "x86_64", "arm64")
+        self.make_program(contents / "MacOS" / "Old", "i386")
+        self.make_library(contents / "PlugIns" / "Old.dylib", "i386")
+        self.make_mach(contents / "Resources" / "object.o", ["x86_64"], 1)
+        self.make_mach(contents / "Resources" / "symbols", ["x86_64"], 10)
+        self.assertEqual(kept(), "arm64")
+        self.assertEqual(kept("x86_64"), "x86_64")
+
+        # A nested helper, even one kept as a resource, without it.
+        helper = contents / "Resources" / "Helper.app" / "Contents" / "MacOS"
+        self.make_program(helper / "Helper", "x86_64")
+        self.assertIsNone(kept())
+        self.assertEqual(kept("x86_64"), "x86_64")
+
+        # Only for the other kind of Mac.
+        self.make_program(program, "i386", "x86_64")
+        self.assertEqual(kept(), "x86_64")
+        self.make_program(program, "arm64")
+        self.make_program(helper / "Helper", "arm64", "arm64e")
+        self.assertEqual(kept("x86_64"), "arm64")
+
+    def test_a_library_or_plugin_for_the_other_family_keeps_all_code(self):
+        app = self.make_app()
+        contents = app / "Contents"
+        program = contents / "MacOS" / "Runner"
+        library = contents / "Frameworks" / "Library.dylib"
+        plugin = contents / "PlugIns" / "Legacy"
+        self.make_program(program, "x86_64", "arm64")
+        self.make_library(library, "x86_64", "arm64")
+        for file_type in (6, 8):
+            for only, target, fine in (
+                ("x86_64", "arm64", "x86_64"),
+                ("arm64", "x86_64", "arm64"),
+            ):
+                self.make_mach(plugin, [only], file_type)
+                self.assertIsNone(archify.architecture_to_keep(app, target))
+                self.assertEqual(
+                    archify.architecture_to_keep(app, fine), fine
+                )
+
+        self.make_mach(plugin, ["x86_64"], 8)
+        before = self.tree(app)
+        status, messages = self.run_cli("-app", app, "-arch", "arm64", "-n")
+        self.assertEqual(status, 0)
+        self.assertIn(archify.MIXED_APP, messages)
+        self.assertEqual(
+            archify.thin_app_transactionally(str(app), "arm64"), []
+        )
+        self.assertEqual(self.tree(app), before)
+
+        # The programs only run on Intel, and a library lacks that.
+        self.make_program(program, "x86_64")
+        self.assertEqual(archify.architecture_to_keep(app, "arm64"), "x86_64")
+        self.make_library(library, "arm64")
+        self.assertIsNone(archify.architecture_to_keep(app, "arm64"))
+
+        # Without any program, the libraries decide.
+        program.unlink()
+        self.assertIsNone(archify.architecture_to_keep(app, "arm64"))
+        library.unlink()
+        self.assertEqual(archify.architecture_to_keep(app, "arm64"), "x86_64")
+
+    def test_stopping_a_run_leaves_no_copy(self):
+        app = self.make_app()
+        program = app / "Contents" / "MacOS" / "Runner"
+        self.make_program(program, "x86_64", "arm64")
+        # Stops in the middle, once there is something to clean up.
+        script = (
+            "import os, signal, sys, time, archify\n"
+            "number = int(sys.argv.pop())\n"
+            # Shells have their background jobs ignore this one.
+            "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "def thin(*_, **__):\n"
+            "    assert os.listdir(sys.argv[-1])\n"
+            "    os.kill(os.getpid(), number)\n"
+            "    time.sleep(30)\n"
+            "archify.thin_app_transactionally = thin\n"
+            "raise SystemExit(archify.run())\n"
+        )
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number):
+                output = self.root / f"Stopped {int(number)}"
+                output.mkdir()
+                result = subprocess.run(
+                    [
+                        sys.executable, "-c", script,
+                        "-app", str(app), "-Ns", "-o", str(output),
+                        str(int(number)),
+                    ],
+                    cwd=Path(archify.__file__).parent,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 128 + number, result)
+                self.assertIn("Stopped.", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(os.listdir(output), [])
+
+    def test_never_mixes_the_two_apple_silicon_kinds(self):
+        app = self.make_app()
+        program = app / "Contents" / "MacOS" / "Runner"
+        helper = app / "Contents" / "MacOS" / "Helper"
+        self.make_program(program, "x86_64", "arm64e")
+        self.assertEqual(archify.architecture_to_keep(app, "arm64"), "arm64e")
+        self.make_program(helper, "x86_64", "arm64")
+        self.assertIsNone(archify.architecture_to_keep(app, "arm64"))
+        self.make_program(program, "x86_64", "arm64", "arm64e")
+        self.assertEqual(archify.architecture_to_keep(app, "arm64"), "arm64")
+        self.assertEqual(archify.architecture_to_keep(app, "x86_64"), "x86_64")
+
+    def test_app_for_the_other_kind_of_mac_keeps_its_own_code(self):
+        app = self.make_app()
+        program = app / "Contents" / "MacOS" / "Runner"
+        library = app / "Contents" / "Frameworks" / "Library.dylib"
+        self.make_program(program, "i386", "x86_64")
+        self.make_library(library, "x86_64", "arm64")
+        with contextlib.redirect_stdout(io.StringIO()):
+            estimate = archify.dry_run(str(app), "arm64", False)
+        self.assertEqual(estimate, 2 * 8192)
+        changed = archify.thin_app_transactionally(str(app), "arm64")
+        self.assertEqual(len(changed), 2)
+        for path in (program, library):
+            self.assertEqual(archify.get_architectures(str(path)), ["x86_64"])
+
+    def test_file_without_the_kept_family_stays_whole(self):
+        app = self.make_app()
+        program = app / "Contents" / "MacOS" / "Runner"
+        symbols = app / "Contents" / "Resources" / "symbols"
+        self.make_program(program, "x86_64", "arm64")
+        self.make_mach(symbols, ["i386", "x86_64"], 10)
+        before = symbols.read_bytes()
+        changed = archify.thin_app_transactionally(str(app), "arm64")
+        self.assertEqual(changed, [str(program.resolve())])
+        self.assertEqual(symbols.read_bytes(), before)
+
+    ATTRIBUTES = {
+        "com.example.note": "keep",
+        "com.apple.quarantine": "0081;66000000;Test;",
+        "com.apple.ResourceFork": "unique",
+    }
+
+    def add_attributes(self, path, names):
+        for name in names:
+            subprocess.run(
+                [
+                    "/usr/bin/xattr", "-w", name, self.ATTRIBUTES[name],
+                    str(path),
+                ],
+                check=True,
+            )
+
+    def assert_attributes(self, path, names):
+        self.assertEqual(
+            archify.extended_attributes(path),
+            {
+                name.encode(): self.ATTRIBUTES[name].encode()
+                for name in names
+            },
+        )
+
+    def test_thinning_keeps_attributes_and_the_resource_fork(self):
+        # codesign refuses to sign a file with a resource fork.
+        plain = ["com.example.note", "com.apple.quarantine"]
+        for index, (names, options) in enumerate(
+            (
+                (list(self.ATTRIBUTES), ["-Ns"]),
+                (list(self.ATTRIBUTES), ["-Ns", "-Nc"]),
+                (plain, ["-Ns"]),
+                (plain, ["-Ns"]),
+                (plain, ["-Ns", "-cs"]),
+            )
+        ):
+            app = self.make_signed_app(f"App{index}.app", tool="/bin/ls")
+            name = Path("Contents", "MacOS", "Runner")
+            self.add_attributes(app / name, names)
+            has_list = index < 3
+            if has_list:
+                subprocess.run(
+                    [
+                        "/bin/chmod", "+a", "everyone deny writeattr",
+                        str(app / name),
+                    ],
+                    check=True,
+                )
+            output = self.root / f"Output{index}"
+            output.mkdir()
+            status, messages = self.run_cli("-app", app, "-o", output, *options)
+            self.assertEqual(status, 0, messages)
+            copied = output / app.name / name
+            self.assertEqual(len(archify.get_architectures(str(copied))), 1)
+            self.assert_attributes(copied, names)
+            # An access list could forbid the steps of compression.
+            self.assertEqual(
+                bool(copied.lstat().st_flags & archify.UF_COMPRESSED),
+                not has_list,
+            )
+            self.assert_attributes(app / name, names)
+            listing = subprocess.run(
+                ["/bin/ls", "-le", str(copied)],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            self.assertEqual("deny writeattr" in listing, has_list)
+
+    def test_file_whose_attributes_cannot_be_kept_stays_whole(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        real = archify.extended_attributes
+
+        def forget(path):
+            found = real(path)
+            if "prepared-" in str(path):
+                found.pop(b"com.example.note")
+            return found
+
+        runner = app / "Contents" / "MacOS" / "Runner"
+        self.add_attributes(runner, ["com.example.note"])
+        with mock.patch.object(
+            archify, "extended_attributes", side_effect=forget
+        ):
+            status, messages = self.run_cli("-app", app, "-o", output, "-Ns")
+        self.assertEqual(status, 0)
+        self.assertIn("Runner keeps all its code", messages)
+        copied = output / app.name / "Contents" / "MacOS" / "Runner"
+        self.assertEqual(copied.read_bytes(), runner.read_bytes())
+        self.assert_attributes(copied, ["com.example.note"])
+
+    def test_tells_apart_why_a_signature_is_not_valid(self):
+        app = self.make_signed_app()
+        note = app / "Contents" / "Resources" / "note.txt"
+        note.parent.mkdir()
+        note.write_text("sealed", encoding="utf-8")
+        self.sign(app)
+        self.assertEqual(archify.signature_state(app), "valid")
+        note.chmod(0)
+        self.assertEqual(archify.signature_state(app), "unchecked")
+        note.chmod(0o644)
+        with mock.patch.object(archify, "CODESIGN", "/nonexistent"):
+            self.assertEqual(archify.signature_state(app), "unchecked")
+        note.write_text("changed", encoding="utf-8")
+        self.assertEqual(archify.signature_state(app), "invalid")
+        subprocess.run(
+            [archify.CODESIGN, "--remove-signature", str(app)],
+            check=True, capture_output=True,
+        )
+        self.assertEqual(archify.signature_state(app), "unsigned")
+
+    def test_reports_a_signature_that_was_not_valid_before(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+        arguments = ["-app", app, "-o", output, "-Ns"]
+        status, messages = self.run_cli(*arguments)
+        self.assertEqual(status, 0)
+        self.assertNotIn("Warning", messages)
+        shutil.rmtree(output / app.name)
+
+        # Not sealed, so the original is not valid, and that is no failure.
+        (app / "Contents" / "extra.txt").write_text("x", encoding="utf-8")
+        warning = "The original app's signature was already not valid"
+        status, messages = self.run_cli(*arguments)
+        self.assertEqual(status, 0)
+        self.assertIn(warning, messages)
+        self.assertIn("not checked either", messages)
+        self.assertLess(messages.index(warning), messages.index("Saved:"))
+        shutil.rmtree(output / app.name)
+        status, messages = self.run_cli(*arguments, "-cs")
+        self.assertEqual(status, 0)
+        self.assertIn(warning, messages)
+        self.assertIn("new ad-hoc signature, which is valid", messages)
+        shutil.rmtree(output / app.name)
+
+        for state, warning in archify.SOURCE_SIGNATURE_WARNINGS.items():
+            with mock.patch.object(
+                archify, "signature_state", return_value=state
+            ):
+                status, messages = self.run_cli(*arguments)
+            self.assertEqual(status, 0)
+            self.assertIn(warning, messages)
+            shutil.rmtree(output / app.name)
+
+    def test_copy_of_a_valid_app_has_to_be_valid(self):
+        app = self.make_signed_app()
+        output = self.make_output()
+
+        def break_seal(copy, *_, **__):
+            Path(copy, "Contents", "extra.txt").write_text("x")
+            return []
+
+        with mock.patch.object(
+            archify, "thin_app_transactionally", side_effect=break_seal
+        ):
+            status, messages = self.run_cli("-app", app, "-o", output, "-Ns")
+        self.assertEqual(status, 1)
+        self.assertIn("signature is not valid", messages)
+        self.assertEqual(list(output.iterdir()), [])
+
+    def test_mixed_app_is_only_compressed(self):
+        app = self.make_signed_app()
+        helper = app / "Contents" / "Helpers" / "Helper"
+        self.copy_tool("/usr/bin/true", helper, "x86_64")
+        self.sign(helper)
+        self.sign(app)
+        before = self.tree(app)
+        output = self.make_output()
+
+        status, messages = self.run_cli("-app", app, "-arch", "arm64", "-n")
+        self.assertEqual(status, 0)
+        self.assertIn(archify.MIXED_APP, messages)
+        self.assertNotIn("keep arm64", messages)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(archify.dry_run(str(app), "arm64", False), 0)
+
+        status, messages = self.run_cli(
+            "-app", app, "-o", output, "-arch", "arm64", "-Ns"
+        )
+        self.assertEqual(status, 0)
+        self.assertIn(archify.MIXED_APP, messages)
+        copy = output / app.name
+        for name, (_, _, contents) in before.items():
+            if contents is not None:
+                self.assertEqual((copy / name).read_bytes(), contents)
+        runner = copy / "Contents" / "MacOS" / "Runner"
+        self.assertTrue(runner.lstat().st_flags & archify.UF_COMPRESSED)
+        self.assertTrue(archify.has_valid_code_signature(str(copy), deep=True))
+        self.assertEqual(self.tree(app), before)
+
+    def test_unknown_architecture_is_refused(self):
+        status, _ = self.run_cli("-app", self.make_app(), "-arch", "arm46")
+        self.assertEqual(status, 1)
+
+    def test_failed_signing_leaves_no_copy(self):
+        app = self.make_signed_app(tool="/bin/ls")
+        output = self.make_output()
+        arguments = ["-app", app, "-o", output, "-Ns", "-cs"]
+        with mock.patch.object(
+            archify, "sign_app_with_codesign", return_value=False
+        ):
+            self.assertEqual(self.run_cli(*arguments)[0], 1)
+        self.assertEqual(list(output.iterdir()), [])
+
+        # Signing that reports success is checked too.
+        def break_seal(copy, _no_entitlements):
+            shutil.copyfile("/bin/cat", Path(copy, "Contents/MacOS/Runner"))
+            return True
+
+        with mock.patch.object(
+            archify, "sign_app_with_codesign", side_effect=break_seal
+        ):
+            self.assertEqual(self.run_cli(*arguments)[0], 1)
+        self.assertEqual(list(output.iterdir()), [])
+
+        status, _ = self.run_cli(*arguments)
+        self.assertEqual(status, 0)
+        copy = output / app.name
+        self.assertTrue(archify.has_valid_code_signature(str(copy), deep=True))
+        # codesign rewrites the program, so it is compressed afterwards.
+        runner = copy / "Contents" / "MacOS" / "Runner"
+        self.assertTrue(runner.lstat().st_flags & archify.UF_COMPRESSED)
+
+    def test_ldid_signature_is_checked(self):
+        # An app whose signature is broken already is signed with ldid.
+        app = self.make_signed_app(tool="/bin/ls")
+        (app / "Contents" / "_CodeSignature" / "CodeResources").unlink()
+        output = self.make_output()
+        ldid = self.root / "ldid"
+        ldid.write_text(
+            "#!/bin/sh\nprintf broken | "
+            'dd of="$2" bs=1 seek=16384 conv=notrunc 2>/dev/null\n',
+            encoding="utf-8",
+        )
+        ldid.chmod(0o755)
+        with mock.patch.object(
+            archify, "find_compatible_ldid", return_value=str(ldid)
+        ):
+            status, messages = self.run_cli("-app", app, "-o", output)
+            self.assertEqual(status, 1)
+            self.assertIn("is not valid", messages)
+            self.assertEqual(list(output.iterdir()), [])
+
+            ldid.write_text(
+                '#!/bin/sh\nexec /usr/bin/codesign -f -s - "$2"\n',
+                encoding="utf-8",
+            )
+            self.sign(
+                app / "Contents" / "MacOS" / "Runner",
+                {"com.apple.security.cs.allow-jit": True},
+            )
+            (app / "Contents" / "_CodeSignature" / "CodeResources").unlink()
+            status, messages = self.run_cli("-app", app, "-o", output)
+        self.assertEqual(status, 0)
+        self.assertIn("macOS ignores the entitlements", messages)
+
+    def test_ldid_does_not_lose_attributes(self):
+        app = self.make_signed_app(tool="/bin/ls")
+        runner = app / "Contents" / "MacOS" / "Runner"
+        self.add_attributes(runner, self.ATTRIBUTES)
+        runner.chmod(0o555)
+        (app / "Contents" / "_CodeSignature" / "CodeResources").unlink()
+        output = self.make_output()
+        # Like ldid, this leaves a new file without any attributes.
+        ldid = self.root / "ldid"
+        ldid.write_text(
+            '#!/bin/sh\nset -e\ncat "$2" > "$2.new"\n'
+            '/usr/bin/codesign -f -s - "$2.new"\nmv -f "$2.new" "$2"\n',
+            encoding="utf-8",
+        )
+        ldid.chmod(0o755)
+        with mock.patch.object(
+            archify, "find_compatible_ldid", return_value=str(ldid)
+        ):
+            status, messages = self.run_cli("-app", app, "-o", output)
+        self.assertEqual(status, 0, messages)
+        copied = output / app.name / "Contents" / "MacOS" / "Runner"
+        self.assert_attributes(copied, self.ATTRIBUTES)
+        self.assertEqual(copied.stat().st_mode & 0o777, 0o555)
+
+    def test_signing_keeps_the_entitlements_of_each_program(self):
+        allow_jit = "com.apple.security.cs.allow-jit"
+        camera = "com.apple.security.device.camera"
+        team = "com.apple.developer.team-identifier"
+        app = self.make_signed_app("Outer.app")
+        contents = app / "Contents"
+        helper = self.make_signed_app("Helper.app", contents / "Helpers")
+        tool = contents / "MacOS" / "tool"
+        resource = contents / "Resources" / "resource-tool"
+        plain = contents / "MacOS" / "plain"
+        for path in (tool, resource, plain):
+            self.copy_tool("/usr/bin/true", path)
+        self.sign(tool, {camera: True})
+        self.sign(resource, {"com.apple.security.network.client": True})
+        self.sign(plain)
+        self.sign(helper, {allow_jit: True, team: "ABCDE12345"})
+        self.sign(app, {"com.apple.security.device.audio-input": True})
+        output = self.make_output()
+
+        status, messages = self.run_cli(
+            "-app", app, "-o", output, "-Ns", "-cs"
+        )
+        self.assertEqual(status, 0, messages)
+        copy = output / app.name / "Contents"
+        for path, expected in (
+            (copy.parent, {"com.apple.security.device.audio-input": True}),
+            (copy / "Helpers" / "Helper.app", {allow_jit: True}),
+            (copy / "MacOS" / "tool", {camera: True}),
+            (copy / "MacOS" / "plain", {}),
+            (
+                copy / "Resources" / "resource-tool",
+                {"com.apple.security.network.client": True},
+            ),
+        ):
+            self.assertEqual(archify.read_entitlements(str(path)), expected)
+        # What an ad-hoc signature can't carry is reported.
+        self.assertIn("Helper.app/Contents/MacOS/Runner loses", messages)
+        self.assertIn(team, messages)
+        self.assertTrue(
+            archify.has_valid_code_signature(str(copy.parent), deep=True)
+        )
+
+        shutil.rmtree(copy.parent)
+        status, _ = self.run_cli(
+            "-app", app, "-o", output, "-Ns", "-cs", "-Ne"
+        )
+        self.assertEqual(status, 0)
+        for path in (copy.parent, copy / "Helpers" / "Helper.app"):
+            self.assertEqual(archify.read_entitlements(str(path)), {})
+
+    def test_signing_reseals_nested_apps_kept_as_resources(self):
+        # codesign --deep doesn't sign code in Resources, but thinning the
+        # add-on breaks the seal of the app that holds it.
+        app = self.make_signed_app("Outer.app")
+        nested = self.make_signed_app(
+            "Nested.app", app / "Contents" / "Resources"
+        )
+        self.copy_tool(
+            "/usr/bin/true", nested / "Contents" / "Resources" / "addon.node"
+        )
+        self.sign(nested)
+        self.sign(app)
+        output = self.make_output()
+        status, _ = self.run_cli("-app", app, "-o", output, "-Ns", "-cs")
+        self.assertEqual(status, 0)
+        copied = output / "Outer.app" / "Contents" / "Resources" / "Nested.app"
+        self.assertEqual(
+            len(
+                archify.get_architectures(
+                    str(copied / "Contents" / "Resources" / "addon.node")
+                )
+            ),
+            1,
+        )
+        self.assertTrue(archify.has_valid_code_signature(str(copied), deep=True))
+
+    def test_hard_links_are_one_file(self):
+        app = self.make_app()
+        first = app / "Contents" / "MacOS" / "First"
+        second = app / "Contents" / "MacOS" / "Second"
+        self.copy_tool("/usr/bin/true", first)
+        alone = archify.calculate_app_size(app)
+        target = archify.machine_architecture()
+        with contextlib.redirect_stdout(io.StringIO()):
+            estimate = archify.dry_run(str(app), target, False)
+            os.link(first, second)
+            self.assertEqual(
+                archify.dry_run(str(app), target, False), estimate
+            )
+        self.assertEqual(archify.calculate_app_size(app), alone)
+
+        changed = archify.thin_app_transactionally(str(app), target)
+        self.assertEqual(len(changed), 2)
+        self.assertTrue(first.samefile(second))
+        self.assertEqual(len(archify.get_architectures(str(second))), 1)
+
+    def test_hard_link_to_a_sealed_file_is_not_thinned(self):
+        app, runner, resource = self.make_signed_app_with_sealed_resource()
+        runner.unlink()
+        os.link(resource, runner)
+        self.sign(app)
+        # Signing replaced the program, so link the sealed file again.
+        tool = app / "Contents" / "MacOS" / "tool"
+        os.link(resource, tool)
+        planned = archify.plan_thinning(
+            app.resolve(), archify.machine_architecture(), keep_signature=True
+        )
+        self.assertNotIn(str(tool.resolve()), [path for path, _ in planned])
+
+    def test_estimate_of_a_compressed_binary_is_its_share_on_disk(self):
+        path = self.root / "tool"
+        self.copy_tool("/usr/bin/true", path)
+        kept = archify.preferred_architecture(
+            archify.get_architectures(str(path)),
+            archify.machine_architecture(),
+        )
+        plain = archify.removable_size(str(path), kept)
+        self.assertEqual(archify.compress_file(str(path)), "compressed")
+        self.assertLess(archify.removable_size(str(path), kept), plain // 2)
+
+    def test_thins_binaries_that_are_already_compressed(self):
+        app = self.make_app()
+        runner = app / "Contents" / "MacOS" / "Runner"
+        self.copy_tool("/usr/bin/true", runner)
+        target = archify.machine_architecture()
+        kept = archify.preferred_architecture(
+            archify.get_architectures(str(runner)), target
+        )
+        expected = self.root / "expected"
+        archify.extract_slice(str(runner), kept, str(expected))
+        for compress in (True, False):
+            self.copy_tool("/usr/bin/true", runner)
+            self.assertEqual(archify.compress_file(str(runner)), "compressed")
+            archify.thin_app_transactionally(
+                str(app), target, compress=compress
+            )
+            self.assertEqual(runner.read_bytes(), expected.read_bytes())
+
+    def test_compression_memory_does_not_grow_with_the_file(self):
+        path = self.root / "large"
+        with path.open("wb") as file:
+            for index in range(64):
+                file.write(bytes([index]) * (1024 * 1024))
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import resource, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import archify\n"
+                "used = lambda: resource.getrusage("
+                "resource.RUSAGE_SELF).ru_maxrss\n"
+                "before = used()\n"
+                "print(archify.compress_file(sys.argv[2]), used() - before)",
+                str(ROOT),
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        outcome, growth = result.stdout.split()
+        self.assertEqual(outcome, "compressed")
+        self.assertLess(int(growth), 24 * 1024 * 1024)
+
+    def test_failed_compression_restores_the_file(self):
+        payload = b"".join(
+            index.to_bytes(4, "little") for index in range(700_000)
+        )
+        path = self.root / "payload"
+        path.write_bytes(payload)
+        reads_back = archify._reads_back_as
+        with mock.patch.object(
+            archify,
+            "_reads_back_as",
+            side_effect=lambda *arguments: (
+                reads_back(*arguments)
+                and not path.lstat().st_flags & archify.UF_COMPRESSED
+            ),
+        ):
+            self.assertEqual(archify.compress_file(str(path)), "unchanged")
+        self.assertEqual(path.read_bytes(), payload)
+        self.assertFalse(path.lstat().st_flags & archify.UF_COMPRESSED)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["payload"])
+        self.assertEqual(archify.compress_file(str(path)), "compressed")
+        self.assertEqual(path.read_bytes(), payload)
+
+    def test_read_only_binaries_are_thinned(self):
+        app = self.make_signed_app()
+        runner = app / "Contents" / "MacOS" / "Runner"
+        runner.chmod(0o555)
+        output = self.make_output()
+        for options in ([], ["-cs"]):
+            status, _ = self.run_cli(
+                "-app", app, "-o", output, "-Ns", *options
+            )
+            self.assertEqual(status, 0)
+            copied = output / app.name / "Contents" / "MacOS" / "Runner"
+            self.assertEqual(copied.stat().st_mode & 0o777, 0o555)
+            self.assertEqual(len(archify.get_architectures(str(copied))), 1)
+            shutil.rmtree(output / app.name)
 
     def test_refuses_untrusted_output_folder_before_writing_anything(self):
         output = self.root / "Output"
@@ -375,7 +1244,7 @@ class ArchifyCLITests(unittest.TestCase):
                 mock.patch.object(archify, "duplicate_app") as duplicate:
             parse.return_value = mock.Mock(
                 app_dir=[str(self.make_app())], output_dir=str(output),
-                dry_run=False,
+                dry_run=False, arch="arm64", log_file=None,
             )
             self.assertEqual(archify.main(), 1)
             duplicate.assert_not_called()
@@ -387,7 +1256,7 @@ class ArchifyCLITests(unittest.TestCase):
                 mock.patch.object(archify, "duplicate_app") as duplicate:
             parse.return_value = mock.Mock(
                 app_dir=[str(self.make_app())], output_dir=str(self.root),
-                dry_run=False,
+                dry_run=False, arch="arm64", log_file=None,
             )
             self.assertEqual(archify.main(), 1)
             duplicate.assert_not_called()
@@ -406,21 +1275,19 @@ class ArchifyCLITests(unittest.TestCase):
         kept = archify.preferred_architecture([n for n, _ in slices], target)
         expected = sum(size for name, size in slices if name != kept)
 
-        archify.Log.log_buffer = []
-        with mock.patch.object(archify, "parse_arguments") as parse:
-            parse.return_value = mock.Mock(
-                app_dir=[str(app)], output_dir=str(output), arch=target,
-                codesign=False, dry_run=True,
-            )
-            self.assertEqual(archify.main(), 0)
-
-        self.assertEqual(archify.dry_run(str(app), target, False), expected)
+        status, log = self.run_cli("-app", app, "-o", output, "-n")
+        self.assertEqual(status, 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(archify.dry_run(str(app), target, False), expected)
         self.assertEqual(hashlib.sha256(runner.read_bytes()).hexdigest(), before)
         self.assertEqual(list(output.iterdir()), [])
-        log = "\n".join(archify.Log.log_buffer)
         self.assertIn(f"Contents/MacOS/Runner: keep {kept}", log)
-        self.assertIn("nothing was copied or changed", log)
-        archify.Log.log_buffer = []
+        self.assertIn("no app was copied or changed", log)
+        self.assertNotIn("the log was written", log)
+        log_file = self.root / "dry-run.txt"
+        _, log = self.run_cli("-app", app, "-n", "-L", log_file)
+        self.assertIn(f"Only the log was written: {log_file}", log)
+        self.assertEqual(log_file.read_text(encoding="utf-8"), log)
 
         # Inputs a real run would refuse are reported, not estimated.
         not_an_app = self.root / "notes.txt"
@@ -428,13 +1295,7 @@ class ArchifyCLITests(unittest.TestCase):
         for bad in (not_an_app, self.root / "Output"):
             with self.assertRaises(RuntimeError):
                 archify.dry_run(str(bad), target, False)
-        with mock.patch.object(archify, "parse_arguments") as parse:
-            parse.return_value = mock.Mock(
-                app_dir=[str(not_an_app)], output_dir=str(output), arch=target,
-                codesign=False, dry_run=True,
-            )
-            self.assertEqual(archify.main(), 1)
-        archify.Log.log_buffer = []
+        self.assertEqual(self.run_cli("-app", not_an_app, "-n")[0], 1)
 
     def test_transactional_thinning_preserves_signature(self):
         app = self.make_app()
@@ -763,6 +1624,11 @@ class ArchifyCLITests(unittest.TestCase):
         data = data.ljust(4096, b"\0")
         data += b"!<arch>\n".ljust(4096, b"\0") * 2
         archive.write_bytes(data)
+        with contextlib.redirect_stdout(io.StringIO()):
+            estimate = archify.dry_run(
+                str(app), archify.machine_architecture(), False
+            )
+        self.assertEqual(estimate, 0)
 
         changed = archify.thin_app_transactionally(
             str(app),

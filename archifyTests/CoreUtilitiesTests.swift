@@ -300,14 +300,39 @@ final class ArchitectureUtilitiesTests: XCTestCase {
         )
     }
 
-    func testPreferredSliceFallsBackToIntelForAppleSiliconTarget() {
-        XCTAssertEqual(
-            ArchitectureUtilities.preferredSlice(
-                from: ["i386", "x86_64"],
-                targetArchitecture: "arm64"
-            ),
-            "x86_64"
-        )
+    func testNeverPicksCodeForTheOtherKindOfMac() {
+        XCTAssertNil(ArchitectureUtilities.preferredSlice(from: ["i386", "x86_64"], targetArchitecture: "arm64"))
+        XCTAssertNil(ArchitectureUtilities.preferredSlice(from: ["arm64", "arm64e"], targetArchitecture: "x86_64"))
+    }
+
+    func testAnAppKeepsOneKindOfCodeThroughout() {
+        func kept(_ programs: [[String]], _ target: String = "arm64", loads: [[String]] = []) -> String? {
+            ArchitectureUtilities.keptArchitecture(
+                for: programs.map { .init(isProgram: true, architectures: $0) } + loads.map { .init(isProgram: false, architectures: $0) },
+                target: target
+            )
+        }
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["arm64"]]), "arm64")
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["arm64"]], "x86_64"), nil)
+        // Every program needs Intel code, so its libraries do as well.
+        XCTAssertEqual(kept([["x86_64"], ["i386", "x86_64"]]), "x86_64")
+        // One program needs it, and shares the libraries of the others.
+        XCTAssertNil(kept([["arm64", "x86_64"], ["x86_64"]]))
+        // Nothing runs i386 code any more.
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["i386"]]), "arm64")
+        XCTAssertEqual(kept([]), "arm64")
+        // An Intel plug-in runs with Rosetta, and needs the Intel code of
+        // the app it is in.
+        XCTAssertNil(kept([["arm64", "x86_64"]], loads: [["x86_64"], ["arm64", "x86_64"]]))
+        XCTAssertNil(kept([["arm64", "x86_64"]], "x86_64", loads: [["arm64"]]))
+        XCTAssertNil(kept([["x86_64"]], loads: [["arm64"]]))
+        XCTAssertEqual(kept([["x86_64"]], loads: [["arm64", "x86_64"]]), "x86_64")
+        XCTAssertEqual(kept([["arm64", "x86_64"]], loads: [["i386"], ["arm64"]]), "arm64")
+        XCTAssertEqual(kept([], loads: [["x86_64"]]), "x86_64")
+        // Programs and libraries can't mix the two Apple silicon kinds.
+        XCTAssertEqual(kept([["arm64e", "x86_64"], ["arm64e"]]), "arm64e")
+        XCTAssertNil(kept([["arm64e", "x86_64"], ["arm64", "x86_64"]]))
+        XCTAssertEqual(kept([["arm64e", "arm64", "x86_64"], ["arm64", "x86_64"]]), "arm64")
     }
 
     func testPreferredSliceRejectsSingleArchitectureAndUnsupportedFallbacks() {
@@ -351,7 +376,7 @@ final class ArchitectureUtilitiesTests: XCTestCase {
         XCTAssertEqual(
             ArchitectureUtilities.removableSize(
                 architectureSizes: ["i386": 40, "x86_64": 100],
-                targetArchitecture: "arm64"
+                targetArchitecture: "x86_64"
             ),
             40
         )
@@ -525,7 +550,7 @@ final class OptimizationHistoryTests: XCTestCase {
         sandboxURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("archify-history-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: sandboxURL, withIntermediateDirectories: true)
-        suiteName = "archify-history-tests-\(UUID().uuidString)"
+        suiteName = UserDefaults.testSuiteName()
         defaults = UserDefaults(suiteName: suiteName)
     }
 

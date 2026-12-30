@@ -182,7 +182,7 @@ final class HelperPathValidatorTests: XCTestCase {
                 .first
         )
         let target = try XCTUnwrap(validator.languageResourceTarget(offered))
-        XCTAssertNil(SecureDirectoryRemover().remove(target))
+        XCTAssertNil(try remover().remove([target], fromApplication: appURL.path))
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: offered))
         XCTAssertTrue(
@@ -208,30 +208,78 @@ final class HelperPathValidatorTests: XCTestCase {
         }
     }
 
-    func testPartialLanguageRemovalIsNotReportedAsUnchanged() throws {
-        let language = allowedURL
-            .appendingPathComponent("Example.app", isDirectory: true)
-            .appendingPathComponent("Contents/Resources/fr.lproj", isDirectory: true)
-        try FileManager.default.createDirectory(at: language, withIntermediateDirectories: true)
-        for index in 0..<8 {
-            try Data("v".utf8).write(to: language.appendingPathComponent("file\(index).strings"))
-        }
-        // An immutable file cannot be deleted, so removal stops part way.
-        let locked = language.appendingPathComponent("locked.strings")
-        try Data("v".utf8).write(to: locked)
-        XCTAssertEqual(chflags(locked.path, UInt32(UF_IMMUTABLE)), 0)
-        defer { _ = chflags(locked.path, 0) }
+    private func remover() throws -> SecureDirectoryRemover {
+        let staging = sandboxURL.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        return SecureDirectoryRemover(staging: staging)
+    }
 
-        let target = try XCTUnwrap(validator.languageResourceTarget(language.path))
-        let message = SecureDirectoryRemover().remove(target)
-        let remaining = try FileManager.default.contentsOfDirectory(atPath: language.path)
-
-        XCTAssertTrue(remaining.contains("locked.strings"))
-        if remaining.count < 9 {
-            XCTAssertEqual(message, SecureDirectoryRemover.partialRemovalMessage)
-        } else {
-            XCTAssertEqual(message, ApplicationThinner.changeNotPermittedMessage)
+    private func makeLanguages(_ names: [String]) throws -> (app: String, targets: [ValidatedHelperPath]) {
+        let app = allowedURL.appendingPathComponent("Example.app", isDirectory: true)
+        let targets = try names.map { name -> ValidatedHelperPath in
+            let folder = app.appendingPathComponent("Contents/Resources/\(name).lproj", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: folder.appendingPathComponent("a.strings"))
+            return try XCTUnwrap(validator.languageResourceTarget(folder.path))
         }
+        return (app.path, targets)
+    }
+
+    private func languages(_ app: String) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: app + "/Contents/Resources").sorted()
+    }
+
+    func testALockedFileDoesNotStopALanguageHalfway() throws {
+        let (app, targets) = try makeLanguages(["de", "fr"])
+        let locked = app + "/Contents/Resources/fr.lproj/a.strings"
+        XCTAssertEqual(chflags(locked, UInt32(UF_IMMUTABLE)), 0)
+        let remover = try remover()
+
+        XCTAssertNil(remover.remove(targets, fromApplication: app))
+
+        XCTAssertEqual(try languages(app), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), [])
+    }
+
+    func testAllLanguagesComeBackWhenOneCannotGo() throws {
+        let (app, targets) = try makeLanguages(["de", "es", "fr"])
+        // Another folder has the last one's name by now.
+        let last = app + "/Contents/Resources/fr.lproj"
+        try FileManager.default.moveItem(atPath: last, toPath: last + "-old")
+        try FileManager.default.createDirectory(atPath: last, withIntermediateDirectories: false)
+        let remover = try remover()
+
+        XCTAssertEqual(remover.remove(targets, fromApplication: app), SecureDirectoryRemover.appChangedMessage)
+
+        XCTAssertEqual(try languages(app), ["de.lproj", "es.lproj", "fr.lproj", "fr.lproj-old"])
+        XCTAssertEqual(try String(contentsOfFile: app + "/Contents/Resources/de.lproj/a.strings", encoding: .utf8), "de")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), [])
+    }
+
+    func testAnUpdateDuringARemovalKeepsEveryLanguage() throws {
+        let (app, targets) = try makeLanguages(["de", "fr"])
+        let info = URL(fileURLWithPath: app + "/Contents/Info.plist")
+        try Data("one".utf8).write(to: info)
+        let revision = try XCTUnwrap(AppRevision(path: app))
+
+        let error = try remover().remove(targets, fromApplication: app) {
+            try? Data("version two".utf8).write(to: info)
+            return AppRevision(path: app) == revision
+        }
+
+        XCTAssertEqual(error, SecureDirectoryRemover.appChangedMessage)
+        XCTAssertEqual(try languages(app), ["de.lproj", "fr.lproj"])
+    }
+
+    func testLeftoverLanguagesAreDeletedLater() throws {
+        let remover = try remover()
+        let left = remover.staging.appendingPathComponent(SecureDirectoryRemover.stagingPrefix + "x/0/deep")
+        let other = remover.staging.appendingPathComponent("other")
+        for folder in [left, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+
+        remover.removeLeftovers()
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: remover.staging.path), ["other"])
     }
 
     func testSecureDirectoryRemoverDeletesTargetWithoutFollowingSymlinks()
@@ -269,7 +317,7 @@ final class HelperPathValidatorTests: XCTestCase {
         let target = try XCTUnwrap(
             validator.languageResourceTarget(language.path)
         )
-        XCTAssertNil(SecureDirectoryRemover().remove(target))
+        XCTAssertNil(try remover().remove([target], fromApplication: allowedURL.path + "/Example.app"))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: language.path)
         )

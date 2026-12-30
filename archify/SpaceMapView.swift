@@ -120,7 +120,7 @@ struct SpaceMapView: View {
             }
         }
         .sheet(item: $viewModel.review) { review in
-            TrashReviewSheet(review: review) { viewModel.moveToTrash($0, policy: review.policy) }
+            TrashReviewSheet(review: review) { viewModel.moveToTrash($0, review: review) }
         }
     }
 
@@ -231,7 +231,7 @@ struct SpaceMapView: View {
                     message: summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
                     onDismiss: { viewModel.dismissSummary() },
-                    canUndo: !summary.moved.isEmpty
+                    canUndo: summary.isUndoable
                 )
             }
 
@@ -800,6 +800,12 @@ private struct SpaceSideList: View {
         .buttonStyle(.plain)
         .onHover { viewModel.hover($0 ? node : nil) }
         .contextMenu { SpaceItemMenu(node: node, viewModel: viewModel) }
+        .accessibilityAction(named: "Show in Finder") { viewModel.showInFinder(node) }
+        .accessibilityAction(named: "Move to Trash") {
+            if viewModel.trashRefusal(node) == nil { viewModel.reviewTrash([node]) }
+        }
+        .accessibilityAddTraits(viewModel.selected === node ? .isSelected : [])
+        .accessibilityHint(node.canOpen ? "Shows what is in it" : "")
         .accessibilityLabel("\(node.finderName), \(FootprintFormat.size(node.size)), \(SpaceFormat.share(node.share(of: folder))), \(node.kind.title)")
     }
 }
@@ -1329,10 +1335,16 @@ final class SpaceMapViewModel: ObservableObject {
     /// Only an app with Full Disk Access can read this file, and trying
     /// never makes macOS ask.
     static func checkFullDiskAccess() -> Bool {
-        let descriptor = Darwin.open(SpaceKind.home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return errno == ENOENT }
-        Darwin.close(descriptor)
-        return true
+        // A new account may not have its own yet, but every Mac has one.
+        for library in [SpaceKind.home + "/Library", "/Library"] {
+            let descriptor = Darwin.open(library + "/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
+            if descriptor >= 0 {
+                Darwin.close(descriptor)
+                return true
+            }
+            if errno != ENOENT { return false }
+        }
+        return false
     }
 
     func chooseFolder() {
@@ -1393,7 +1405,7 @@ final class SpaceMapViewModel: ObservableObject {
         }
         open(place)
         findForgottenFiles(in: root)
-        remember(root)
+        remember(root, unread: scanner.unread)
     }
 
     // MARK: What grew
@@ -1405,13 +1417,13 @@ final class SpaceMapViewModel: ObservableObject {
     @Published private(set) var isComparing = false
     private var latest: SpaceRecord?
 
-    private func remember(_ root: SpaceNode) {
-        let record = SpaceRecord(root, hasFullDiskAccess: Self.checkFullDiskAccess())
+    private func remember(_ root: SpaceNode, unread: [String]) {
+        let record = SpaceRecord(root, hasFullDiskAccess: Self.checkFullDiskAccess(), unread: unread)
         latest = record
         isComparing = true
         DispatchQueue.global(qos: .utility).async {
             let history = SpaceHistory()
-            let earlier = history.records(of: record.root).filter { $0.hasFullDiskAccess == record.hasFullDiskAccess }
+            let earlier = history.records(of: record.root).filter(record.isComparable)
             history.add(record)
             DispatchQueue.main.async {
                 guard self.latest == record else { return }
@@ -1443,8 +1455,14 @@ final class SpaceMapViewModel: ObservableObject {
         root.flatMap { SystemDataScanner.node(change.change.path, in: $0) }
     }
 
-    func forgetHistory() {
-        SpaceHistory().removeAll()
+    /// Whether some folders are left out because only one scan read them.
+    var leavesOutFolders: Bool {
+        guard let latest, let old = earlier.first(where: { $0.date == comparedDate }) else { return false }
+        return !latest.readDifferently(from: old).isEmpty
+    }
+
+    func forgetHistory(ofEverything: Bool = false) {
+        SpaceHistory().removeAll(of: ofEverything ? nil : latest?.root)
         earlier = []
         changes = []
         comparedDate = nil
@@ -1474,6 +1492,7 @@ final class SpaceMapViewModel: ObservableObject {
         cachedRows = nil
         icons = [:]
         bigFiles = []
+        isFindingForgotten = false
         picked = []
         latest = nil
         earlier = []
@@ -1510,7 +1529,7 @@ final class SpaceMapViewModel: ObservableObject {
         selected = nil
         hovered = nil
         folder = node
-        loadOpenedDates(for: Array(node.children.prefix(300)))
+        loadOpenedDates(for: sort == .opened ? node.children : Array(node.children.prefix(300)))
     }
 
     func goUp() {
@@ -1574,6 +1593,8 @@ final class SpaceMapViewModel: ObservableObject {
             // Oldest first is what someone looking for old files wants.
             isAscending = sort != .size
         }
+        // The first 300 are enough to show, but not to sort by.
+        if sort == .opened, let folder { loadOpenedDates(for: folder.children) }
     }
 
     /// Kept until something changes them, as sorting a folder of thousands
@@ -1716,7 +1737,8 @@ final class SpaceMapViewModel: ObservableObject {
             actionTitle: "Move to Trash",
             items: items,
             appPaths: [],
-            policy: policy
+            policy: policy,
+            reviewed: ReviewedItem.all(entries.map(\.path))
         )
         reviewed = [:]
         for entry in entries { if let contents = entry.contents { reviewed[entry.path] = (entry.node, contents) } }
@@ -1731,7 +1753,7 @@ final class SpaceMapViewModel: ObservableObject {
 
     private var reviewed: [String: (node: SpaceNode, contents: SpaceContents)] = [:]
 
-    func moveToTrash(_ paths: [String], policy: TrashPolicy) {
+    func moveToTrash(_ paths: [String], review: TrashReview) {
         guard !isBusy else { return }
         let reviewed = reviewed
         self.reviewed = [:]
@@ -1744,7 +1766,7 @@ final class SpaceMapViewModel: ObservableObject {
                 return SpaceContents.read(path) != expected
             }
             DispatchQueue.main.async {
-                self.move(paths.filter { !changed.contains($0) }, changed: changed, reviewed: reviewed, policy: policy)
+                self.move(paths.filter { !changed.contains($0) }, changed: changed, reviewed: reviewed, review: review)
             }
         }
     }
@@ -1753,9 +1775,11 @@ final class SpaceMapViewModel: ObservableObject {
         _ paths: [String],
         changed: [String],
         reviewed: [String: (node: SpaceNode, contents: SpaceContents)],
-        policy: TrashPolicy
+        review: TrashReview
     ) {
-        TrashAction.run(paths, sizes: reviewed.mapValues(\.contents.freed), policy: policy, quitting: []) { summary in
+        TrashAction.run(
+            paths, reviewed: review.reviewed, sizes: reviewed.mapValues(\.contents.freed), policy: review.policy, quitting: []
+        ) { summary in
             let moved = summary.moved.compactMap { reviewed[$0.path]?.node }
             for node in moved {
                 if let folder = self.folder, folder.trail.contains(where: { $0 === node }), let parent = node.parent {
@@ -1774,7 +1798,10 @@ final class SpaceMapViewModel: ObservableObject {
                 failed: summary.failed + changed.map {
                     TrashOutcome(path: $0, trashedPath: nil, error: "It changed after you confirmed, so it was left alone. Try again to see what is in it now.")
                 },
-                freed: summary.freed
+                freed: summary.freed,
+                isUndoable: summary.isUndoable,
+                isMissingFromUndo: summary.isMissingFromUndo,
+                wasCanceled: summary.wasCanceled
             )
             self.isRemoving = false
             self.activity = nil
@@ -1804,6 +1831,7 @@ struct GrownFolder: Identifiable {
 /// The folders behind the difference between two scans.
 struct WhatGrewView: View {
     @ObservedObject var viewModel: SpaceMapViewModel
+    @State private var isForgetting = false
 
     var body: some View {
         if viewModel.earlier.isEmpty {
@@ -1818,7 +1846,8 @@ struct WhatGrewView: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
-                    Text("Folders that changed by 50 MB or more. Click one to see it on the map.")
+                    Text("Folders that changed by 50 MB or more. Click one to see it on the map."
+                        + (viewModel.leavesOutFolders ? " Folders only one of the scans could read are left out." : ""))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -1828,7 +1857,8 @@ struct WhatGrewView: View {
                 }
                 .fixedSize()
                 Menu {
-                    Button("Forget Earlier Scans") { viewModel.forgetHistory() }
+                    Button("Forget Earlier Scans of This Folder") { viewModel.forgetHistory() }
+                    Button("Forget Earlier Scans of Every Folder…") { isForgetting = true }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -1836,6 +1866,12 @@ struct WhatGrewView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("More")
+                .confirmationDialog("Forget earlier scans of every folder and disk?", isPresented: $isForgetting, titleVisibility: .visible) {
+                    Button("Forget", role: .destructive) { viewModel.forgetHistory(ofEverything: true) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("What Grew then has nothing to compare with until you scan each of them again. No files are deleted. You can't undo this.")
+                }
             }
             if viewModel.changes.isEmpty {
                 empty(

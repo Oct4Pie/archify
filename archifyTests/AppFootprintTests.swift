@@ -90,7 +90,10 @@ final class AppFootprintScannerTests: XCTestCase {
         XCTAssertEqual(Set(result[pro.path]?.keys ?? [:].keys), [
             "home/Library/Preferences/com.example.App.Pro.plist"
         ])
-        XCTAssertTrue(result[app.path]?.values.allSatisfy { $0 == .exact } == true)
+        // Part of the identifier matches, so it may be another app's.
+        for (path, confidence) in result[app.path] ?? [:] {
+            XCTAssertEqual(confidence, path.hasSuffix("helper.plist") ? .related : .exact, path)
+        }
     }
 
     func testNameMatchesAreMarkedAndGenericNamesAreIgnored() throws {
@@ -244,7 +247,7 @@ final class AppFootprintScannerTests: XCTestCase {
         )
 
         XCTAssertEqual(related([app])[app.path], [
-            "home/Library/LaunchAgents/com.example.App.agent.plist": .exact
+            "home/Library/LaunchAgents/com.example.App.agent.plist": .related
         ])
     }
 
@@ -255,7 +258,30 @@ final class AppFootprintScannerTests: XCTestCase {
             vendor: nil, source: .other, lastUsed: nil
         )
         let job = LaunchJob(plist: ["Label": "com.example.Appendix", "Program": "/Applications/Example.app Copy/Contents/MacOS/x"])
-        XCTAssertFalse(job.belongs(to: app))
+        XCTAssertNil(job.confidence(for: app))
+        // It can be another app of the same developer.
+        XCTAssertEqual(LaunchJob(plist: ["Label": "com.example.App.companion", "Program": "/opt/x"]).confidence(for: app), .related)
+        XCTAssertEqual(LaunchJob(plist: ["Label": "com.example.app"]).confidence(for: app), .exact)
+        XCTAssertEqual(LaunchJob(plist: ["Label": "x", "Program": "/Applications/Example.app/Contents/x"]).confidence(for: app), .exact)
+    }
+
+    func testDocumentsAddedAfterTheReviewKeepAnItem() throws {
+        let folder = home.appendingPathComponent("Library/Containers/com.example.App")
+        try make("Library/Containers/com.example.App/Data/Library/Caches/a", in: home)
+        let scanner = AppFootprintScanner()
+        func item(_ found: AppFootprintScanner.Inspection) -> FootprintItem {
+            FootprintItem(
+                path: folder.path, category: .containers, confidence: .exact, size: found.size,
+                isComplete: found.isComplete, mayHoldDocuments: found.mayHoldDocuments
+            )
+        }
+        let before = item(scanner.inspect(path: folder.path, category: .containers))
+        XCTAssertNil(before.concern(scanner.inspect(path: folder.path, category: .containers)))
+        try make("Library/Containers/com.example.App/Data/Documents/Novel", in: home)
+        let now = scanner.inspect(path: folder.path, category: .containers)
+        XCTAssertNotNil(before.concern(now))
+        // The person was asked about this one.
+        XCTAssertNil(item(now).concern(now))
     }
 
     func testCrashReportsAreMatchedByExecutable() {

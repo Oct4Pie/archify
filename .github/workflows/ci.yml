@@ -71,10 +71,9 @@ jobs:
         run: |
           set -euo pipefail
           git diff --check
-          bash -n scripts/build-privileged-debug.sh
-          bash -n scripts/build-release.sh
-          bash -n scripts/generate_appcast.sh
-          python3 -m py_compile archify.py tests/test_archify_cli.py tests/test_update_config.py scripts/project-version.py
+          for script in scripts/*.sh; do bash -n "$script"; done
+          plutil -lint archify.xcodeproj/project.pbxproj
+          python3 -m py_compile archify.py tests/*.py scripts/*.py
 
       - name: Python tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
@@ -139,16 +138,18 @@ jobs:
       - version-change
       - test-arm64
       - test-intel
-    if: needs.version-change.outputs.release_changed == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # The tests leave out the interface, the helper and the updater, so
+      # every change also builds the whole app.
       - name: Build universal Release validation artifact
         run: scripts/build-release.sh --unsigned --output "$RUNNER_TEMP/archify-release"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.version-change.outputs.release_changed == 'true'
         with:
           name: Archify-${{ needs.version-change.outputs.current_version }}-unsigned-release-validation
-          path: ${{ runner.temp }}/archify-release/updates/
+          path: ${{ runner.temp }}/archify-release/*/updates/
           if-no-files-found: error

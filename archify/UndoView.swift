@@ -15,6 +15,9 @@ final class UndoViewModel: ObservableObject {
     @Published private(set) var progress = 0.0
     @Published private(set) var result: (record: UndoRecord, summary: UndoSummary)?
     @Published private(set) var problem: String?
+    /// A record to confirm, with the space undoing it uses.
+    @Published var asked: (record: UndoRecord, size: UInt64)?
+    @Published private(set) var isAsking = false
     /// Another page asked to see the Undo page.
     @Published var isRequested = false
     let control = RunControl()
@@ -32,23 +35,39 @@ final class UndoViewModel: ObservableObject {
         }
     }
 
+    func ask(_ record: UndoRecord) {
+        guard undoing == nil, !isAsking else { return }
+        isAsking = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let size = UndoStore().neededSpace(for: record)
+            DispatchQueue.main.async {
+                self.isAsking = false
+                self.asked = (record, size)
+            }
+        }
+    }
+
     func undo(_ record: UndoRecord) {
         guard undoing == nil else { return }
         result = nil
         problem = nil
-        // Merged and compressed files need the space they gave back.
-        if record.kind != .trash, let free = OverviewModel.DiskSpace.current()?.free, free < record.size + 1_000_000_000 {
-            problem = "This needs \(FootprintFormat.size(record.size)) again, and only \(FootprintFormat.size(free)) is free."
-            return
-        }
         undoing = record
         progress = 0
         control.begin()
         DispatchQueue.global(qos: .userInitiated).async { [control] in
             let store = UndoStore()
-            let summary = store.undo(record, control: control) { fraction in
-                DispatchQueue.main.async { self.progress = fraction }
+            if let space = store.missingSpace(for: record) {
+                let problem = "This needs \(FootprintFormat.size(space.needed)) again, and only \(FootprintFormat.size(space.free)) is free."
+                DispatchQueue.main.async {
+                    control.finish()
+                    self.problem = problem
+                    self.undoing = nil
+                }
+                return
             }
+            let summary = store.undo(record, control: control, progress: { fraction in
+                DispatchQueue.main.async { self.progress = fraction }
+            })
             let records = store.records()
             DispatchQueue.main.async {
                 control.finish()
@@ -66,13 +85,21 @@ final class UndoViewModel: ObservableObject {
         }
     }
 
+    /// Leaves the files and the Trash as they are.
+    func forget(_ forgotten: [UndoRecord]) {
+        guard undoing == nil else { return }
+        let store = UndoStore()
+        forgotten.forEach { store.remove($0.id) }
+        records.removeAll { record in forgotten.contains { $0.id == record.id } }
+    }
+
     func dismissResult() { result = nil }
     func dismissProblem() { problem = nil }
 }
 
 struct UndoView: View {
     @ObservedObject private var model = UndoViewModel.shared
-    @State private var asked: UndoRecord?
+    @State private var isClearing = false
 
     var body: some View {
         ArchifyPage {
@@ -97,26 +124,39 @@ struct UndoView: View {
                     ArchifyRowList(data: model.records) { row($0) }
                 }
             }
-            Text("Optimized apps and removed languages aren't listed. To get those back, reinstall the app.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text("The list holds the last \(UndoStore.maximumCount) things Archify did, with the names of the files, and stays on this Mac. Optimized apps and removed languages aren't listed. To get those back, reinstall the app.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if !model.records.isEmpty {
+                    Button("Clear List…") { isClearing = true }.disabled(model.undoing != nil)
+                }
+            }
+        }
+        .confirmationDialog("Clear the list?", isPresented: $isClearing, titleVisibility: .visible) {
+            Button("Clear List", role: .destructive) { model.forget(model.records) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Archify can no longer undo these. Your files stay as they are, and items in the Trash stay there.")
         }
         .onAppear(perform: model.load)
         .confirmationDialog(
-            asked.map(question) ?? "",
-            isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }),
+            model.asked.map { question($0.record) } ?? "",
+            isPresented: Binding(get: { model.asked != nil }, set: { if !$0 { model.asked = nil } }),
             titleVisibility: .visible,
-            presenting: asked
-        ) { record in
-            Button(action(record)) { model.undo(record) }
+            presenting: model.asked
+        ) { asked in
+            Button(action(asked.record)) { model.undo(asked.record) }
             Button("Cancel", role: .cancel) {}
-        } message: { record in
-            Text("This uses up to \(FootprintFormat.size(record.size)) again. The files keep their contents either way.")
+        } message: { asked in
+            Text("This uses \(FootprintFormat.size(asked.size)) again. The files keep their contents either way.")
         }
     }
 
     private func files(_ record: UndoRecord) -> String {
-        record.name.map { "“\($0)”" } ?? (record.kind == .trash ? "\(record.count.formatted()) items" : SpaceFormat.files(record.count))
+        record.name.map { "“\($0)”" } ?? (record.kind == .trash ? (record.count == 1 ? "1 item" : "\(record.count.formatted()) items") : SpaceFormat.files(record.count))
     }
 
     private func title(_ record: UndoRecord) -> String {
@@ -170,7 +210,8 @@ struct UndoView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title(record)).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text(record.date.formatted(date: .abbreviated, time: .shortened))
+                Text(record.date.formatted(date: .abbreviated, time: .shortened)
+                    + (record.wasInterrupted ? ". Archify stopped before it was done, so the last items may be missing." : ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -182,11 +223,12 @@ struct UndoView: View {
                     .foregroundStyle(.secondary)
             }
             Button(action(record) + (record.kind == .trash ? "" : "…")) {
-                if record.kind == .trash { model.undo(record) } else { asked = record }
+                if record.kind == .trash { model.undo(record) } else { model.ask(record) }
             }
-            .disabled(model.undoing != nil)
+            .disabled(model.undoing != nil || model.isAsking)
             .accessibilityLabel("\(action(record)): \(title(record))")
         }
         .padding(.vertical, 8)
+        .contextMenu { Button("Remove From List") { model.forget([record]) }.disabled(model.undoing != nil) }
     }
 }

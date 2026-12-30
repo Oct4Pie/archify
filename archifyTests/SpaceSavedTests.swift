@@ -6,7 +6,7 @@ final class SpaceSavedTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUpWithError() throws {
-        suiteName = "SpaceSavedTests-\(UUID().uuidString)"
+        suiteName = UserDefaults.testSuiteName()
         defaults = UserDefaults(suiteName: suiteName)
     }
 
@@ -57,12 +57,15 @@ final class SpaceSavedTests: XCTestCase {
 }
 
 extension UserDefaults {
-    /// Clears a suite a test made and deletes its file, which macOS keeps,
-    /// empty, after the suite is cleared.
+    /// A suite kept in a file of its own among the temporary files, as macOS
+    /// leaves one in Library/Preferences for every named suite.
+    static func testSuiteName() -> String {
+        NSTemporaryDirectory() + "archify-test-\(UUID().uuidString)"
+    }
+
     func removeTestSuite(named name: String) {
         removePersistentDomain(forName: name)
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Preferences/\(name).plist")
-        try? FileManager.default.removeItem(at: file)
+        synchronize()
+        try? FileManager.default.removeItem(atPath: name + ".plist")
     }
 }

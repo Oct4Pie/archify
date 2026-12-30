@@ -162,32 +162,116 @@ struct TrashOutcome {
     /// Where the item went, or nil when it was not moved.
     let trashedPath: String?
     let error: String?
+    /// What became of the job, when it is the file that starts one.
+    var job: LaunchControl.Result?
 
     var succeeded: Bool { trashedPath != nil }
+}
+
+/// Starts and stops jobs of the person who is logged in.
+enum LaunchControl {
+    enum Result { case wasNotLoaded, stopped, stillLoaded }
+
+    static func isLoaded(_ label: String) -> Bool { run(["print", "gui/\(getuid())/\(label)"]) == 0 }
+
+    static func stop(_ label: String) -> Result {
+        guard isLoaded(label) else { return .wasNotLoaded }
+        _ = run(["bootout", "gui/\(getuid())/\(label)"])
+        // A job gets a moment to end.
+        for _ in 0..<20 {
+            if !isLoaded(label) { return .stopped }
+            usleep(100_000)
+        }
+        return .stillLoaded
+    }
+
+    /// Starts a job whose property list was put back.
+    static func start(_ path: String) -> Bool { run(["bootstrap", "gui/\(getuid())", path]) == 0 }
+
+    private static func run(_ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        // Waiting for a process that never started stops the app.
+        guard (try? process.run()) != nil else { return -1 }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+}
+
+/// What an item was when it was listed, so that something else that has its
+/// name by now is never moved in its place.
+struct ReviewedItem: Equatable {
+    private let stamp: FileStamp
+    private let isFolder: Bool
+
+    init?(path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        stamp = FileStamp(info)
+        isFolder = info.st_mode & S_IFMT == S_IFDIR
+    }
+
+    /// Apps write inside their folders all the time, so a folder is the same
+    /// as long as it is that folder. A file also has to be unchanged.
+    func matches(_ path: String) -> Bool {
+        guard let now = ReviewedItem(path: path), now.isFolder == isFolder else { return false }
+        return isFolder ? now.stamp.file == stamp.file && now.stamp.device == stamp.device : now == self
+    }
+
+    /// Where the item is now, even if it was moved or renamed.
+    var currentPath: String? {
+        let descriptor = open("/.vol/\(UInt32(bitPattern: stamp.device))/\(stamp.file)", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(descriptor, F_GETPATH, &buffer) == 0 ? String(cString: buffer) : nil
+    }
+
+    /// The same folder it was. Files such as settings change all the time, so
+    /// for one of those, what it is now.
+    func updated(_ path: String) -> ReviewedItem? { isFolder ? self : ReviewedItem(path: path) }
+
+    static func all(_ paths: [String]) -> [String: ReviewedItem] {
+        Dictionary(paths.compactMap { path in ReviewedItem(path: path).map { (path, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static let changedMessage = "It changed after it was listed, so it was left alone. Scan again to see it as it is now."
 }
 
 /// Moves items to the Trash, so every removal can be undone from Finder.
 struct Trasher {
     let policy: TrashPolicy
     var fileManager: FileManager = .default
+    /// What each item has to be still. Without it, only the policy decides.
+    var reviewed: [String: ReviewedItem]?
     /// Stops a launchd job, by its label, once its property list is in the
     /// Trash.
-    var stopLaunchAgent: (String) -> Void = Trasher.bootOutLaunchAgent
+    var stopLaunchAgent: (String) -> LaunchControl.Result = LaunchControl.stop
 
     func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
         paths.map { path in
             if let refusal = policy.refusal(for: path) {
                 return TrashOutcome(path: path, trashedPath: nil, error: refusal.message)
             }
+            if let reviewed, reviewed[path]?.matches(path) != true {
+                return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+            }
             // Read first: the Trash may be closed to launchctl and Archify.
             let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
             do {
                 var trashed: NSURL?
                 try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
+                // Something may have taken its place in the last moment.
+                if let expected = reviewed?[path], let place = trashed?.path, !expected.matches(place),
+                   renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                    return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+                }
                 // Stopped only once it has moved, so a failed move never
                 // leaves a job stopped that loads again at the next login.
-                if let label { stopLaunchAgent(label) }
-                return TrashOutcome(path: path, trashedPath: trashed?.path ?? path, error: nil)
+                return TrashOutcome(path: path, trashedPath: trashed?.path ?? path, error: nil, job: label.map(stopLaunchAgent))
             } catch {
                 return TrashOutcome(path: path, trashedPath: nil, error: error.localizedDescription)
             }
@@ -199,27 +283,6 @@ struct Trasher {
             .appendingPathComponent("Library/LaunchAgents").path
         let folder = (path as NSString).deletingLastPathComponent
         return path.hasSuffix(".plist") && (TrashPolicy.realPath(folder) ?? folder) == (TrashPolicy.realPath(agents) ?? agents)
-    }
-
-    static func bootOutLaunchAgent(_ label: String) {
-        // Not loaded is fine: the job is about to be removed either way.
-        runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
-    }
-
-    /// Starts a job whose property list was put back.
-    static func bootstrapLaunchAgent(_ path: String) {
-        runLaunchctl(["bootstrap", "gui/\(getuid())", path])
-    }
-
-    private static func runLaunchctl(_ arguments: [String]) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        // Waiting for a process that never started stops the app.
-        guard (try? process.run()) != nil else { return }
-        process.waitUntilExit()
     }
 }
 
@@ -242,15 +305,30 @@ struct LeftoverGroup: Identifiable, Hashable {
     /// a framework that is still in use.
     let hasAppEvidence: Bool
 
+    /// The group without the items that are gone, or nil if none is left.
+    func without(_ paths: Set<String>) -> LeftoverGroup? {
+        let remaining = items.filter { !paths.contains($0.path) }
+        return remaining.isEmpty ? nil : LeftoverGroup(
+            identifier: identifier, items: remaining, isRecentlyModified: isRecentlyModified,
+            sharesDeveloper: sharesDeveloper, hasAppEvidence: hasAppEvidence
+        )
+    }
+
+    /// What the app kept may be the only copy of something the person made.
+    var mayHoldDocuments: Bool { items.contains(where: \.mayHoldDocuments) }
+    var isComplete: Bool { items.allSatisfy(\.isComplete) }
+
     var size: UInt64 { items.reduce(0) { $0 + ($1.size ?? 0) } }
 
     /// Safe to select without the user looking closer.
-    var isRecommended: Bool { !isRecentlyModified && !sharesDeveloper && hasAppEvidence }
+    var isRecommended: Bool { caution == nil }
 
     var caution: String? {
         if isRecentlyModified { return "Changed recently" }
         if sharesDeveloper { return "Same developer as an installed app" }
+        if mayHoldDocuments { return "May hold your documents" }
         if !hasAppEvidence { return "May belong to a tool, not an app" }
+        if !isComplete { return "Couldn't be read completely" }
         return nil
     }
 }
@@ -415,17 +493,17 @@ struct LeftoverScanner {
         return groups.map { key, entries in
             var recent = false
             let items = entries.map { entry -> FootprintItem in
-                if let modified = Self.latestModification(of: entry.path, fileManager: fileManager),
-                   now.timeIntervalSince(modified) < Self.recentInterval {
+                let found = scanner.inspect(path: entry.path, category: entry.category)
+                if let modified = found.modified, now.timeIntervalSince(modified) < Self.recentInterval {
                     recent = true
                 }
-                let measured = scanner.measure(path: entry.path)
                 return FootprintItem(
                     path: entry.path,
                     category: entry.category,
                     confidence: .exact,
-                    size: measured.size,
-                    isComplete: measured.isComplete
+                    size: found.size,
+                    isComplete: found.isComplete,
+                    mayHoldDocuments: found.mayHoldDocuments
                 )
             }
             return LeftoverGroup(
@@ -444,22 +522,6 @@ struct LeftoverScanner {
     /// `com.example.app` → `com.example`.
     static func developer(of identifier: String) -> String {
         identifier.lowercased().split(separator: ".").prefix(2).joined(separator: ".")
-    }
-
-    /// The newest modification date of the item or, for a folder, of its
-    /// direct contents, which is where apps write.
-    static func latestModification(of path: String, fileManager: FileManager) -> Date? {
-        var dates: [Date] = []
-        if let date = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date {
-            dates.append(date)
-        }
-        for child in (try? fileManager.contentsOfDirectory(atPath: path)) ?? [] {
-            let childPath = (path as NSString).appendingPathComponent(child)
-            if let date = (try? fileManager.attributesOfItem(atPath: childPath))?[.modificationDate] as? Date {
-                dates.append(date)
-            }
-        }
-        return dates.max()
     }
 }
 
@@ -546,7 +608,8 @@ struct InstallerFile: Identifiable, Hashable {
     let path: String
     let size: UInt64
     let modified: Date?
-    /// The name of an installed app this installer appears to be for.
+    /// The name of an installed app this installer appears to be for. Only
+    /// the names are compared, so it is never a reason to pick the file.
     let installedApp: String?
 
     var name: String { URL(fileURLWithPath: path).lastPathComponent }

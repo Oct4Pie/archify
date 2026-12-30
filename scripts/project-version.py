@@ -4,6 +4,12 @@ import json
 import re
 from pathlib import Path
 
+DEFAULT_PROJECT = (
+    Path(__file__).resolve().parents[1]
+    / "archify.xcodeproj"
+    / "project.pbxproj"
+)
+
 
 def parse_target(project_text: str, bundle_identifier: str) -> dict[str, str]:
     block_pattern = re.compile(
@@ -42,7 +48,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--project",
-        default="archify.xcodeproj/project.pbxproj",
+        default=DEFAULT_PROJECT,
     )
     parser.add_argument(
         "--format",

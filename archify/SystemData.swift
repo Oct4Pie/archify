@@ -39,6 +39,8 @@ struct SystemDataReport: Equatable {
     let purgeable: UInt64
     let snapshotCount: Int
     let isIncomplete: Bool
+    /// Whether macOS said how large its own parts are.
+    var hasVolumes = true
 }
 
 struct SystemDataScanner {
@@ -49,17 +51,21 @@ struct SystemDataScanner {
     var isCanceled: () -> Bool = { false }
 
     static let smallestPart: UInt64 = 20_000_000
+    private static let neverComplete: Set<String> = ["temporary", "shared", "services"]
 
     /// Blocks until done. Only reads.
     func report() -> SystemDataReport {
         var parts = volumeParts()
+        let hasVolumes = parts.count == Self.volumePartCount
         parts += libraryParts()
         parts += folderParts()
         return SystemDataReport(
             parts: parts.filter { $0.size >= Self.smallestPart }.sorted { $0.size > $1.size },
             purgeable: Self.purgeable(),
             snapshotCount: snapshotCount(),
-            isIncomplete: parts.contains(where: \.isIncomplete)
+            // No app can read all of what macOS keeps for itself.
+            isIncomplete: !parts.contains { $0.id == "library" } || parts.contains { $0.isIncomplete && !Self.neverComplete.contains($0.id) },
+            hasVolumes: hasVolumes
         )
     }
 
@@ -73,22 +79,27 @@ struct SystemDataScanner {
         return Self.volumeParts(list)
     }
 
+    static let volumePartCount = 4
+
+    /// Without the parts whose size macOS didn't say.
     static func volumeParts(_ list: [String: Any]) -> [SystemDataPart] {
         let volumes = (list["Containers"] as? [[String: Any]])?.first?["Volumes"] as? [[String: Any]] ?? []
         var sizes: [String: UInt64] = [:]
         for volume in volumes {
-            guard let role = (volume["Roles"] as? [String])?.first else { continue }
-            sizes[role, default: 0] += (volume["CapacityInUse"] as? NSNumber)?.uint64Value ?? 0
+            guard let role = (volume["Roles"] as? [String])?.first, let size = volume["CapacityInUse"] as? NSNumber else { continue }
+            sizes[role, default: 0] += size.uint64Value
         }
-        func part(_ id: String, _ title: String, _ explanation: String, _ roles: [String]) -> SystemDataPart {
-            SystemDataPart(id: id, title: title, explanation: explanation, size: roles.reduce(0) { $0 + (sizes[$1] ?? 0) }, advice: .leave)
+        func part(_ id: String, _ title: String, _ explanation: String, _ roles: [String]) -> SystemDataPart? {
+            // Not every Mac has a volume for updates.
+            guard sizes[roles[0]] != nil else { return nil }
+            return SystemDataPart(id: id, title: title, explanation: explanation, size: roles.reduce(0) { $0 + (sizes[$1] ?? 0) }, advice: .leave)
         }
         return [
             part("macos", "macOS", "The system itself. It is locked, so nothing can change or remove it.", ["System"]),
             part("startup", "Startup files", "What your Mac needs to start, and parts of macOS it loads, such as Safari and Apple Intelligence. macOS updates can leave this larger for a while.", ["Preboot"]),
             part("recovery", "Recovery and updates", "Repairs or reinstalls macOS when it can't start, and gets updates ready.", ["Recovery", "Update"]),
             part("memory", "Memory kept on disk", "Your Mac moves memory here when apps need more than it has, and when it sleeps. It shrinks after a restart.", ["VM"])
-        ]
+        ].compactMap { $0 }
     }
 
     private func snapshotCount() -> Int {
@@ -168,19 +179,23 @@ struct SystemDataScanner {
             var size: UInt64 = 0
             var isIncomplete = false
             for path in paths where !isCanceled() {
-                guard let node = scan(path) else { continue }
+                guard let node = scan(path) else {
+                    isIncomplete = isIncomplete || FileManager.default.fileExists(atPath: path)
+                    continue
+                }
                 size += node.size
                 isIncomplete = isIncomplete || node.isIncomplete
             }
-            // These hold files of macOS that no app can read.
-            return SystemDataPart(id: id, title: title, explanation: explanation, size: size, advice: advice, isIncomplete: id == "trash" && isIncomplete)
+            return SystemDataPart(id: id, title: title, explanation: explanation, size: size, advice: advice, isIncomplete: isIncomplete)
         }
+        // Apple silicon and Intel Macs keep them in different places.
+        let homebrew = FileManager.default.fileExists(atPath: "/opt/homebrew") ? "/opt/homebrew" : "/usr/local"
         return [
             part("trash", "Trash", "Files you deleted. They use space until you empty it.", [home + "/.Trash"], .trash),
             part("temporary", "Temporary files", "What apps are working on right now. macOS clears it, mostly when you restart.", ["/private/var/folders", "/private/tmp"], .leave),
             part("shared", "Files for all users", "What apps and macOS keep for everyone on this Mac, such as sounds, fonts, and simulators.", ["/Library"], .look("/Library")),
             part("services", "macOS databases and logs", "What macOS keeps while it runs, such as the search index and logs.", ["/private/var/db", "/private/var/log"], .leave),
-            part("homebrew", "Command-line tools", "Tools installed with Homebrew or by other installers.", ["/opt/homebrew", "/usr/local"], .look("/opt/homebrew"))
+            part("homebrew", "Command-line tools", "Tools installed with Homebrew or by other installers.", ["/opt/homebrew", "/usr/local"], .look(homebrew))
         ]
     }
 

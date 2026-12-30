@@ -16,7 +16,8 @@ struct AppProcessingView: View {
     @State private var alertMessage = ""
     @State private var showAdvanced = false
     @State private var showActivity = false
-    @State private var showReplaceConfirmation = false
+    /// The item the Replace dialog is about, and what it was when it opened.
+    @State private var replacing: (url: URL, item: ReviewedItem)?
 
     private enum SigningMode: String, CaseIterable, Identifiable {
         case preserve = "Preserve signature"
@@ -34,21 +35,28 @@ struct AppProcessingView: View {
                 tone: UtilityType.appProcessor.tone
             )
 
-            sourceCard
-            architectureCard
-            advancedCard
+            Group {
+                sourceCard
+                architectureCard
+                advancedCard
+            }
+            .disabled(appState.isProcessing)
             actionCard
 
             if appState.isProcessing {
                 ArchifyProgressCard(
                     title: "Optimizing app…",
-                    detail: "Archify is working on the copied app. The original remains unchanged.",
+                    detail: "The copy appears in its folder once it is finished and checked. The original isn't changed.",
                     progress: nil
                 )
             }
 
-            if hasResults {
-                resultsCard
+            if let failure = appState.failure {
+                ArchifyNotice(title: "No copy was made", message: failure, kind: .warning)
+            }
+
+            if let result = appState.result {
+                resultsCard(result)
             }
 
             if !appState.logMessages.isEmpty {
@@ -98,6 +106,7 @@ struct AppProcessingView: View {
                         appState.inputDir = url.path
                         appState.outputName = nil
                         appState.lastCopyPath = nil
+                        appState.replaces = nil
                     }
                 }
 
@@ -116,6 +125,7 @@ struct AppProcessingView: View {
                         appState.outputDir = url.path
                         appState.outputName = nil
                         appState.lastCopyPath = nil
+                        appState.replaces = nil
                     }
                 }
 
@@ -123,6 +133,12 @@ struct AppProcessingView: View {
                     savedCopyNotice
                 } else if destinationConflict {
                     destinationConflictNotice
+                } else if appState.replaces != nil {
+                    ArchifyNotice(
+                        title: "The new copy will replace “\(destinationURL?.lastPathComponent ?? "")”",
+                        message: "The one that is there now moves to the Trash once the new copy is finished. If anything goes wrong, it stays.",
+                        kind: .info
+                    )
                 } else if let outputName = appState.outputName {
                     ArchifyNotice(
                         title: "The copy will be saved as “\(outputName)”",
@@ -173,7 +189,7 @@ struct AppProcessingView: View {
             ArchifyOptionToggle(
                 title: "Compress app files",
                 info: "Stores the copy's files compressed, the same way macOS stores its own apps. "
-                    + "The copy opens just as before and macOS reads its files without you noticing. "
+                    + "macOS reads them the same way. "
                     + "If you move the copy to another drive, zip it, or back it up, it's full size there.",
                 isOn: $appState.compressCopy
             )
@@ -257,13 +273,13 @@ struct AppProcessingView: View {
                     }
                 }
 
-                Toggle("Reuse extracted entitlements", isOn: $appState.entitlements)
+                Toggle("Keep each program's entitlements", isOn: $appState.entitlements)
                     .padding(.leading, 2)
-                    .help("Reuse the copied app's existing entitlements.")
+                    .help("Entitlements that need the developer's signature are left out.")
             } else if signingModeBinding.wrappedValue == .adHoc {
-                Toggle("Reuse extracted entitlements", isOn: $appState.entitlements)
+                Toggle("Keep each program's entitlements", isOn: $appState.entitlements)
                     .padding(.leading, 2)
-                    .help("Reuse the copied app's existing entitlements.")
+                    .help("Entitlements that need the developer's signature are left out.")
             }
         }
     }
@@ -296,41 +312,29 @@ struct AppProcessingView: View {
         }
     }
 
-    private var resultsCard: some View {
+    private func resultsCard(_ result: CopyResult) -> some View {
         ArchifyCard(
-            title: "Optimization complete",
-            subtitle: "Comparison of the copied app before and after optimization.",
+            title: "The copy is ready",
+            subtitle: "It uses its own space, so you save space once you no longer need the original.",
             systemImage: "checkmark.circle"
         ) {
-            HStack(spacing: 24) {
-                if appState.initialAppSize != 0 {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 24) {
+                    ArchifyMetric(title: "Original", value: result.before.humanReadableSize())
+                    ArchifyMetric(title: "Copy", value: result.after.humanReadableSize())
+                    let saved = StorageUtilities.savedSpace(originalSize: result.before, newSize: result.after)
+                    let percent = StorageUtilities.savedPercentage(originalSize: result.before, newSize: result.after)
                     ArchifyMetric(
-                        title: "Before",
-                        value: appState.initialAppSize.humanReadableSize()
-                    )
-                }
-
-                if appState.finalAppSize != 0 {
-                    ArchifyMetric(
-                        title: "After",
-                        value: appState.finalAppSize.humanReadableSize()
-                    )
-                }
-
-                if appState.initialAppSize != 0 && appState.finalAppSize != 0 {
-                    let saved = StorageUtilities.savedSpace(
-                        originalSize: appState.initialAppSize,
-                        newSize: appState.finalAppSize
-                    )
-                    let percent = StorageUtilities.savedPercentage(
-                        originalSize: appState.initialAppSize,
-                        newSize: appState.finalAppSize
-                    )
-                    ArchifyMetric(
-                        title: "Saved",
+                        title: "Smaller by",
                         value: "\(saved.humanReadableSize()) · \(String(format: "%.1f%%", percent))",
                         emphasis: .green
                     )
+                }
+                ForEach(result.notes, id: \.self) { note in
+                    Label(note, systemImage: "exclamationmark.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -358,9 +362,9 @@ struct AppProcessingView: View {
         case .preserve:
             return ""
         case .adHoc:
-            return "Creates a local signature for the copied app."
+            return "Signs the copy on this Mac. Features that need the developer's own signature, such as iCloud, may stop working in it."
         case .ldid:
-            return "Uses an external LDID executable."
+            return "Uses an LDID program you have. Archify can't check the result."
         }
     }
 
@@ -441,7 +445,14 @@ struct AppProcessingView: View {
 
     private var destinationConflict: Bool {
         guard let destinationURL else { return false }
+        if let replaces = appState.replaces, replaces.matches(destinationURL.path) { return false }
         return FileManager.default.fileExists(atPath: destinationURL.path)
+    }
+
+    /// The app being copied is the item at the destination or is inside it.
+    private var destinationHoldsOriginal: Bool {
+        guard let destinationURL else { return false }
+        return ApplicationCopier.contains(destinationURL.path, appState.inputDir)
     }
 
     /// The existing item at the destination is the app being copied, for
@@ -463,11 +474,9 @@ struct AppProcessingView: View {
     private var savedCopyNotice: some View {
         VStack(alignment: .leading, spacing: 10) {
             ArchifyNotice(
-                title: appState.isProcessing
-                    ? "Saving the optimized copy as “\(destinationURL?.lastPathComponent ?? "")”"
-                    : "Optimized copy saved as “\(destinationURL?.lastPathComponent ?? "")”",
+                title: "Optimized copy saved as “\(destinationURL?.lastPathComponent ?? "")”",
                 message: "Your original app is unchanged. To make another copy here, choose Keep Both.",
-                kind: appState.isProcessing ? .info : .success
+                kind: .success
             )
             HStack(spacing: 8) {
                 Button("Show in Finder") {
@@ -496,7 +505,7 @@ struct AppProcessingView: View {
                     : "“\(destinationURL?.lastPathComponent ?? "")” already exists here",
                 message: destinationIsOriginal
                     ? "Keep both to save the optimized copy under a new name, or choose another folder."
-                    : "Keep both to save under a new name, or replace the existing copy. Replacing moves it to the Trash, so you can restore it.",
+                    : "Keep both to save under a new name, or replace it. It moves to the Trash once the new copy is finished.",
                 kind: .warning
             )
             HStack(spacing: 8) {
@@ -505,9 +514,9 @@ struct AppProcessingView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                if !destinationIsOriginal {
+                if !destinationHoldsOriginal {
                     Button("Replace…") {
-                        showReplaceConfirmation = true
+                        replacing = destinationURL.flatMap { url in ReviewedItem(path: url.path).map { (url, $0) } }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -523,16 +532,19 @@ struct AppProcessingView: View {
             }
         }
         .confirmationDialog(
-            "Move “\(destinationURL?.lastPathComponent ?? "")” to the Trash?",
-            isPresented: $showReplaceConfirmation,
+            "Replace “\(replacing?.url.lastPathComponent ?? "")”?",
+            isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
             titleVisibility: .visible
         ) {
-            Button("Move to Trash", role: .destructive) {
-                replaceExistingCopy()
+            // Both as they were when the dialog opened. If either is
+            // different by now, the notice comes back to ask again.
+            Button("Replace", role: .destructive) { [replacing] in
+                guard let replacing, replacing.url == destinationURL, replacing.item.matches(replacing.url.path) else { return }
+                appState.replaces = replacing.item
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The existing copy at \(appState.outputDir) goes to the Trash, and the new optimized copy takes its place. You can restore the old one from the Trash.")
+            Text("Nothing moves yet. When you optimize the copy and it is finished, the app at \(appState.outputDir) goes to the Trash. To get it back, move or rename the new copy, then use the Undo page before you empty the Trash.")
         }
     }
 
@@ -553,39 +565,8 @@ struct AppProcessingView: View {
         return "\(base) \(UUID().uuidString.prefix(8)).app"
     }
 
-    private func replaceExistingCopy() {
-        guard let destinationURL, !destinationIsOriginal else { return }
-        // Trash the copy only through a folder no other user can change, so
-        // the name cannot be redirected to someone else's app meanwhile.
-        guard let realFolder = realpath(appState.outputDir, nil) else { return }
-        let folder = String(cString: realFolder)
-        free(realFolder)
-        guard ApplicationThinner.isTrustedDirectory(folder) else {
-            alertMessage = "Choose a destination folder that other users can't change."
-            showAlert = true
-            return
-        }
-        let existingCopy = URL(fileURLWithPath: folder, isDirectory: true)
-            .appendingPathComponent(destinationURL.lastPathComponent, isDirectory: true)
-        guard canonicalPath(existingCopy.path) != canonicalPath(appState.inputDir) else {
-            return
-        }
-        do {
-            try FileManager.default.trashItem(at: existingCopy, resultingItemURL: nil)
-            appState.outputName = nil
-            appState.appendLog("Moved the existing \(destinationURL.lastPathComponent) to the Trash.")
-        } catch {
-            alertMessage = "Archify couldn't move the existing copy to the Trash: \(error.localizedDescription)"
-            showAlert = true
-        }
-    }
-
     private func canonicalPath(_ path: String) -> String {
         URL(fileURLWithPath: path).standardized.resolvingSymlinksInPath().path
-    }
-
-    private var hasResults: Bool {
-        appState.initialAppSize != 0 || appState.finalAppSize != 0
     }
 
     private func startProcessing() {
@@ -603,14 +584,12 @@ struct AppProcessingView: View {
             appState.ldidPath = ldidPath
         }
 
-        appState.initialAppSize = 0
-        appState.finalAppSize = 0
-        appState.logMessages = ""
-        // Starting is disabled while the destination is taken, so whatever
-        // appears there from now on is this run's copy. Recording it up
-        // front keeps a large copy in progress from looking like a conflict.
-        appState.lastCopyPath = destinationURL?.path
-        appState.isProcessing = true
+        if appState.replaces != nil, let destinationURL, RunningApplications.isRunning(destinationURL.path) {
+            alertMessage = "“\(destinationURL.lastPathComponent)” is open. Quit it before you replace it."
+            showAlert = true
+            return
+        }
+        appState.lastCopyPath = nil
         appState.processApp()
     }
 

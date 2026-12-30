@@ -22,6 +22,13 @@ enum HelperService {
     static let legacyExecutablePath = "/Library/PrivilegedHelperTools/com.oct4pie.archifyhelper"
     static let legacyLaunchDaemonPath = "/Library/LaunchDaemons/com.oct4pie.archifyhelper.plist"
 
+    /// Goes up whenever `HelperToolProtocol` changes. Archify 1.7 had none.
+    static let protocolVersion = 2
+
+    static func answer(version: String) -> String { "\(version)/\(protocolVersion)" }
+
+    static func understands(_ answer: String) -> Bool { answer.hasSuffix("/\(protocolVersion)") }
+
     /// The label the app uses on this version of macOS.
     static var currentLabel: String {
         if #available(macOS 13.0, *) {
@@ -41,41 +48,54 @@ enum HelperService {
     func healthCheck(withReply reply: @escaping (Bool, String?) -> Void)
 #endif
     /// Answers with the helper's version, so the app can tell a helper that
-    /// launchd can't start from one that is busy.
+    /// launchd can't start from one that is busy, and one from an earlier
+    /// Archify that is still running from its own.
     func ping(withReply reply: @escaping (String) -> Void)
+    /// Removes language folders of one app, all of them or none. `revision`
+    /// is the app's `AppRevision` when they were chosen.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
-    func removeLanguageResource(
-        atPath path: String,
+    func removeLanguageResources(
+        atPaths paths: [String],
+        inApplication application: String,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
-    /// `parallelFiles` is how many files are prepared at once.
+    /// `compress` stores the files it changes with macOS transparent
+    /// compression. `parallelFiles` is how many files are prepared at once.
+    /// `revision` is the app's `AppRevision` when it was scanned.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func thinApplication(
         atPath path: String,
         targetArchitecture: String,
+        compress: Bool,
         parallelFiles: Int,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
     /// Stores the app's files with macOS transparent compression.
     /// `parallelFiles` is how many files are prepared at once.
+    /// `revision` is the app's `AppRevision` when it was scanned.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func compressApplication(
         atPath path: String,
         parallelFiles: Int,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )
     /// Moves one app, or one item an app installed in /Library, to the
     /// requesting user's Trash. On success the reply carries its new path.
+    /// `token` is the item's `ItemToken` when the person agreed to it.
     /// `authorization` is an `AuthorizationExternalForm` holding
     /// `HelperAuthorization.rightName`.
     func moveItemToTrash(
         atPath path: String,
+        token: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     )

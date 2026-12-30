@@ -20,6 +20,8 @@ struct CompressibleFolder: Identifiable, Equatable {
     let size: UInt64
     let files: [File]
     let savings: UInt64
+    /// Folders in it that couldn't be read.
+    var unread: [String] = []
 }
 
 struct FolderCompressionScanner {
@@ -62,13 +64,22 @@ struct FolderCompressionScanner {
 
     /// Largest savings first, without folders that wouldn't gain anything.
     /// Nil when canceled. Blocks until done.
-    func folders(_ paths: [String], control: RunControl, progress: @escaping (String) -> Void = { _ in }) -> [CompressibleFolder]? {
+    ///
+    /// - Parameter unread: Gets the folders that couldn't be read, also those
+    ///   in a folder that isn't listed.
+    func folders(
+        _ paths: [String], control: RunControl, unread: ([String]) -> Void = { _ in }, progress: @escaping (String) -> Void = { _ in }
+    ) -> [CompressibleFolder]? {
+        var missed: [String] = []
         var result: [CompressibleFolder] = []
         for path in paths {
             guard control.checkpoint() else { return nil }
             progress(path)
-            if let folder = folder(path, control: control), folder.savings >= 1_000_000 { result.append(folder) }
+            guard let folder = folder(path, control: control) else { continue }
+            missed += folder.unread
+            if folder.savings >= 1_000_000 { result.append(folder) }
         }
+        unread(missed)
         return control.isCanceled ? nil : result.sorted { $0.savings > $1.savings }
     }
 
@@ -77,6 +88,8 @@ struct FolderCompressionScanner {
         let type: String
         let length: UInt64
         let size: UInt64
+        /// As it was when its age was checked.
+        let stamp: FileStamp
     }
 
     /// What someone's folder is made of, measured on some files of every kind.
@@ -92,7 +105,7 @@ struct FolderCompressionScanner {
         var candidates: [Candidate] = []
         let skippedFlags = UInt32(UF_COMPRESSED) | UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)
         let quiet = now.addingTimeInterval(-Self.quietInterval)
-        FileWalk.run([path], opens: rules.opens, isCanceled: { !control.checkpoint() }) { folder, entry, _ in
+        let unread = FileWalk.run([path], opens: rules.opens, marksSync: rules.marksSync, isCanceled: { !control.checkpoint() }) { folder, entry, device in
             lock.lock()
             defer { lock.unlock() }
             size += entry.size
@@ -106,7 +119,8 @@ struct FolderCompressionScanner {
             else { return }
             let type = (entry.name as NSString).pathExtension.lowercased()
             guard !Self.skippedTypes.contains(type), !Self.packedTypes.contains(type) else { return }
-            candidates.append(Candidate(path: folder + "/" + entry.name, type: type, length: entry.length, size: entry.size))
+            guard let stamp = FileStamp(entry, device: device) else { return }
+            candidates.append(Candidate(path: folder + "/" + entry.name, type: type, length: entry.length, size: entry.size, stamp: stamp))
         }
         guard !control.isCanceled else { return nil }
 
@@ -131,9 +145,10 @@ struct FolderCompressionScanner {
             guard let share = samples[candidate.type]?.share, share <= 1 - Self.smallestShare else { continue }
             let block: UInt64 = 4096
             let stored = (UInt64(Double(candidate.length) * share) / block + 1) * block
-            guard stored < candidate.size, let stamp = FileStamp(path: candidate.path) else { continue }
-            files.append(.init(path: candidate.path, stamp: stamp, savings: candidate.size - stored))
+            // One that changed meanwhile isn't quiet any more.
+            guard stored < candidate.size, FileStamp(path: candidate.path) == candidate.stamp else { continue }
+            files.append(.init(path: candidate.path, stamp: candidate.stamp, savings: candidate.size - stored))
         }
-        return CompressibleFolder(path: path, size: size, files: files, savings: files.reduce(0) { $0 + $1.savings })
+        return CompressibleFolder(path: path, size: size, files: files, savings: files.reduce(0) { $0 + $1.savings }, unread: unread)
     }
 }

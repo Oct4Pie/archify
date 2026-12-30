@@ -14,6 +14,8 @@ struct ShrinkSummary: Equatable {
     var failed = 0
     var firstError: String?
     var wasCanceled = false
+    /// The Undo page doesn't list some of it.
+    var isMissingFromUndo = false
 
     mutating func add(_ outcome: FileSwap.Outcome) {
         switch outcome {
@@ -39,6 +41,9 @@ struct ShrinkSummary: Equatable {
             let message = "\(files(failed)) couldn't be changed and \(failed == 1 ? "is" : "are") as before\(firstError.map { ": \($0)" } ?? ".")"
             text = [text, message].compactMap { $0 }.joined(separator: " ")
         }
+        if isMissingFromUndo {
+            text = [text, "The Undo page doesn't list all of it."].compactMap { $0 }.joined(separator: " ")
+        }
         return text
     }
 }
@@ -49,21 +54,29 @@ private final class ShrinkRun {
     private let lock = NSLock()
     private var summary = ShrinkSummary()
     private var finished: UInt64 = 0
-    private(set) var changed: [String] = []
+    /// Changed, and not in the journal yet.
+    private var changed: [ShrunkFile] = []
+    private let journal: UndoJournal
+    private var savedAt = Date()
     private var lastReport = Date.distantPast
     private let total: UInt64
     private let report: (Double, ShrinkSummary) -> Void
 
-    init(total: UInt64, report: @escaping (Double, ShrinkSummary) -> Void) {
+    init(_ kind: UndoRecord.Kind, total: UInt64, report: @escaping (Double, ShrinkSummary) -> Void) {
+        journal = UndoJournal(kind)
         self.total = max(total, 1)
         self.report = report
     }
 
-    func add(_ outcome: FileSwap.Outcome, path: String, size: UInt64) {
+    func add(_ outcome: FileSwap.Outcome, _ stamp: FileStamp?, path: String, size: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         summary.add(outcome)
-        if case .replaced = outcome { changed.append(path) }
+        if let stamp {
+            if let file = ShrunkFile(path: path, stamp: stamp) { changed.append(file) } else { journal.noteMissing() }
+        }
+        // A long run stays undoable if the Mac turns off before its end.
+        if Date().timeIntervalSince(savedAt) > 30 { save() }
         finished += size
         guard Date().timeIntervalSince(lastReport) > 0.15 else { return }
         lastReport = Date()
@@ -72,9 +85,18 @@ private final class ShrinkRun {
     }
 
     /// So it can be undone. Called once the run is over.
-    func remember(_ kind: UndoRecord.Kind) {
-        let name = changed.count == 1 ? (changed[0] as NSString).lastPathComponent : nil
-        UndoStore().add(UndoRecord(kind: kind, name: name, count: changed.count, size: summary.freed), items: changed)
+    func remember() {
+        lock.lock()
+        defer { lock.unlock() }
+        save()
+        journal.finish(size: summary.freed)
+    }
+
+    private func save() {
+        // What couldn't be written is tried again the next time.
+        if journal.add(changed, size: summary.freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent) { changed = [] }
+        summary.isMissingFromUndo = journal.isMissingItems
+        savedAt = Date()
     }
 
     var result: ShrinkSummary {
@@ -90,10 +112,10 @@ private enum ShrinkDisk {
         var info = statfs()
         guard statfs(path, &info) == 0 else { return "Archify can't read it." }
         let type = withUnsafeBytes(of: info.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        if type == "apfs" || (!sharing && type == "hfs") { return nil }
+        if type == "apfs" { return nil }
         return sharing
             ? "Files can share storage only on disks that use APFS, the format Macs use."
-            : "This disk's format can't keep files compressed."
+            : "Archify can compress files only on disks that use APFS, the format Macs use."
     }
 
     static func choose(_ prompt: String, sharing: Bool, rules: ShrinkRules, completion: @escaping (Result<String, Refusal>) -> Void) {
@@ -125,6 +147,8 @@ final class DuplicatesViewModel: ObservableObject {
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var groups: [DuplicateGroup] = []
+    /// Folders the scan couldn't read.
+    @Published private(set) var unread: [String] = []
     @Published private(set) var selection: Set<String> = []
     @Published private(set) var step = DuplicateScanner.Step.listing(files: 0)
     @Published private(set) var progress = 0.0
@@ -148,8 +172,13 @@ final class DuplicatesViewModel: ObservableObject {
         }
     }
 
-    func scan(_ path: String? = nil, completion: (() -> Void)? = nil) {
-        guard !isBusy else { return }
+    /// - Parameter completion: Gets whether the scan reached its end.
+    func scan(_ path: String? = nil, completion: ((Bool) -> Void)? = nil) {
+        guard !isBusy else {
+            completion?(false)
+            return
+        }
+        let previousRoot = root
         root = path ?? root
         let root = root
         let previous = phase
@@ -161,7 +190,8 @@ final class DuplicatesViewModel: ObservableObject {
         var lastReport = Date.distantPast
         DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
             // The scanner reports one step at a time.
-            let groups = DuplicateScanner(rules: rules).groups(in: [root], control: control) { step in
+            var unread: [String] = []
+            let groups = DuplicateScanner(rules: rules).groups(in: [root], control: control, unread: { unread = $0 }) { step in
                 if case .comparing(let done, let total) = step, done < total, done > 0, Date().timeIntervalSince(lastReport) < 0.1 { return }
                 lastReport = Date()
                 DispatchQueue.main.async { self.step = step }
@@ -170,13 +200,15 @@ final class DuplicatesViewModel: ObservableObject {
                 control.finish()
                 if let groups {
                     self.groups = groups
+                    self.unread = unread
                     self.selection = Set(groups.map(\.id))
                     self.phase = .found
                 } else {
                     // What an earlier scan found is still listed.
+                    self.root = previousRoot
                     self.phase = previous
                 }
-                completion?()
+                completion?(groups != nil)
             }
         }
     }
@@ -189,8 +221,9 @@ final class DuplicatesViewModel: ObservableObject {
     func selectNone() { selection = [] }
     func dismissSummary() { summary = nil }
 
-    func merge(completion: (() -> Void)? = nil) {
-        let chosen = selected
+    /// - Parameter only: The files to merge instead of those selected now.
+    func merge(only: [DuplicateGroup]? = nil, completion: (() -> Void)? = nil) {
+        let chosen = only ?? selected
         guard phase == .found, !chosen.isEmpty else {
             completion?()
             return
@@ -200,8 +233,8 @@ final class DuplicatesViewModel: ObservableObject {
         progress = 0
         running = ShrinkSummary()
         control.begin()
-        DispatchQueue.global(qos: .userInitiated).async { [control] in
-            let run = ShrinkRun(total: chosen.reduce(0) { $0 + $1.length * UInt64($1.copies.count) }) { fraction, summary in
+        DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
+            let run = ShrinkRun(.merge, total: chosen.reduce(0) { $0 + $1.length * UInt64($1.copies.count) }) { fraction, summary in
                 guard self.phase == .merging else { return }
                 self.progress = fraction
                 self.running = summary
@@ -209,16 +242,24 @@ final class DuplicatesViewModel: ObservableObject {
             let swap = FileSwap()
             let lock = NSLock()
             var finished: Set<String> = []
+            let recheck = ShrinkRecheck(rules)
             FileWalk.each(chosen, cores: 3, control: control) { group in
                 for copy in group.copies {
                     guard control.checkpoint() else { return }
-                    run.add(swap.merge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp), path: copy.path, size: group.length)
+                    guard recheck.allows(copy.path), recheck.allows(group.source.path) else {
+                        run.add(.unchanged(.changed), nil, path: copy.path, size: group.length)
+                        continue
+                    }
+                    swap.beginMerge(copy.path, expecting: copy.stamp, with: group.source.path, expecting: group.source.stamp) {
+                        run.add($0, $1, path: copy.path, size: group.length)
+                    }
                 }
                 lock.lock()
                 finished.insert(group.id)
                 lock.unlock()
             }
-            run.remember(.merge)
+            swap.settle()
+            run.remember()
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled
@@ -231,6 +272,20 @@ final class DuplicatesViewModel: ObservableObject {
                 completion?()
             }
         }
+    }
+}
+
+private struct UnreadNotice: View {
+    let folders: [String]
+
+    var body: some View {
+        let more = folders.count - 3
+        ArchifyNotice(
+            title: folders.count == 1 ? "1 folder couldn't be read" : "\(folders.count.formatted()) folders couldn't be read",
+            message: "Files in \(folders.count == 1 ? "it" : "them") aren't listed or counted here: "
+                + folders.prefix(3).map(\.abbreviatedPath).joined(separator: ", ") + (more > 0 ? ", and \(more.formatted()) more." : "."),
+            kind: .info
+        )
     }
 }
 
@@ -263,7 +318,9 @@ struct DuplicatesView: View {
             case .scanning: scanning
             case .merging:
                 ShrinkProgress(title: "Merging identical files", summary: model.running, fraction: model.progress, control: model.control)
-            case .found: found
+            case .found:
+                if !model.unread.isEmpty { UnreadNotice(folders: model.unread) }
+                found
             }
         }
         .archifyActionBar(isShown: showsActionBar) { actionBar }
@@ -323,7 +380,7 @@ struct DuplicatesView: View {
         } else {
             ArchifyCard(
                 title: "\(FootprintFormat.size(model.savings)) in identical files",
-                subtitle: "\(model.groups.count.formatted()) \(model.groups.count == 1 ? "file has" : "files have") copies. Your Library, apps, and synced folders aren't included."
+                subtitle: "\(model.groups.count.formatted()) \(model.groups.count == 1 ? "file has" : "files have") copies. Your Library, apps, and folders Archify knows are synced aren't included."
             ) {
                 ArchifyRowList(data: model.groups, fills: true) { row($0) }
             }
@@ -335,7 +392,7 @@ struct DuplicatesView: View {
         return HStack(alignment: .top, spacing: 10) {
             Button { model.setSelected(group.id, !isSelected) } label: { ArchifySelectionMark(isSelected: isSelected) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(group.name)
+                .accessibilityLabel("Merge \(group.files.count.formatted()) copies of \(group.name), frees \(FootprintFormat.size(group.savings))")
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
                 .padding(.top, 13)
             ArchifyDisclosure(isExpanded: Binding(
@@ -429,6 +486,8 @@ final class FoldersViewModel: ObservableObject {
     @Published private(set) var summary: ShrinkSummary?
     @Published private(set) var problem: (title: String, message: String)?
     let control = RunControl()
+    /// Folders the scans couldn't read.
+    @Published private(set) var unread: [String] = []
     private let rules = ShrinkRules(includesHidden: true)
 
     var isBusy: Bool { phase == .scanning || phase == .compressing }
@@ -436,7 +495,10 @@ final class FoldersViewModel: ObservableObject {
     var selected: [CompressibleFolder] { folders.filter { selection.contains($0.id) } }
 
     func scan() {
-        scan(FolderCompressionScanner.suggestions(rules: rules)) { self.folders = $0 }
+        scan(FolderCompressionScanner.suggestions(rules: rules)) {
+            self.folders = $0
+            self.selection = Set($0.map(\.id))
+        }
     }
 
     func addFolder() {
@@ -449,13 +511,17 @@ final class FoldersViewModel: ObservableObject {
                     guard let folder = found.first else {
                         self.problem = (
                             "“\((path as NSString).lastPathComponent)” has nothing to gain",
-                            "Its files are compressed already, or changed in the last 30 days."
+                            self.unread.contains { $0 == path || $0.hasPrefix(path + "/") }
+                                ? "Archify couldn't read all of it. The files it could read are compressed already, or changed in the last 30 days."
+                                : "Its files are compressed already, or changed in the last 30 days."
                         )
                         return
                     }
                     // A folder inside another one would count twice.
                     self.folders.removeAll { $0.path == path || $0.path.hasPrefix(path + "/") || path.hasPrefix($0.path + "/") }
                     self.folders = (self.folders + [folder]).sorted { $0.savings > $1.savings }
+                    self.selection.formIntersection(self.folders.map(\.id))
+                    self.selection.insert(folder.id)
                 }
             }
         }
@@ -472,7 +538,8 @@ final class FoldersViewModel: ObservableObject {
         control.begin()
         DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
             var started = 0
-            let found = FolderCompressionScanner(rules: rules).folders(paths, control: control) { path in
+            var unread: [String] = []
+            let found = FolderCompressionScanner(rules: rules).folders(paths, control: control, unread: { unread = $0 }) { path in
                 let fraction = Double(started) / Double(paths.count)
                 started += 1
                 DispatchQueue.main.async {
@@ -486,8 +553,8 @@ final class FoldersViewModel: ObservableObject {
                     self.phase = previous
                     return
                 }
+                self.unread = (self.unread.filter { old in !paths.contains { old == $0 || old.hasPrefix($0 + "/") } } + unread).sorted()
                 add(found)
-                self.selection = Set(self.folders.map(\.id))
                 self.phase = previous == .idle && self.folders.isEmpty && self.problem != nil ? .idle : .found
             }
         }
@@ -507,9 +574,9 @@ final class FoldersViewModel: ObservableObject {
         progress = 0
         running = ShrinkSummary()
         control.begin()
-        DispatchQueue.global(qos: .userInitiated).async { [control] in
+        DispatchQueue.global(qos: .userInitiated).async { [rules, control] in
             let files = chosen.flatMap(\.files)
-            let run = ShrinkRun(total: files.reduce(0) { $0 + UInt64($1.stamp.length) }) { fraction, summary in
+            let run = ShrinkRun(.compress, total: files.reduce(0) { $0 + UInt64($1.stamp.length) }) { fraction, summary in
                 guard self.phase == .compressing else { return }
                 self.progress = fraction
                 self.running = summary
@@ -518,18 +585,24 @@ final class FoldersViewModel: ObservableObject {
             let lock = NSLock()
             var finished: Set<String> = []
             // The same share of the Mac that optimizing apps may use.
+            let recheck = ShrinkRecheck(rules)
             FileWalk.each(files, cores: ApplicationThinner.defaultParallelFiles, control: control) { file in
-                run.add(swap.compress(file.path, expecting: file.stamp), path: file.path, size: UInt64(file.stamp.length))
+                if recheck.allows(file.path) {
+                    swap.beginCompressing(file.path, expecting: file.stamp) { run.add($0, $1, path: file.path, size: UInt64(file.stamp.length)) }
+                } else {
+                    run.add(.unchanged(.changed), nil, path: file.path, size: UInt64(file.stamp.length))
+                }
                 lock.lock()
                 finished.insert(file.path)
                 lock.unlock()
             }
+            swap.settle()
             // After a cancel, what is left can go on later.
             let left = chosen.compactMap { folder -> CompressibleFolder? in
                 let files = folder.files.filter { !finished.contains($0.path) }
                 return files.isEmpty ? nil : CompressibleFolder(path: folder.path, size: folder.size, files: files, savings: files.reduce(0) { $0 + $1.savings })
             }
-            run.remember(.compress)
+            run.remember()
             DispatchQueue.main.async {
                 var result = run.result
                 result.wasCanceled = control.isCanceled
@@ -574,7 +647,9 @@ struct FoldersView: View {
                 ArchifyProgressCard(title: "Trying out what compresses…", detail: model.current, progress: model.progress, control: model.control)
             case .compressing:
                 ShrinkProgress(title: "Compressing files", summary: model.running, fraction: model.progress, control: model.control)
-            case .found: found
+            case .found:
+                if !model.unread.isEmpty { UnreadNotice(folders: model.unread) }
+                found
             }
         }
         .archifyActionBar(isShown: showsActionBar) { actionBar }
@@ -612,13 +687,13 @@ struct FoldersView: View {
         if model.folders.isEmpty {
             if model.summary == nil {
                 ArchifyCard {
-                    ArchifyEmptyState(title: "Nothing to compress", message: "The files here are compressed already, or changed in the last 30 days.", systemImage: "checkmark.circle")
+                    ArchifyEmptyState(title: "Nothing to compress", message: "The files Archify could read are compressed already, or changed in the last 30 days.", systemImage: "checkmark.circle")
                 }
             }
         } else {
             ArchifyCard(
                 title: "About \(FootprintFormat.size(model.savings)) to gain",
-                subtitle: "Measured on some files of every kind, so the result can differ a little. Your Library, apps, and synced folders aren't included."
+                subtitle: "Measured on some files of every kind, so the result can differ a little. Your Library, apps, and folders Archify knows are synced aren't included."
             ) {
                 ArchifyRowList(data: model.folders, fills: true) { row($0) }
             }

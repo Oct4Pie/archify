@@ -42,6 +42,26 @@ struct archifyApp: App {
         }
         .windowStyle(HiddenTitleBarWindowStyle())
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Archify") {
+                    NSApp.orderFrontStandardAboutPanel(options: [
+                        .credits: NSAttributedString(
+                            string: "Free and open source. The licenses of Archify and the software in it are in the Help menu.",
+                            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor]
+                        )
+                    ])
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            CommandGroup(replacing: .help) {
+                Button("Archify on GitHub") {
+                    URL(string: "https://github.com/Oct4Pie/archify").map { _ = NSWorkspace.shared.open($0) }
+                }
+                Button("Show Licenses in Finder") {
+                    let files = [("LICENSE", nil), ("THIRD_PARTY_NOTICES", "md")]
+                    NSWorkspace.shared.activateFileViewerSelecting(files.compactMap { Bundle.main.url(forResource: $0.0, withExtension: $0.1) })
+                }
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     updateManager.checkForUpdates()

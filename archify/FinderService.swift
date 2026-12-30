@@ -33,7 +33,9 @@ final class FinderService: NSObject, ObservableObject {
         }
 
         DispatchQueue.main.async {
-            self.pendingApps = apps
+            // Those sent while Archify was busy still wait.
+            let waiting = self.pendingApps ?? []
+            self.pendingApps = waiting + apps.filter { !waiting.contains($0) }
             // Opening Archify again brings its window forward, or opens one
             // when macOS started it just for this; the window picks up the
             // apps when it appears.
@@ -64,7 +66,25 @@ final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
         if !unfinished.isEmpty {
             DispatchQueue.global(qos: .utility).async {
                 ApplicationThinner.recoverRegisteredWork(unfinished, in: .shared)
+                InterruptedChanges.shared.refresh()
             }
+        }
+    }
+}
+
+/// Apps with a change that was cut short and couldn't be put back yet.
+final class InterruptedChanges: ObservableObject {
+    static let shared = InterruptedChanges()
+    @Published private(set) var apps: [String] = []
+
+    /// Call when nothing is changing apps. May be called from any thread.
+    func refresh() {
+        DispatchQueue.global(qos: .utility).async {
+            let apps = TransactionRegistry.shared.paths
+                .map { URL(fileURLWithPath: $0, isDirectory: true) }
+                .filter { $0.lastPathComponent.hasPrefix(ApplicationThinner.transactionPrefix) }
+                .compactMap(ApplicationThinner.interruptedApplication)
+            DispatchQueue.main.async { self.apps = Array(Set(apps)).sorted() }
         }
     }
 }

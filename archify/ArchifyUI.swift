@@ -637,10 +637,10 @@ struct ArchifyOptionToggle: View {
     }
 }
 
-/// How many cores optimizing may use, from one to all but one.
+/// How many files optimizing works on at once.
 struct ArchifySpeedControl: View {
     @AppStorage(OptimizeSpeed.key) private var parallelFiles = ApplicationThinner.defaultParallelFiles
-    private let cores = ProcessInfo.processInfo.activeProcessorCount
+    private func description(_ value: Int) -> String { value == 1 ? "1 file at once" : "\(value) files at once" }
 
     var body: some View {
         let range = OptimizeSpeed.range
@@ -659,16 +659,16 @@ struct ArchifySpeedControl: View {
             .frame(width: 140)
             .disabled(range.upperBound == range.lowerBound)
             .accessibilityLabel("Speed")
-            .accessibilityValue("\(value) of \(cores) cores")
-            Text("\(value) of \(cores) cores")
+            .accessibilityValue(description(value))
+            Text(description(value))
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 72, alignment: .leading)
+                .frame(minWidth: 84, alignment: .leading)
             ArchifyInfoButton(
                 title: "Speed",
-                message: "How many of your Mac's cores Archify uses while it optimizes. "
-                    + "More is faster but leaves less for other work. One core is always left free. "
+                message: "How many files Archify works on at the same time while it optimizes. "
+                    + "More is faster but leaves less of your Mac for other work. "
                     + "A change applies from the next app, so you can adjust it during a run."
             )
         }

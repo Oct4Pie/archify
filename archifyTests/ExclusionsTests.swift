@@ -7,7 +7,7 @@ final class ExclusionsTests: XCTestCase {
     private var root: URL!
 
     override func setUpWithError() throws {
-        suiteName = "ExclusionsTests-\(UUID().uuidString)"
+        suiteName = UserDefaults.testSuiteName()
         defaults = UserDefaults(suiteName: suiteName)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ExclusionsTests-\(UUID().uuidString)", isDirectory: true)

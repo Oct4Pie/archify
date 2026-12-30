@@ -52,12 +52,16 @@ struct DuplicateScanner {
     }
 
     /// Largest savings first. Nil when canceled. Blocks until done.
-    func groups(in roots: [String], control: RunControl, progress: @escaping (Step) -> Void = { _ in }) -> [DuplicateGroup]? {
+    ///
+    /// - Parameter unread: Gets the folders that couldn't be read.
+    func groups(
+        in roots: [String], control: RunControl, unread: ([String]) -> Void = { _ in }, progress: @escaping (Step) -> Void = { _ in }
+    ) -> [DuplicateGroup]? {
         let lock = NSLock()
         var listed = 0
         var candidates: [Candidate] = []
         let skipped = UInt32(UF_COMPRESSED) | UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)
-        FileWalk.run(roots, opens: rules.opens, isCanceled: { !control.checkpoint() }) { folder, entry, device in
+        let missed = FileWalk.run(roots, opens: rules.opens, marksSync: rules.marksSync, isCanceled: { !control.checkpoint() }) { folder, entry, device in
             lock.lock()
             defer { lock.unlock() }
             listed += 1
@@ -66,6 +70,7 @@ struct DuplicateScanner {
             candidates.append(Candidate(path: folder + "/" + entry.name, device: device, length: entry.length, clone: entry.cloneID))
         }
         guard !control.isCanceled else { return nil }
+        unread(missed)
 
         struct Size: Hashable {
             let device: dev_t

@@ -14,20 +14,20 @@ ACCOUNT="com.oct4pie.archify"
 REPOSITORY="Oct4Pie/archify"
 TOOLS_DERIVED_DATA="${ARCHIFY_SPARKLE_DERIVED_DATA:-$ROOT/.sparkle-tools}"
 
-archive_found=0
-for candidate in "$ARCHIVES_DIR"/*; do
-    case "$candidate" in
-        *.zip|*.dmg|*.tar|*.tar.gz|*.tar.bz2|*.tar.xz|*.aar)
-            archive_found=1
-            break
-            ;;
-    esac
-done
-
-if [[ "$archive_found" -ne 1 ]]; then
-    echo "No Sparkle-compatible update archive found in: $ARCHIVES_DIR" >&2
+VERSION_SETTINGS="$("$ROOT/scripts/project-version.py" --format shell)"
+eval "$VERSION_SETTINGS"
+ARCHIVE="$ARCHIVES_DIR/Archify-$ARCHIFY_VERSION.zip"
+if [[ ! -f "$ARCHIVE" ]]; then
+    echo "Missing release archive: $ARCHIVE" >&2
     exit 65
 fi
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+# The feed may only offer this exact archive, so check the app inside it.
+/usr/bin/ditto -x -k "$ARCHIVE" "$WORK_DIR/app"
+"$ROOT/scripts/qualify-release.sh" --expect-notarized "$WORK_DIR/app/archify.app"
 
 echo "Resolving Sparkle tools..."
 resolve_args=(
@@ -64,7 +64,8 @@ if [[ "$EXPECTED_PUBLIC_KEY" != "$KEYCHAIN_PUBLIC_KEY" ]]; then
     exit 67
 fi
 
-cp "$ROOT/appcast.xml" "$ARCHIVES_DIR/appcast.xml"
+FEED="$ARCHIVES_DIR/appcast.xml"
+cp "$ROOT/appcast.xml" "$FEED"
 
 DOWNLOAD_PREFIX="https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG/"
 RELEASE_LINK="https://github.com/$REPOSITORY/releases/tag/$RELEASE_TAG"
@@ -76,29 +77,28 @@ appcast_args=(
     --release-notes-url-prefix "$DOWNLOAD_PREFIX"
     --link "$RELEASE_LINK"
     --maximum-versions 0
-    -o "$ARCHIVES_DIR/appcast.xml"
+    -o "$FEED"
 )
 "$GENERATE_APPCAST" "${appcast_args[@]}" "$ARCHIVES_DIR"
 
-"$SIGN_UPDATE" --account "$ACCOUNT" "$ARCHIVES_DIR/appcast.xml" >/dev/null
-"$SIGN_UPDATE" --account "$ACCOUNT" --verify "$ARCHIVES_DIR/appcast.xml"
+"$SIGN_UPDATE" --account "$ACCOUNT" "$FEED" >/dev/null
+"$SIGN_UPDATE" --account "$ACCOUNT" --verify "$FEED"
 
-xmllint --noout "$ARCHIVES_DIR/appcast.xml"
-
-if ! grep -q '<item>' "$ARCHIVES_DIR/appcast.xml"; then
-    echo "Generated appcast contains no update item." >&2
-    exit 68
-fi
-
-if ! grep -q 'sparkle:edSignature=' "$ARCHIVES_DIR/appcast.xml"; then
-    echo "Generated appcast contains no EdDSA-signed update enclosure." >&2
-    exit 69
-fi
-
-cp "$ARCHIVES_DIR/appcast.xml" "$ROOT/appcast.xml"
+SIGNATURE="$(
+    "$ROOT/scripts/check-appcast.py" \
+        --feed "$FEED" \
+        --published "$ROOT/appcast.xml" \
+        --archive "$ARCHIVE" \
+        --version "$ARCHIFY_VERSION" \
+        --build "$ARCHIFY_BUILD" \
+        --url "$DOWNLOAD_PREFIX$(basename "$ARCHIVE")" \
+        --link "$RELEASE_LINK"
+)"
+"$SIGN_UPDATE" --account "$ACCOUNT" --verify "$ARCHIVE" "$SIGNATURE"
 
 echo
-echo "Appcast generated successfully."
-echo "Feed: $ROOT/appcast.xml"
-echo "Release downloads must be uploaded under:"
-echo "  $DOWNLOAD_PREFIX"
+echo "The new feed is ready, and the published one has not changed:"
+echo "  $FEED"
+echo "First upload the archive, so that this link works:"
+echo "  $DOWNLOAD_PREFIX$(basename "$ARCHIVE")"
+echo "Then replace appcast.xml in the repository with the new feed."

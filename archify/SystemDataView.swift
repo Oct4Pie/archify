@@ -69,6 +69,13 @@ struct SystemDataView: View {
                 kind: .info
             )
         }
+        if !report.hasVolumes {
+            ArchifyNotice(
+                title: "Some of macOS is missing here",
+                message: "macOS didn't say how much all of its own parts use, so the total is too low.",
+                kind: .info
+            )
+        }
         if report.purgeable > 100_000_000 || report.snapshotCount > 0 {
             ArchifyNotice(
                 title: "macOS can free \(FootprintFormat.size(report.purgeable)) by itself",
@@ -80,7 +87,7 @@ struct SystemDataView: View {
             )
         }
         ArchifyCard(
-            title: "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) parts",
+            title: (report.isIncomplete || !report.hasVolumes ? "At least " : "") + "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) parts",
             subtitle: "System Settings groups some of this under Applications, Developer, or Mail, so its numbers differ."
         ) {
             ArchifyRowList(data: report.parts) { row($0, largest: report.parts.first?.size ?? 1) }

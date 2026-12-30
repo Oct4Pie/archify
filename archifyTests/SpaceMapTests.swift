@@ -187,8 +187,14 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(before.folders, 1)
         XCTAssertEqual(before.size, try diskUsage(folder))
 
+        // The same size and date, within the same second.
+        let handle = try FileHandle(forUpdating: root.appendingPathComponent("folder/deep/b.bin"))
+        try handle.write(contentsOf: Data("EDIT".utf8))
+        try handle.close()
+        let edited = try XCTUnwrap(SpaceContents.read(folder))
+        XCTAssertNotEqual(edited, before)
         try write("folder/deep/new.txt", 0)
-        XCTAssertNotEqual(SpaceContents.read(folder), before)
+        XCTAssertNotEqual(SpaceContents.read(folder), edited)
 
         let single = try XCTUnwrap(SpaceContents.read(file.path))
         XCTAssertEqual(single.files, 1)

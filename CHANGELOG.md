@@ -1,5 +1,57 @@
 # Changelog
 
+## 2.0.0
+
+### Overview
+
+- Archify opens with an Overview. One scan checks your apps, identical files, caches, leftovers, and large files, and shows what each could free. You confirm each part before anything changes.
+- Every page has a new look, and the app has a new icon.
+
+### Free space without deleting
+
+- Merge Duplicates lets identical files share one place on the disk. Every file stays where it is, and changing one doesn't change the others.
+- Compress Folders has macOS keep files you haven't changed for 30 days compressed. Apps open them as usual, though very large ones open a little slower.
+- Files are compared byte by byte before they are replaced. Files that are open, or that changed since the scan, are left alone, and so are folders Archify can tell are synced.
+
+### See and undo
+
+- Undo puts back what you moved to the Trash, and reverses merging and compressing, even after Archify was closed. It never replaces a newer file.
+- What Grew, in Storage, compares a scan with an earlier one and names the app a folder belongs to.
+- System Data explains what macOS counts as System Data, and what to leave alone.
+- Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.
+
+### Cleanup and Optimize Apps
+
+- Cleanup has a new Caches and Logs tab that lists what each app can make again. Open apps quit first, and files in use are left alone.
+- Space Savings is now part of Optimize Apps, under Measure Other Apps.
+- Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper, library or plug-in in an app for Apple silicon. It could break them. Those apps are still compressed.
+- If a change to an app was interrupted and Archify can't put the app back, Optimize Apps names it, so you know to install it again.
+- Languages checks each app again before removing anything, and keeps every language an app inside it needs. All the languages you chose go from an app, or none does.
+- An app is optimized only if it is still the one you were shown. One that updated in the meantime is left alone.
+- Uninstalling moves the app first. If the app can't be moved, its data stays too, unless you say otherwise.
+
+### Optimize a Copy
+
+- A copy is finished and checked in a hidden folder first, so a failed run leaves nothing behind, and the page says so instead of showing a result.
+- Replacing an app moves the old one to the Trash only once the new copy is ready.
+- Re-signing covers every app and tool inside the copy, and names the permissions a local signature can't keep.
+
+### Everywhere
+
+- Large scans say when some folders couldn't be read, instead of leaving them out silently.
+- What Grew compares only scans of the same disk, and leaves out folders that one of the scans couldn't read.
+- Licenses are in the Help menu.
+
+### Command-line tool
+
+- A run that fails, or that you stop, leaves no copy behind.
+- It no longer opens the copy unless you ask with `--launch`.
+- It no longer writes `process_log.txt`. Use `-L` to keep a log.
+- It keeps extended attributes, resource forks and access lists when it removes code.
+- It tells you when the original app's signature was already missing or not valid.
+- With `--log_file`, a dry run says that it wrote the log.
+- `-arch` accepts only kinds of code Macs can run, and `-cs` no longer needs `ldid`.
+
 ## 1.7.0
 
 ### Storage

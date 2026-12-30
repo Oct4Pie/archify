@@ -25,14 +25,13 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     private let listener: NSXPCListener
     // Staged in a root-only directory: the folder beside an app in
     // /Applications can be renamed by any administrator's processes.
-    private let applicationThinner = ApplicationThinner(
-        stagingDirectory: URL(
-            fileURLWithPath: "/Library/Application Support/com.oct4pie.archifyhelper",
-            isDirectory: true
-        )
+    private static let stagingDirectory = URL(
+        fileURLWithPath: "/Library/Application Support/com.oct4pie.archifyhelper",
+        isDirectory: true
     )
+    private let applicationThinner = ApplicationThinner(stagingDirectory: HelperTool.stagingDirectory)
     private let pathValidator = HelperPathValidator(allowedDirectories: ["/Applications"])
-    private let secureDirectoryRemover = SecureDirectoryRemover()
+    private let secureDirectoryRemover = SecureDirectoryRemover(staging: HelperTool.stagingDirectory)
     private let supportedArchitectures: Set<String> = ["arm64", "arm64e", "x86_64"]
     /// SMJobBless copies the helper to /Library/PrivilegedHelperTools; the
     /// SMAppService helper runs from inside archify.app.
@@ -82,6 +81,9 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         // A change cut short when the helper last stopped, for example by a
         // crash or a power loss, is put back before any new request.
         applicationThinner.recoverStagedTransactions()
+        if ApplicationThinner.prepareTrustedDirectory(Self.stagingDirectory) {
+            secureDirectoryRemover.removeLeftovers()
+        }
         self.listener.resume()
         activityQueue.async { self.scheduleIdleExitIfIdle() }
         RunLoop.current.run()
@@ -282,11 +284,13 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 #endif
 
     func ping(withReply reply: @escaping (String) -> Void) {
-        reply(Self.version)
+        reply(HelperService.answer(version: Self.version))
     }
 
-    func removeLanguageResource(
-        atPath path: String,
+    func removeLanguageResources(
+        atPaths paths: [String],
+        inApplication application: String,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     ) {
@@ -296,40 +300,35 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             return
         }
 
-        guard let target = pathValidator.languageResourceTarget(path) else {
-            reply(false, "Only language resource directories inside application bundles may be removed.")
-            NSLog("Rejected language-resource removal request: %@", path)
+        let targets = paths.compactMap(pathValidator.languageResourceTarget)
+        guard let app = pathValidator.applicationTarget(application),
+              !paths.isEmpty, targets.count == paths.count,
+              targets.allSatisfy({ $0.path.hasPrefix(app.path + "/") })
+        else {
+            reply(false, "Only language folders of an app in the Applications folder may be removed.")
+            NSLog("Rejected a language-resource removal request.")
             return
         }
 
         beginActivity(connection: false)
         defer { endActivity(connection: false) }
-        if let error = secureDirectoryRemover.remove(target) {
-            // The app-protection refusal is passed through unchanged so the
-            // app can explain how to allow it, and a partial removal so the
-            // user knows the folder changed; other details stay in the log.
-            reply(
-                false,
-                error == ApplicationThinner.changeNotPermittedMessage
-                    || error == SecureDirectoryRemover.partialRemovalMessage
-                    ? error
-                    : "Failed to remove the language resource safely."
-            )
-            NSLog(
-                "Failed to remove language resource at %@: %@",
-                target.path,
-                error
-            )
-        } else {
-            reply(true, nil)
-            NSLog("Removed language resource at path: %@", target.path)
+        guard ApplicationThinner.prepareTrustedDirectory(Self.stagingDirectory) else {
+            reply(false, "Archify Helper couldn't prepare its folder.")
+            return
         }
+        let error = secureDirectoryRemover.remove(targets, fromApplication: app.path) {
+            AppRevision(path: app.path)?.text == revision
+        }
+        reply(error == nil, error)
+        NSLog("Removing %ld language folders of an app: %@", targets.count, error ?? "done")
     }
 
     func thinApplication(
         atPath path: String,
         targetArchitecture: String,
+        compress: Bool,
         parallelFiles: Int,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     ) {
@@ -355,7 +354,9 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         applicationThinner.thinApplication(
             atPath: target.path,
             targetArchitecture: targetArchitecture,
-            parallelFiles: parallelFiles
+            compress: compress,
+            parallelFiles: parallelFiles,
+            revision: revision
         ) { success, error in
             defer { self.endActivity(connection: false) }
             reply(success, error)
@@ -370,6 +371,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
     func compressApplication(
         atPath path: String,
         parallelFiles: Int,
+        revision: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     ) {
@@ -388,7 +390,8 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         beginActivity(connection: false)
         applicationThinner.compressApplication(
             atPath: target.path,
-            parallelFiles: parallelFiles
+            parallelFiles: parallelFiles,
+            revision: revision
         ) { success, error in
             defer { self.endActivity(connection: false) }
             reply(success, error)
@@ -398,6 +401,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 
     func moveItemToTrash(
         atPath path: String,
+        token: String,
         authorization: Data,
         withReply reply: @escaping (Bool, String?) -> Void
     ) {
@@ -425,6 +429,12 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
         ) else {
             reply(false, "Archify can only remove apps, and files they installed in /Library.")
             NSLog("Rejected a move-to-Trash request.")
+            return
+        }
+
+        // It may have been replaced while the person typed their password.
+        guard ItemToken.of(target.path) == token else {
+            reply(false, "It changed after it was listed, so it was left alone. Scan again to see it as it is now.")
             return
         }
 

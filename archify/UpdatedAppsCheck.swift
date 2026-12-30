@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Combine
 import SwiftUI
 
 /// When Archify opens, looks at the apps Optimize Apps changed before and
@@ -20,8 +21,14 @@ final class UpdatedAppsCheck: ObservableObject {
     var count: Int { paths.count }
     @Published private(set) var isDismissed = false
 
+    private var forgetting: AnyCancellable?
     private var hasRun = false
     private var hasTakenPaths = false
+
+    private init() {
+        forgetting = NotificationCenter.default.publisher(for: OptimizationHistory.wasForgotten)
+            .sink { [weak self] _ in self?.paths = [] }
+    }
 
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
@@ -50,7 +57,8 @@ final class UpdatedAppsCheck: ObservableObject {
                     )
             }
             DispatchQueue.main.async {
-                self.paths = updated
+                // The person may have had them forgotten in the meantime.
+                self.paths = OptimizationHistory().isEmpty ? [] : updated
             }
         }
     }

@@ -322,6 +322,22 @@ final class HelperToolManager {
             && fileManager.fileExists(atPath: launchDaemonPlistPath)
     }
 
+    static let moveNotAnsweredMessage = "Archify Helper didn't answer in time. If the item moves after all, it shows up on the Undo page."
+
+    /// Told when an item moved after its caller stopped waiting.
+    var onLateMove: ((_ path: String, _ trashed: String) -> Void)?
+
+    /// Asks for the administrator password now, and checks that the helper
+    /// answers, so that work with several steps doesn't stop at a later one.
+    /// Blocks. Returns why it can't start, or nil. Never call it on the main
+    /// thread.
+    func prepareForChanges() -> String? {
+        authorizationQueue.sync {
+            if case .failure(let message) = authorizePrivilegedChange() { return message }
+            return helperResponds() || repairHelperRegistration() ? nil : Self.helperNotRespondingMessage
+        }
+    }
+
     func interactWithHelperTool(
         command: HelperCommand,
         completion: @escaping (Bool, String?) -> Void
@@ -492,9 +508,11 @@ final class HelperToolManager {
         let helper = connection.remoteObjectProxyWithErrorHandler { _ in
             done.signal()
         } as? HelperToolProtocol
-        helper?.ping { _ in
+        helper?.ping { answer in
+            // One of an earlier Archify may still run after an update. It
+            // doesn't know what this one would ask.
             lock.lock()
-            answered = true
+            answered = HelperService.understands(answer)
             lock.unlock()
             done.signal()
         }
@@ -512,8 +530,13 @@ final class HelperToolManager {
     /// when the helper was already approved. Tried once until it works, so
     /// a helper that is simply off isn't re-registered on every request.
     private func repairHelperRegistration() -> Bool {
-        guard #available(macOS 13.0, *), !attemptedHelperRepair else { return false }
+        guard !attemptedHelperRepair else { return false }
         attemptedHelperRepair = true
+        guard #available(macOS 13.0, *) else {
+            guard blessLegacyHelperTool(), helperResponds(timeout: 15) else { return false }
+            attemptedHelperRepair = false
+            return true
+        }
         let service = SMAppService.daemon(plistName: launchDaemonPlistName)
         print("Archify Helper didn't respond; registering it again.")
         do {
@@ -550,8 +573,18 @@ final class HelperToolManager {
     private func sendToHelperTool(
         _ command: HelperCommand,
         authorization: Data,
-        completion: @escaping (Bool, String?) -> Void
+        completion report: @escaping (Bool, String?) -> Void
     ) {
+        // An answer, a broken connection, and the deadline can each end it.
+        let lock = NSLock()
+        var hasReported = false
+        let completion = { (success: Bool, message: String?) in
+            lock.lock()
+            let isFirst = !hasReported
+            hasReported = true
+            lock.unlock()
+            if isFirst { report(success, message) }
+        }
         // launchd queues messages for a helper it can't start, so without
         // this a request would wait forever.
         guard helperResponds() || repairHelperRegistration() else {
@@ -584,9 +617,11 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 #endif
-        case .removeLanguageResource(let path):
-            helper.removeLanguageResource(
-                atPath: path,
+        case .removeLanguageResources(let paths, let application, let revision):
+            helper.removeLanguageResources(
+                atPaths: paths,
+                inApplication: application,
+                revision: revision,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
@@ -601,32 +636,45 @@ final class HelperToolManager {
                 connection.invalidate()
             }
 
-        case .moveItemToTrash(let path):
+        case .moveItemToTrash(let path, let token):
+            // A move on one disk takes a moment, however large the item is.
+            // The connection stays, in case the answer still comes.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
+                completion(false, Self.moveNotAnsweredMessage)
+            }
             helper.moveItemToTrash(
                 atPath: path,
+                token: token,
                 authorization: authorization
             ) { success, message in
+                lock.lock()
+                let isLate = hasReported
+                lock.unlock()
+                if isLate, success, let message { self.onLateMove?(path, message) }
                 completion(success, message)
                 connection.invalidate()
             }
 
-        case .compressApplication(let path, let parallelFiles):
+        case .compressApplication(let path, let parallelFiles, let revision):
             UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.compressApplication(
                 atPath: path,
                 parallelFiles: parallelFiles,
+                revision: revision,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
                 connection.invalidate()
             }
 
-        case .thinApplication(let path, let targetArchitecture, let parallelFiles):
+        case .thinApplication(let path, let targetArchitecture, let compress, let parallelFiles, let revision):
             UserDefaults.standard.set(true, forKey: Self.helperMayHaveStoppedKey)
             helper.thinApplication(
                 atPath: path,
                 targetArchitecture: targetArchitecture,
+                compress: compress,
                 parallelFiles: parallelFiles,
+                revision: revision,
                 authorization: authorization
             ) { success, errorString in
                 completion(success, errorString)
@@ -640,11 +688,11 @@ enum HelperCommand {
 #if DEBUG
     case healthCheck
 #endif
-    case removeLanguageResource(path: String)
-    case thinApplication(path: String, targetArchitecture: String, parallelFiles: Int)
-    case compressApplication(path: String, parallelFiles: Int)
+    case removeLanguageResources(paths: [String], application: String, revision: String)
+    case thinApplication(path: String, targetArchitecture: String, compress: Bool, parallelFiles: Int, revision: String)
+    case compressApplication(path: String, parallelFiles: Int, revision: String)
     /// On success the message is the item's path in the Trash.
-    case moveItemToTrash(path: String)
+    case moveItemToTrash(path: String, token: String)
     /// Internal: issued by HelperToolManager during migration.
     case retireLegacyHelper
 }
@@ -674,14 +722,15 @@ final class HelperAccess: ObservableObject {
     static let shared = HelperAccess()
 
     @Published private(set) var issue: HelperAccessIssue?
-    private var retry: (() -> Void)?
+    /// Work that waits, from every page that asked meanwhile.
+    private var retries: [() -> Void] = []
 
     private init() {}
 
     /// Installs or registers the helper if needed. Returns true when it is
     /// ready now; otherwise shows the matching guidance and calls `retry`
     /// once the user has resolved it.
-    func ensureReady(retry: @escaping () -> Void) -> Bool {
+    func ensureReady(retry: (() -> Void)?) -> Bool {
         let manager = HelperToolManager.shared
         if manager.ensureHelperToolInstalled() {
             return true
@@ -695,21 +744,21 @@ final class HelperAccess: ObservableObject {
     }
 
     func present(_ issue: HelperAccessIssue, retry: (() -> Void)?) {
-        self.retry = retry
+        if let retry { retries.append(retry) }
         self.issue = issue
     }
 
     func dismiss() {
         issue = nil
-        retry = nil
+        retries = []
     }
 
     /// Dismisses the guidance and resumes the interrupted work.
     func resolve() {
-        let retry = self.retry
+        let retries = self.retries
         dismiss()
-        retry?()
+        retries.forEach { $0() }
     }
 
-    var canRetry: Bool { retry != nil }
+    var canRetry: Bool { !retries.isEmpty }
 }

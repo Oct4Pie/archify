@@ -106,6 +106,8 @@ struct UpdateSettingsView: View {
     @ObservedObject var updateManager: UpdateManager
     @AppStorage(UpdatedAppsCheck.enabledKey) private var checksOptimizedApps = true
     @AppStorage(UpdatedAppsCheck.optimizesKey) private var optimizesUpdatedApps = false
+    @State private var isForgetting = false
+    @State private var hasNoOptimizedApps = false
 
     var body: some View {
         ScrollView {
@@ -170,6 +172,27 @@ struct UpdateSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("For this, Archify notes which apps you optimized and their versions, only on this Mac.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Forget…") { isForgetting = true }
+                                .disabled(hasNoOptimizedApps)
+                        }
+                        .padding(.top, 6)
+                        .confirmationDialog("Forget which apps you optimized?", isPresented: $isForgetting, titleVisibility: .visible) {
+                            Button("Forget", role: .destructive) {
+                                OptimizationHistory().forgetAll()
+                                hasNoOptimizedApps = true
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("The apps stay as they are. Archify no longer tells you when one of them has updated.")
+                        }
+                        .onAppear { hasNoOptimizedApps = OptimizationHistory().isEmpty }
                     }
                 }
             }

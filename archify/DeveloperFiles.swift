@@ -19,6 +19,9 @@ struct DeveloperFile: Identifiable, Hashable {
     /// Why it isn't selected by default, if it isn't.
     let caution: String?
 
+    /// Xcode, or a build, may be writing to it.
+    var belongsToXcode = false
+
     var isRecommended: Bool { caution == nil }
 }
 
@@ -190,7 +193,7 @@ struct DeveloperFileScanner {
                 let newest = children.max { $0.compare($1, options: .numeric) == .orderedAscending }
                 entries = children.map { name in
                     let path = url.appendingPathComponent(name).path
-                    let modified = LeftoverScanner.latestModification(of: path, fileManager: fileManager)
+                    let modified = measurer.inspect(path: path, category: .caches).modified
                     let isStale = modified.map { now.timeIntervalSince($0) > Self.staleInterval } ?? true
                     let caution = name == newest ? "Newest version" : isStale ? nil : "Added in the last 3 months"
                     return (path, "\(location.title) · \(name)", caution)
@@ -209,7 +212,8 @@ struct DeveloperFileScanner {
                         explanation: location.explanation,
                         size: measured.size,
                         isComplete: measured.isComplete,
-                        caution: entry.caution
+                        caution: entry.caution,
+                        belongsToXcode: location.appIdentifier == "com.apple.dt.Xcode"
                     )
                 )
             }

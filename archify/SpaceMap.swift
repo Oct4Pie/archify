@@ -9,6 +9,14 @@ import Foundation
 
 /// Whose data an item is, which decides its color on the map and whether
 /// Archify offers to move it to the Trash.
+extension String {
+    /// The path as people write it, with ~ for the home folder.
+    var abbreviatedPath: String {
+        let home = SpaceKind.home
+        return self == home ? "Home" : hasPrefix(home + "/") ? "~" + dropFirst(home.count) : self
+    }
+}
+
 enum SpaceKind: Int, CaseIterable {
     case yours
     case apps
@@ -250,6 +258,8 @@ final class SpaceScanner {
         var size: UInt64 = 0
         var length: UInt64 = 0
         var modified: Date?
+        /// Changes with every edit, also one within the same second.
+        var version: [Int] = []
         var added: Date?
     }
 
@@ -344,6 +354,7 @@ final class SpaceScanner {
             guard entry.fileID == UInt64(info.st_ino), entry.type != VDIR.rawValue,
                   entry.name == url.lastPathComponent || entry.links < 2 else { return }
             var file = SpaceContents()
+            file.note(entry, in: "")
             file.add(entry.modified)
             file.files = 1
             file.size = entry.size
@@ -391,12 +402,14 @@ final class SpaceScanner {
         if descriptor < 0 {
             node.isIncomplete = errno != ENOENT
             found.isIncomplete = node.isIncomplete
+            if node.isIncomplete { noteUnread(folder.path) }
         } else {
             defer { close(descriptor) }
             var info = stat()
             if fstat(descriptor, &info) == 0, devices.contains(info.st_dev) {
                 let isComplete = Self.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
                     found.add(entry.modified)
+                    if readsContents { found.note(entry, in: folder.path) }
                     if readsContents, node.kind != .apps, let kind = SpaceTrashRules.valuable(entry.name) {
                         found.valuables.insert(kind)
                     }
@@ -458,6 +471,7 @@ final class SpaceScanner {
                 if !isComplete {
                     node.isIncomplete = true
                     found.isIncomplete = true
+                    noteUnread(folder.path)
                 }
             } else {
                 // Another disk mounted inside this one.
@@ -479,6 +493,21 @@ final class SpaceScanner {
         waiting.append(contentsOf: subfolders)
         finish(folder)
         condition.broadcast()
+        condition.unlock()
+    }
+
+    private var unreadNow: [String] = []
+
+    /// Folders that couldn't be read, or only in part.
+    var unread: [String] {
+        condition.lock()
+        defer { condition.unlock() }
+        return unreadNow
+    }
+
+    private func noteUnread(_ path: String) {
+        condition.lock()
+        unreadNow.append(path)
         condition.unlock()
     }
 
@@ -552,6 +581,7 @@ final class SpaceScanner {
         let nameBit = attrgroup_t(ATTR_CMN_NAME)
         let typeBit = attrgroup_t(ATTR_CMN_OBJTYPE)
         let modifiedBit = attrgroup_t(ATTR_CMN_MODTIME)
+        let changedBit = attrgroup_t(ATTR_CMN_CHGTIME)
         let flagsBit = attrgroup_t(ATTR_CMN_FLAGS)
         let fileIDBit = attrgroup_t(ATTR_CMN_FILEID)
         let addedBit = attrgroup_t(ATTR_CMN_ADDEDTIME)
@@ -565,7 +595,7 @@ final class SpaceScanner {
 
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
-        request.commonattr = returnedBit | errorBit | nameBit | typeBit | modifiedBit | flagsBit | fileIDBit | addedBit
+        request.commonattr = returnedBit | errorBit | nameBit | typeBit | modifiedBit | changedBit | flagsBit | fileIDBit | addedBit
         request.fileattr = linksBit | sizeBit | lengthBit
         request.forkattr = cloneIDBit | clonesBit
         let options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
@@ -606,7 +636,11 @@ final class SpaceScanner {
                     entry.name = String(cString: (reference + offset).assumingMemoryBound(to: CChar.self))
                 }
                 if returned.commonattr & typeBit != 0 { entry.type = next(UInt32.self) }
-                if returned.commonattr & modifiedBit != 0 { entry.modified = date() }
+                for bit in [modifiedBit, changedBit] where returned.commonattr & bit != 0 {
+                    let time = next(timespec.self)
+                    if bit == modifiedBit { entry.modified = Date(timeIntervalSince1970: TimeInterval(time.tv_sec)) }
+                    entry.version += [time.tv_sec, time.tv_nsec]
+                }
                 if returned.commonattr & flagsBit != 0 { entry.flags = next(UInt32.self) }
                 if returned.commonattr & fileIDBit != 0 { entry.fileID = next(UInt64.self) }
                 if returned.commonattr & addedBit != 0 {
@@ -652,8 +686,22 @@ struct SpaceContents: Equatable {
     var hasCloudFolders = false
     var hasCloudFiles = false
     var isIncomplete = false
+    /// Every item's name, place, size and dates, in any order. It says only
+    /// whether something is different, and only while Archify runs.
+    private var evidence: UInt64 = 0
 
     var freed: UInt64 { size - min(shared, size) }
+
+    mutating func note(_ entry: SpaceScanner.Entry, in folder: String) {
+        var hasher = Hasher()
+        hasher.combine(folder)
+        hasher.combine(entry.name)
+        hasher.combine(entry.type)
+        hasher.combine(entry.fileID)
+        hasher.combine(entry.length)
+        hasher.combine(entry.version)
+        evidence &+= UInt64(bitPattern: Int64(hasher.finalize()))
+    }
 
     /// Nil when nothing is at `path`. Blocks while it reads.
     static func read(_ path: String) -> SpaceContents? {
@@ -679,6 +727,7 @@ struct SpaceContents: Equatable {
         files += other.files
         folders += other.folders
         size += other.size
+        evidence &+= other.evidence
         add(other.newest)
         applications.formUnion(other.applications)
         libraries.formUnion(other.libraries)
@@ -1056,5 +1105,16 @@ enum TreemapLayout {
     private static func worstRatio(_ row: ArraySlice<Double>, sum: Double, side: Double) -> Double {
         guard let largest = row.max(), let smallest = row.min(), smallest > 0, sum > 0 else { return .infinity }
         return max(side * side * largest / (sum * sum), sum * sum / (side * side * smallest))
+    }
+}
+
+extension FileStamp {
+    /// Nil when the disk didn't say when the file was changed.
+    init?(_ entry: SpaceScanner.Entry, device: dev_t) {
+        guard entry.version.count >= 2 else { return nil }
+        self.init(
+            device: device, file: entry.fileID, length: Int64(entry.length),
+            modifiedSeconds: entry.version[0], modifiedNanoseconds: entry.version[1]
+        )
     }
 }

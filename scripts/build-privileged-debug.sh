@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEAM_ID="${ARCHIFY_DEBUG_TEAM_ID:-9827C97648}"
-DERIVED_DATA="${ARCHIFY_DEBUG_DERIVED_DATA:-$(getconf DARWIN_USER_TEMP_DIR)archify-privileged-debug}"
+BUILDS_DIR="${ARCHIFY_DEBUG_DERIVED_DATA:-$(getconf DARWIN_USER_TEMP_DIR)archify-privileged-debug}"
 
 find_identity() {
     local kind="$1"
@@ -43,7 +43,9 @@ fi
 CLIENT_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archify\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
 HELPER_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archifyhelper\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
 
-rm -rf "$DERIVED_DATA"
+# Each build gets its own new folder, so nothing that was there is deleted.
+mkdir -p "$BUILDS_DIR"
+DERIVED_DATA="$(mktemp -d "$(cd "$BUILDS_DIR" && pwd)/build.XXXXXX")"
 
 echo "Building privileged-helper Debug configuration for team $TEAM_ID..."
 build_args=(

@@ -53,6 +53,9 @@ enum FootprintConfidence: Int, Comparable {
     /// Used by more than one installed app, so it is not counted in any
     /// one app's total.
     case shared
+    /// Named after something that starts with the app's bundle identifier,
+    /// which can be another app from the same developer.
+    case related
     /// Only the folder name matches the app's name.
     case name
 
@@ -60,6 +63,7 @@ enum FootprintConfidence: Int, Comparable {
         switch self {
         case .exact: return nil
         case .shared: return "Shared with other apps"
+        case .related: return "May belong to another app from the same developer"
         case .name: return "Matched by name only"
         }
     }
@@ -78,8 +82,19 @@ struct FootprintItem: Identifiable, Hashable {
     let size: UInt64?
     /// False when part of the item could not be read, so `size` is a minimum.
     let isComplete: Bool
+    /// Holds files besides caches, logs, and settings.
+    var mayHoldDocuments = false
 
     var name: String { URL(fileURLWithPath: path).lastPathComponent }
+
+    /// Why it has to stay after all: it holds something by now that the
+    /// person wasn't told about when they agreed.
+    func concern(_ now: AppFootprintScanner.Inspection) -> String? {
+        guard !mayHoldDocuments else { return nil }
+        if now.mayHoldDocuments { return "It may hold documents by now, so it was left alone. Scan again to see what is in it." }
+        guard isComplete, !now.isComplete else { return nil }
+        return "Archify can't read all of it anymore, so it was left alone."
+    }
 }
 
 enum ApplicationSource: String {
@@ -395,13 +410,24 @@ struct AppFootprintScanner {
             }
         }
 
+        var parts: [String: Set<String>] = [:]
+        // An app's own extensions and helpers are part of it.
+        func isPart(_ identifier: String, of apps: [InstalledApplication]) -> Bool {
+            if identifier.hasSuffix(".shipit") { return true }
+            return apps.contains { app in
+                if parts[app.path] == nil { parts[app.path] = KnownApplications.bundleIdentifiers(inApplication: app.path) }
+                return parts[app.path]?.contains(identifier) == true
+            }
+        }
+
         for location in locations {
             for entry in entries(in: location.directory) {
                 let path = location.directory.appendingPathComponent(entry).path
                 switch location.rule {
                 case .identifier, .identifierOrName, .helperTool:
-                    if let owners = Self.owner(ofIdentifierEntry: entry, in: byIdentifier) {
-                        claim(owners, path, location.category, .exact)
+                    if let match = Self.owner(ofIdentifierEntry: entry, in: byIdentifier) {
+                        let isExact = match.isWhole || isPart(match.identifier, of: match.apps)
+                        claim(match.apps, path, location.category, isExact ? .exact : .related)
                     } else if location.rule == .identifierOrName,
                               let owners = byName[entry.lowercased()] {
                         claim(owners, path, location.category, .name)
@@ -419,9 +445,11 @@ struct AppFootprintScanner {
                     guard entry.hasSuffix(".plist"),
                           let job = LaunchJob(contentsOf: URL(fileURLWithPath: path))
                     else { continue }
-                    let owners = candidates.filter { job.belongs(to: $0) }
+                    for app in candidates {
+                        if let confidence = job.confidence(for: app) { claim([app], path, location.category, confidence) }
+                    }
+                    let owners = candidates.filter { job.confidence(for: $0) == .exact }
                     guard !owners.isEmpty else { continue }
-                    claim(owners, path, location.category, .exact)
                     // Anything running as the user can add a launch agent
                     // to their own Library, so only a job an administrator
                     // installed can tie a root helper tool to an app.
@@ -457,17 +485,23 @@ struct AppFootprintScanner {
     static func owner(
         ofIdentifierEntry entry: String,
         in byIdentifier: [String: [InstalledApplication]]
-    ) -> [InstalledApplication]? {
+    ) -> (apps: [InstalledApplication], identifier: String, isWhole: Bool)? {
         var name = entry.lowercased()
         for suffix in strippedSuffixes where name.hasSuffix(suffix.lowercased()) {
             name.removeLast(suffix.count)
             break
         }
         var components = name.split(separator: ".", omittingEmptySubsequences: false)
+        // Settings for this Mac alone end with its identifier.
+        if components.count > 2, let last = components.last, UUID(uuidString: String(last)) != nil {
+            components.removeLast()
+            name = components.joined(separator: ".")
+        }
+        let count = components.count
         // A bundle identifier has at least two components.
         while components.count >= 2 {
             if let owners = byIdentifier[components.joined(separator: ".")] {
-                return owners
+                return (owners, name, components.count == count)
             }
             components.removeLast()
         }
@@ -505,58 +539,107 @@ struct AppFootprintScanner {
     /// item exists but cannot be read, such as another app's container
     /// before macOS has allowed access.
     func measure(path: String) -> (size: UInt64?, isComplete: Bool) {
+        let found = inspect(path: path, category: .caches)
+        return (found.size, found.isComplete)
+    }
+
+    struct Inspection {
+        var size: UInt64?
+        var isComplete: Bool
+        /// The newest change to the item or anything in it.
+        var modified: Date?
+        var mayHoldDocuments = false
+    }
+
+    func inspect(path: String, category: FootprintCategory) -> Inspection {
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey
+            .isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .contentModificationDateKey
         ]
         guard let values = try? url.resourceValues(forKeys: keys) else {
-            return (nil, false)
+            return Inspection(size: nil, isComplete: false)
         }
+        var found = Inspection(size: 0, isComplete: true, modified: values.contentModificationDate)
         if values.isSymbolicLink == true || values.isDirectory != true {
-            return (UInt64(values.totalFileAllocatedSize ?? 0), true)
+            found.size = UInt64(values.totalFileAllocatedSize ?? 0)
+            found.mayHoldDocuments = values.isRegularFile == true && Self.mayBeDocument("", in: category)
+            return found
         }
         guard (try? fileManager.contentsOfDirectory(atPath: path)) != nil else {
-            return (nil, false)
+            return Inspection(size: nil, isComplete: false, modified: found.modified)
         }
 
-        var isComplete = true
         var total: UInt64 = 0
         let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: Array(keys),
             options: [],
             errorHandler: { _, _ in
-                isComplete = false
+                found.isComplete = false
                 return true
             }
         )
-        while let child = enumerator?.nextObject() as? URL {
+        while let enumerator, let child = enumerator.nextObject() as? URL {
             guard let values = try? child.resourceValues(forKeys: keys) else {
-                isComplete = false
+                found.isComplete = false
                 continue
+            }
+            if let modified = values.contentModificationDate, modified > found.modified ?? .distantPast {
+                found.modified = modified
             }
             if values.isRegularFile == true, values.isSymbolicLink != true {
                 total += UInt64(values.totalFileAllocatedSize ?? 0)
+                if !found.mayHoldDocuments, category == .containers || category == .applicationSupport || category == .caches {
+                    found.mayHoldDocuments = Self.mayBeDocument(
+                        // Not by the length of `path`, which a link can change.
+                        child.pathComponents.suffix(enumerator.level).joined(separator: "/"), in: category
+                    )
+                }
             }
         }
-        return (total, isComplete)
+        found.size = total
+        return found
+    }
+
+    /// Folders in a container for what an app can make again, or for its
+    /// settings.
+    private static let ordinaryContainerFolders = [
+        "Caches", "Cookies", "HTTPStorages", "Logs", "Preferences", "Saved Application State", "SyncedPreferences", "WebKit"
+    ].map { "Data/Library/\($0)/" } + ["Data/tmp/", "Data/SystemData/"]
+
+    /// Whether a file may be something a person made, by where it is.
+    static func mayBeDocument(_ relativePath: String, in category: FootprintCategory) -> Bool {
+        let name = (relativePath as NSString).lastPathComponent
+        // What a website or a web app saved on this Mac.
+        if relativePath.contains("/IndexedDB/") || relativePath.contains("/LocalStorage/") { return true }
+        if [".DS_Store", ".CFUserTextEncoding", ".com.apple.containermanagerd.metadata.plist", "Container.plist"].contains(name) {
+            return false
+        }
+        switch category {
+        case .applicationSupport: return true
+        case .containers: return !ordinaryContainerFolders.contains { relativePath.hasPrefix($0) }
+        default: return false
+        }
     }
 
     func footprintItems(
         for app: InstalledApplication,
         related: [RelatedItem],
-        sizes: [String: (size: UInt64?, isComplete: Bool)]
+        inspected: [String: Inspection]
     ) -> [FootprintItem] {
         let entries = [RelatedItem(path: app.path, category: .application, confidence: .exact)] + related
         return entries
             .map { entry in
-                let measured = sizes[entry.path] ?? measure(path: entry.path)
+                let found = inspected[entry.path] ?? inspect(path: entry.path, category: entry.category)
                 return FootprintItem(
                     path: entry.path,
                     category: entry.category,
                     confidence: entry.confidence,
-                    size: measured.size,
-                    isComplete: measured.isComplete
+                    size: found.size,
+                    isComplete: found.isComplete,
+                    // Nothing says so when part of it can't be read.
+                    mayHoldDocuments: found.mayHoldDocuments
+                        || !found.isComplete && [.containers, .applicationSupport].contains(entry.category)
                 )
             }
             .sorted {
@@ -606,16 +689,18 @@ struct LaunchJob {
         }
     }
 
-    func belongs(to app: InstalledApplication) -> Bool {
+    /// Nil when nothing ties it to the app. A label that only starts like
+    /// the app's identifier can be another app's from the same developer.
+    func confidence(for app: InstalledApplication) -> FootprintConfidence? {
         if let program, program.hasPrefix(app.path + "/") {
-            return true
+            return .exact
         }
-        guard let id = app.bundleIdentifier?.lowercased() else { return false }
+        guard let id = app.bundleIdentifier?.lowercased() else { return nil }
         if associatedBundleIdentifiers.contains(where: { $0.lowercased() == id }) {
-            return true
+            return .exact
         }
-        guard let label = label?.lowercased() else { return false }
-        return label == id || label.hasPrefix(id + ".")
+        guard let label = label?.lowercased() else { return nil }
+        return label == id ? .exact : label.hasPrefix(id + ".") ? .related : nil
     }
 
     /// The job's program when it is a privileged helper tool, so it is

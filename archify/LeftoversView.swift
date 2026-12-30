@@ -9,6 +9,8 @@ import SwiftUI
 struct LeftoversView: View {
     @EnvironmentObject var viewModel: LeftoversViewModel
     @State private var showConfirmation = false
+    /// What the person is asked about, which is what moves.
+    @State private var plan: CleanupPlan?
     @State private var expanded: Set<String> = []
 
     var body: some View {
@@ -30,7 +32,7 @@ struct LeftoversView: View {
                     title: summary.title,
                     message: summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
-                    canUndo: !summary.moved.isEmpty
+                    canUndo: summary.isUndoable
                 )
             }
 
@@ -70,16 +72,12 @@ struct LeftoversView: View {
             isPresented: $showConfirmation,
             titleVisibility: .visible
         ) {
-            Button(viewModel.appsToQuit.isEmpty ? "Move to Trash" : "Quit and Move to Trash", role: .destructive) {
-                viewModel.moveSelectionToTrash()
+            Button(plan?.quitting.isEmpty != false ? "Move to Trash" : "Quit and Move to Trash", role: .destructive) {
+                if let plan { viewModel.moveToTrash(plan) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(
-                "They take \(FootprintFormat.size(viewModel.selectedSize)). "
-                    + (viewModel.appsToQuit.isEmpty ? "" : "\(ListFormatter.localizedString(byJoining: viewModel.appsToQuit)) will quit first. ")
-                    + "You can put them back on the Undo page until you empty the Trash."
-            )
+            Text(plan?.explanation ?? "")
         }
     }
 
@@ -171,7 +169,8 @@ struct LeftoversView: View {
             .fixedSize()
 
             Button(role: .destructive) {
-                showConfirmation = true
+                plan = viewModel.plan(for: viewModel.kind)
+                showConfirmation = plan != nil
             } label: {
                 Label("Move to Trash…", systemImage: "trash")
             }
@@ -268,7 +267,7 @@ struct LeftoversView: View {
         let count = viewModel.installers.count
         return ArchifyCard(
             title: count == 1 ? "1 installer" : "\(count) installers",
-            subtitle: "\(FootprintFormat.size(viewModel.installers.reduce(0) { $0 + $1.size })) in Downloads and on the Desktop. Those for apps you already have are selected.",
+            subtitle: "\(FootprintFormat.size(viewModel.installers.reduce(0) { $0 + $1.size })) in Downloads and on the Desktop. Archify compares only their names with your apps, so nothing is selected for you.",
             systemImage: "externaldrive"
         ) {
             if viewModel.installers.isEmpty {
@@ -302,7 +301,7 @@ struct LeftoversView: View {
             .help(installer.path)
             Spacer(minLength: 8)
             if let app = installer.installedApp {
-                ArchifyStatusPill(text: "\(app) is installed", systemImage: "checkmark.circle", color: .green)
+                ArchifyStatusPill(text: "Named like \(app), which you have", systemImage: "app", color: .secondary)
             }
             Text(FootprintFormat.size(installer.size))
                 .font(.subheadline.weight(.semibold))
@@ -438,7 +437,7 @@ struct LeftoversView: View {
         guard let modified = installer.modified else { return location }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
-        return "\(location) · Downloaded \(formatter.localizedString(for: modified, relativeTo: Date()))"
+        return "\(location) · Modified \(formatter.localizedString(for: modified, relativeTo: Date()))"
     }
 
     private func selectionButton(_ id: String, label: String) -> some View {
@@ -506,7 +505,7 @@ final class LeftoversViewModel: ObservableObject {
             case .developer:
                 return "Xcode, the simulator, and package managers such as Homebrew, npm, and pip keep build files and downloads they can make again. Archify lists the ones in your home folder. Nothing is changed until you choose."
             case .caches:
-                return "Apps keep copies of what they downloaded or worked out, and notes about what they did. They make them again when needed, so an app may open a little slower once. Archify leaves out macOS and apps that are open."
+                return "Apps keep copies of what they downloaded or worked out, and notes about what they did. They make them again when needed, so an app may open a little slower once. Archify leaves out macOS, and an app that is open has to quit first."
             }
         }
     }
@@ -540,12 +539,19 @@ final class LeftoversViewModel: ObservableObject {
     /// What to do when the scan that is running ends.
     private var next: (() -> Void)?
     private var installerDirectories: [String] = []
+    /// What each scan listed, and when it started.
+    private var reviewed: [Kind: [String: ReviewedItem]] = [:]
+    private var scanDates: [Kind: Date] = [:]
+    let control = RunControl()
 
     var isBusy: Bool { isScanning || isRemoving }
 
     func hasScanned(_ kind: Kind) -> Bool { scanned.contains(kind) }
 
     func scan() { scan([kind]) }
+
+    /// Lets the kind being scanned finish, and skips the rest.
+    func cancelScan() { next = nil }
 
     /// Scans one kind after another, then calls `completion`.
     func scan(_ kinds: [Kind], completion: (() -> Void)? = nil) {
@@ -561,6 +567,7 @@ final class LeftoversViewModel: ObservableObject {
         problem = nil
         lastSummary = nil
         let ignored = Exclusions.shared.ignoredLeftoverIdentifiers
+        let started = Date()
 
         DispatchQueue.global(qos: .userInitiated).async {
             switch kind {
@@ -576,10 +583,11 @@ final class LeftoversViewModel: ObservableObject {
                     knownIdentifiers: identifiers,
                     isInstalled: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
                 ).filter { !ignored.contains($0.identifier.lowercased()) }
+                let reviewed = ReviewedItem.all(groups.flatMap { $0.items.map(\.path) })
                 DispatchQueue.main.async {
                     self.leftovers = groups
                     self.spotlightIsOff = !known.includesSpotlight
-                    self.finishScan(.leftovers)
+                    self.finishScan(.leftovers, reviewed: reviewed, started: started)
                 }
             case .installers:
                 let names = ApplicationDiscovery()
@@ -588,10 +596,11 @@ final class LeftoversViewModel: ObservableObject {
                 let scanner = InstallerScanner()
                 let directories = scanner.directories().map(\.path)
                 let files = scanner.installers(installedAppNames: names)
+                let reviewed = ReviewedItem.all(files.map(\.path))
                 DispatchQueue.main.async {
                     self.installers = files
                     self.installerDirectories = directories
-                    self.finishScan(.installers)
+                    self.finishScan(.installers, reviewed: reviewed, started: started)
                 }
             case .developer:
                 let files = DeveloperFileScanner().files(isRunning: { identifier in
@@ -599,15 +608,17 @@ final class LeftoversViewModel: ObservableObject {
                         ? DeveloperFileScanner.isXcodeOrBuildRunning()
                         : !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
                 })
+                let reviewed = ReviewedItem.all(files.map(\.path))
                 DispatchQueue.main.async {
                     self.developerFiles = files
-                    self.finishScan(.developer)
+                    self.finishScan(.developer, reviewed: reviewed, started: started)
                 }
             case .caches:
                 let caches = Self.cacheScanner().caches()
+                let reviewed = ReviewedItem.all(caches.flatMap(\.paths))
                 DispatchQueue.main.async {
                     self.caches = caches
-                    self.finishScan(.caches)
+                    self.finishScan(.caches, reviewed: reviewed, started: started)
                 }
             }
         }
@@ -625,7 +636,9 @@ final class LeftoversViewModel: ObservableObject {
         )
     }
 
-    private func finishScan(_ kind: Kind) {
+    private func finishScan(_ kind: Kind, reviewed: [String: ReviewedItem], started: Date) {
+        self.reviewed[kind] = reviewed
+        scanDates[kind] = started
         scanned.insert(kind)
         selections[kind] = recommended(for: kind)
         isScanning = false
@@ -639,7 +652,7 @@ final class LeftoversViewModel: ObservableObject {
             // still use what is listed, so nothing is picked for the person.
             return spotlightIsOff ? [] : Set(leftovers.filter(\.isRecommended).map(\.id))
         case .installers:
-            return Set(installers.filter { $0.installedApp != nil }.map(\.id))
+            return []
         case .developer:
             return Set(developerFiles.filter(\.isRecommended).map(\.id))
         case .caches:
@@ -660,11 +673,6 @@ final class LeftoversViewModel: ObservableObject {
         if isSelected, allIDs.contains(id) { selection.insert(id) } else { selection.remove(id) }
     }
 
-    /// Selected apps that have to quit before their files move.
-    var appsToQuit: [String] {
-        kind == .caches ? caches.filter { selection.contains($0.id) && $0.state == .open }.map(\.name) : []
-    }
-
     func selectAll() { selection = Set(allIDs) }
     func selectRecommended() { selection = recommended(for: kind) }
     func selectNone() { selection = [] }
@@ -679,13 +687,12 @@ final class LeftoversViewModel: ObservableObject {
 
     var selectedCount: Int { selection.count }
 
-    var selectedSize: UInt64 { selectedSize(of: kind) }
-
-    func selectedSize(of kind: Kind) -> UInt64 {
+    var selectedSize: UInt64 {
         let selection = selections[kind] ?? []
         return sizes(of: kind).filter { selection.contains($0.id) }.reduce(0) { $0 + $1.size }
     }
 
+    /// What can be selected.
     func size(of kind: Kind) -> UInt64 { sizes(of: kind).reduce(0) { $0 + $1.size } }
 
     private func sizes(of kind: Kind) -> [(id: String, size: UInt64)] {
@@ -693,7 +700,7 @@ final class LeftoversViewModel: ObservableObject {
         case .leftovers: return leftovers.map { ($0.id, $0.size) }
         case .installers: return installers.map { ($0.id, $0.size) }
         case .developer: return developerFiles.map { ($0.id, $0.size ?? 0) }
-        case .caches: return caches.map { ($0.id, $0.size) }
+        case .caches: return caches.filter(\.canSelect).map { ($0.id, $0.size) }
         }
     }
 
@@ -701,6 +708,99 @@ final class LeftoversViewModel: ObservableObject {
     var listedPaths: [String] {
         leftovers.flatMap { $0.items.map(\.path) } + installers.map(\.path) + developerFiles.map(\.path) + caches.flatMap(\.paths)
     }
+
+    // MARK: Moving
+
+    /// What moving the selection means right now.
+    ///
+    /// - Parameter onlyRecommended: Leaves out what needs a closer look.
+    func plan(for kind: Kind, onlyRecommended: Bool = false) -> CleanupPlan? {
+        let chosen = onlyRecommended ? (selections[kind] ?? []).intersection(recommended(for: kind)) : selections[kind] ?? []
+        guard scanned.contains(kind), !chosen.isEmpty else { return nil }
+        var entries: [CleanupPlan.Entry] = []
+        var documents = Set<String>()
+        let policy: TrashPolicy
+        switch kind {
+        case .leftovers:
+            entries = leftovers.filter { chosen.contains($0.id) }.map { group in
+                .init(title: group.identifier, size: group.size, caution: group.caution,
+                      sizes: group.items.map { ($0.path, $0.size ?? 0) })
+            }
+            documents = Set(leftovers.flatMap(\.items).filter(\.mayHoldDocuments).map(\.path))
+            let scanner = LeftoverScanner()
+            policy = TrashPolicy(
+                allowedDirectories: scanner.locations.map(\.directory.path) + [scanner.launchAgentsDirectory.path]
+            )
+        case .installers:
+            entries = installers.filter { chosen.contains($0.id) }.map {
+                .init(title: $0.name, size: $0.size, caution: nil, sizes: [($0.path, $0.size)])
+            }
+            policy = TrashPolicy(allowedDirectories: installerDirectories)
+        case .developer:
+            entries = developerFiles.filter { chosen.contains($0.id) }.map {
+                .init(title: $0.title, size: $0.size ?? 0, caution: $0.caution, sizes: [($0.path, $0.size ?? 0)])
+            }
+            policy = TrashPolicy(allowedDirectories: DeveloperFileScanner().allowedDirectories)
+        case .caches:
+            let caches = caches.filter { chosen.contains($0.id) && $0.canSelect }
+            entries = caches.map { cache in
+                .init(title: cache.name, size: cache.size, caution: cache.state == .open ? nil : cache.caution,
+                      sizes: cache.items.map { ($0.path, $0.size) }, appToQuit: cache.state == .open ? cache.appPath : nil)
+            }
+            documents = Set(caches.flatMap(\.items).filter(\.mayHoldDocuments).map(\.path))
+            policy = TrashPolicy(allowedDirectories: Self.cacheScanner().allowedDirectories(for: caches))
+        }
+        return entries.isEmpty ? nil : CleanupPlan(kind: kind, entries: entries, policy: policy, reviewed: reviewed[kind] ?? [:], knownDocuments: documents)
+    }
+
+    /// How many of the selected things need a closer look first.
+    func selectedCautions(_ kinds: [Kind]) -> Int {
+        kinds.reduce(0) { $0 + (selections[$1] ?? []).subtracting(recommended(for: $1)).count }
+    }
+
+    /// Why things in the plan have to stay, now that they are about to move.
+    private func check(_ plan: CleanupPlan) -> ([String]) -> [String: String] {
+        let started = scanDates[plan.kind] ?? .distantPast
+        let groups = leftovers, caches = caches
+        let builds = Set(developerFiles.filter { $0.belongsToXcode && $0.isRecommended }.map(\.path))
+        return { paths in
+            var refused: [String: String] = [:]
+            func refuse(_ paths: [String], _ reason: String) { paths.forEach { refused[$0] = reason } }
+            let found = AppCacheScanner.look(at: paths)
+            refuse(Array(found.inUse), "Something is using it right now.")
+            // The person agreed to what was there when it was listed.
+            refuse(Array(found.mayHoldDocuments.subtracting(plan.knownDocuments)), Self.newDocumentsMessage)
+            switch plan.kind {
+            case .leftovers:
+                // An app may have been installed or opened since the search.
+                for group in groups where Self.isInUse(group) {
+                    refuse(group.items.map(\.path), "An app that uses it is installed or open now.")
+                }
+                let date = Date()
+                for path in paths where refused[path] == nil {
+                    let item = groups.lazy.flatMap(\.items).first { $0.path == path }
+                    let now = AppFootprintScanner().inspect(path: path, category: item?.category ?? .applicationSupport)
+                    if let modified = now.modified, modified > started, modified <= date { refuse([path], ReviewedItem.changedMessage) }
+                    if let reason = item?.concern(now) { refuse([path], reason) }
+                }
+            case .developer:
+                if !builds.isDisjoint(with: paths), DeveloperFileScanner.isXcodeOrBuildRunning() {
+                    refuse(Array(builds), "Xcode or a build is running now.")
+                }
+            case .caches:
+                for cache in caches {
+                    if let app = cache.appPath, RunningApplications.isRunning(app) {
+                        refuse(cache.paths, "\(cache.name) is open now.")
+                    }
+                }
+            case .installers: break
+            }
+            return refused.filter { paths.contains($0.key) }
+        }
+    }
+
+    static let newDocumentsMessage =
+        "It may hold documents or website data by now, so it was left alone. Scan again to see what is in it."
 
     /// An app with the group's identifier is installed or open now.
     private static func isInUse(_ group: LeftoverGroup) -> Bool {
@@ -713,113 +813,80 @@ final class LeftoversViewModel: ObservableObject {
         return LeftoverScanner.isKnown(group.identifier, known: running)
     }
 
-    /// Moves what is selected in each kind to the Trash, one kind after
-    /// another, and leaves the open tab as it was.
-    func moveSelectionsToTrash(_ kinds: [Kind], completion: @escaping ([TrashSummary]) -> Void) {
-        let open = kind
-        func move(_ rest: ArraySlice<Kind>, _ summaries: [TrashSummary]) {
-            guard let first = rest.first else {
-                kind = open
+    /// Moves what is in the plans, one after another.
+    func moveToTrash(_ plans: [CleanupPlan], completion: @escaping ([TrashSummary]) -> Void) {
+        func move(_ rest: ArraySlice<CleanupPlan>, _ summaries: [TrashSummary]) {
+            guard let first = rest.first, summaries.last?.wasCanceled != true else {
                 completion(summaries)
                 return
             }
-            kind = first
-            moveSelectionToTrash { move(rest.dropFirst(), summaries + ($0.map { [$0] } ?? [])) }
+            moveToTrash(first) { move(rest.dropFirst(), summaries + ($0.map { [$0] } ?? [])) }
         }
-        move(kinds[...], [])
+        move(plans[...], [])
     }
 
-    /// `completion` gets nothing when there was nothing to move.
-    func moveSelectionToTrash(completion: ((TrashSummary?) -> Void)? = nil) {
-        guard !isBusy, !selection.isEmpty else {
+    /// `completion` gets nothing when Archify was busy.
+    func moveToTrash(_ plan: CleanupPlan, completion: ((TrashSummary?) -> Void)? = nil) {
+        guard !isBusy else {
             completion?(nil)
             return
         }
-        let kind = self.kind
-        let paths: [String]
-        var sizes: [String: UInt64] = [:]
-        let policy: TrashPolicy
-        var quitting: [String] = []
-        switch kind {
-        case .leftovers:
-            // An app may have been installed or opened since the search.
-            let reinstalled = leftovers.filter { selection.contains($0.id) && Self.isInUse($0) }
-            if !reinstalled.isEmpty {
-                let ids = Set(reinstalled.map(\.id))
-                leftovers.removeAll { ids.contains($0.id) }
-                selection.subtract(ids)
-                guard !selection.isEmpty else {
-                    completion?(nil)
-                    return
-                }
-            }
-            let items = leftovers.filter { selection.contains($0.id) }.flatMap(\.items)
-            paths = items.map(\.path)
-            items.forEach { sizes[$0.path] = $0.size ?? 0 }
-            let scanner = LeftoverScanner()
-            policy = TrashPolicy(
-                allowedDirectories: scanner.locations.map(\.directory.path) + [scanner.launchAgentsDirectory.path]
-            )
-        case .installers:
-            let files = installers.filter { selection.contains($0.id) }
-            paths = files.map(\.path)
-            files.forEach { sizes[$0.path] = $0.size }
-            policy = TrashPolicy(allowedDirectories: installerDirectories)
-        case .developer:
-            let files = developerFiles.filter { selection.contains($0.id) }
-            paths = files.map(\.path)
-            files.forEach { sizes[$0.path] = $0.size ?? 0 }
-            policy = TrashPolicy(allowedDirectories: DeveloperFileScanner().allowedDirectories)
-        case .caches:
-            // An app may have been opened since the search.
-            for index in caches.indices where caches[index].isRecommended && selection.contains(caches[index].id) {
-                guard let app = caches[index].appPath, RunningApplications.isRunning(app) else { continue }
-                caches[index].state = .open
-                selection.remove(caches[index].id)
-            }
-            let chosen = caches.filter { selection.contains($0.id) }
-            guard !chosen.isEmpty else {
-                completion?(nil)
-                return
-            }
-            paths = chosen.flatMap(\.paths)
-            chosen.flatMap(\.items).forEach { sizes[$0.path] = $0.size }
-            quitting = chosen.filter { $0.state == .open }.compactMap(\.appPath)
-            policy = TrashPolicy(allowedDirectories: Self.cacheScanner().allowedDirectories(for: chosen))
-        }
-
         isRemoving = true
         lastSummary = nil
-        TrashAction.run(paths, sizes: sizes, policy: policy, quitting: quitting) { summary in
+        control.begin()
+        TrashAction.run(
+            plan.paths, reviewed: plan.reviewed, sizes: plan.sizes, policy: plan.policy,
+            quitting: plan.quitting, control: control, check: check(plan)
+        ) { summary in
+            // What is left of a group is what didn't move.
             let moved = Set(summary.moved.map(\.path))
-            switch kind {
-            case .leftovers:
-                self.leftovers = self.leftovers.compactMap { group in
-                    let remaining = group.items.filter { !moved.contains($0.path) }
-                    return remaining.isEmpty
-                        ? nil
-                        : LeftoverGroup(
-                            identifier: group.identifier,
-                            items: remaining,
-                            isRecentlyModified: group.isRecentlyModified,
-                            sharesDeveloper: group.sharesDeveloper,
-                            hasAppEvidence: group.hasAppEvidence
-                        )
-                }
-                self.selections[kind] = (self.selections[kind] ?? []).intersection(self.leftovers.map(\.id))
-            case .installers:
-                self.installers.removeAll { moved.contains($0.path) }
-                self.selections[kind] = (self.selections[kind] ?? []).intersection(self.installers.map(\.id))
-            case .developer:
-                self.developerFiles.removeAll { moved.contains($0.path) }
-                self.selections[kind] = (self.selections[kind] ?? []).intersection(self.developerFiles.map(\.id))
-            case .caches:
-                self.caches.removeAll { $0.paths.allSatisfy(moved.contains) }
-                self.selections[kind] = (self.selections[kind] ?? []).intersection(self.caches.map(\.id))
-            }
+            self.leftovers = self.leftovers.compactMap { $0.without(moved) }
+            self.installers.removeAll { moved.contains($0.path) }
+            self.developerFiles.removeAll { moved.contains($0.path) }
+            self.caches = self.caches.compactMap { $0.without(moved) }
+            let left = Set(self.leftovers.map(\.id) + self.installers.map(\.id) + self.developerFiles.map(\.id) + self.caches.map(\.id))
+            self.selections[plan.kind] = (self.selections[plan.kind] ?? []).intersection(left)
             self.lastSummary = summary
+            self.control.finish()
             self.isRemoving = false
             completion?(summary)
         }
+    }
+}
+
+/// What one move to the Trash covers, fixed when the person is asked about
+/// it. Choosing something else in the meantime doesn't change it.
+struct CleanupPlan {
+    struct Entry {
+        let title: String
+        let size: UInt64
+        let caution: String?
+        let sizes: [(path: String, size: UInt64)]
+        var appToQuit: String?
+    }
+
+    let kind: LeftoversViewModel.Kind
+    let entries: [Entry]
+    let policy: TrashPolicy
+    let reviewed: [String: ReviewedItem]
+    /// Listed with a warning that they may hold documents.
+    let knownDocuments: Set<String>
+
+    var paths: [String] { entries.flatMap { $0.sizes.map(\.path) } }
+    var sizes: [String: UInt64] {
+        Dictionary(entries.flatMap { $0.sizes.map { ($0.path, $0.size) } }, uniquingKeysWith: { first, _ in first })
+    }
+    var size: UInt64 { entries.reduce(0) { $0 + $1.size } }
+    var quitting: [String] { entries.compactMap(\.appToQuit) }
+
+    var explanation: String {
+        var parts = ["\(entries.count == 1 ? "It takes" : "They take") \(FootprintFormat.size(size))."]
+        let open = entries.filter { $0.appToQuit != nil }.map(\.title)
+        if !open.isEmpty { parts.append("\(ListFormatter.localizedString(byJoining: open)) will quit first.") }
+        let careful = entries.filter { $0.caution != nil }
+        parts += careful.prefix(4).map { "\($0.title): \($0.caution!.prefix(1).lowercased() + $0.caution!.dropFirst())." }
+        if careful.count > 4 { parts.append("\(careful.count - 4) more are marked in the list.") }
+        parts.append("You can put them back from the Undo page until you empty the Trash.")
+        return parts.joined(separator: " ")
     }
 }

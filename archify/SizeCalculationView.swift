@@ -48,7 +48,7 @@ struct SizeCalculationView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Space Savings",
-                subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
+                subtitle: "Measure how much optimizing would save. Nothing is changed.",
                 tone: UtilityType.sizeCalculation.tone
             )
 
@@ -113,7 +113,9 @@ struct SizeCalculationView: View {
         ArchifyCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 4) {
-                    Text("Optimizing would save")
+                    Text(measuredCount == sizeCalculation.selectedAppPaths.count
+                         ? "Optimizing would save about"
+                         : "Optimizing \(measuredCount) of these \(sizeCalculation.selectedAppPaths.count) apps would save about")
                         .font(.headline)
                     measuringInfo
                 }
@@ -181,7 +183,7 @@ struct SizeCalculationView: View {
             }
 
             Button {
-                sizeCalculation.selectedAppPaths.removeAll { $0 == path }
+                sizeCalculation.remove(path)
             } label: {
                 Image(systemName: "xmark.circle.fill")
             }
@@ -203,7 +205,7 @@ struct SizeCalculationView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(hasResults
-                     ? "Saves \(sizeCalculation.humanReadableSize(totalThin + totalCompress))"
+                     ? "Saves about \(sizeCalculation.humanReadableSize(totalThin + totalCompress))"
                      : "Ready to measure")
                     .font(.headline)
                     .monospacedDigit()
@@ -217,7 +219,7 @@ struct SizeCalculationView: View {
 
             Menu {
                 Picker("Apps' files measured at once", selection: $sizeCalculation.maxConcurrentProcesses) {
-                    ForEach([1, 2, 4, 8, 16], id: \.self) { count in
+                    ForEach([1, 2, 4, 8].filter { $0 == 1 || $0 <= ProcessInfo.processInfo.activeProcessorCount }, id: \.self) { count in
                         Text("\(count)").tag(count)
                     }
                 }
@@ -245,6 +247,8 @@ struct SizeCalculationView: View {
         Dictionary(sizeCalculation.results.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    private var measuredCount: Int { sizeCalculation.results.count }
+
     private var hasResults: Bool {
         sizeCalculation.showCalculationResult && !sizeCalculation.results.isEmpty
     }
@@ -268,7 +272,10 @@ struct SizeCalculationView: View {
 
     private func breakdown(_ app: ScannedApp) -> String {
         guard app.thinSize + app.compressSize > 0 else {
-            return "Already as small as it can be"
+            if app.isIncomplete { return "Some of it couldn't be read" }
+            return app.needsAllCode
+                ? "Part of it needs the code for other Macs"
+                : "Nothing to save"
         }
         var parts: [String] = []
         if app.thinSize > 0 {
@@ -277,6 +284,7 @@ struct SizeCalculationView: View {
         if app.compressSize > 0 {
             parts.append("\(sizeCalculation.humanReadableSize(app.compressSize)) by compressing")
         }
+        if app.isIncomplete { parts.append("some of it couldn't be read") }
         return parts.joined(separator: " · ")
     }
 

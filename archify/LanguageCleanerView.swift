@@ -97,6 +97,7 @@ struct LanguageCleanerView: View {
         } message: {
             Text(
                 openAppsMessage
+                    + "Languages: \(Self.list(selectedLanguageNames)).\nApps: \(Self.list(viewModel.selectedAppNames)).\n\n"
                     + "This frees about \(formatSize(viewModel.selectedSize)). "
                     + "Your languages and each app's main language are kept. "
                     + "Apps in /Applications require an administrator password. "
@@ -186,13 +187,16 @@ struct LanguageCleanerView: View {
             )
         }
 
-        if let failure = viewModel.removalFailures.first {
-            let count = viewModel.removalFailures.count
+        if !viewModel.removalFailures.isEmpty {
+            let failures = viewModel.removalFailures
+            let lines = failures.prefix(3).map {
+                "\((($0.path as NSString).lastPathComponent as NSString).deletingPathExtension): \($0.reason)"
+            }
             ArchifyNotice(
-                title: count == 1
-                    ? "1 language folder was not removed"
-                    : "\(count) language folders were not removed",
-                message: failure.reason + " They are still selected, so Remove tries them again.",
+                title: failures.count == 1
+                    ? "1 app kept its languages"
+                    : "\(failures.count) apps kept their languages",
+                message: lines.joined(separator: "\n") + (failures.count > 3 ? "\n…and \(failures.count - 3) more." : ""),
                 kind: .destructive
             )
         }
@@ -205,7 +209,7 @@ struct LanguageCleanerView: View {
             title: summaries.count == 1
                 ? "1 language you can remove"
                 : "\(summaries.count) languages you can remove",
-            subtitle: "Up to \(formatSize(viewModel.totalRemovableSize)) across \(viewModel.apps.count) apps. Select the languages to remove.",
+            subtitle: "Up to \(formatSize(viewModel.totalRemovableSize)) across \(viewModel.apps.count) \(viewModel.apps.count == 1 ? "app" : "apps"). Select the languages to remove.",
             systemImage: "globe"
         ) {
             VStack(alignment: .leading, spacing: 12) {
@@ -213,13 +217,10 @@ struct LanguageCleanerView: View {
                     ArchifySearchField(placeholder: "Search languages", text: $languageSearch)
 
                     Button(allLanguagesSelected ? "Select None" : "Select All") {
-                        if allLanguagesSelected {
-                            viewModel.clearLanguages()
-                        } else {
-                            viewModel.selectAllLanguages()
-                        }
+                        viewModel.setSelected(filteredSummaries.map(\.key), !allLanguagesSelected)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(filteredSummaries.isEmpty)
                     .frame(minWidth: 96)
                 }
 
@@ -284,15 +285,16 @@ struct LanguageCleanerView: View {
                             ArchifySearchField(placeholder: "Search apps", text: $appSearch)
 
                             Button("Check All") {
-                                viewModel.includeAllApps()
+                                viewModel.setIncluded(filteredAffectedApps.map(\.id), true)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(viewModel.excludedApps.isEmpty)
+                            .disabled(!filteredAffectedApps.contains { viewModel.excludedApps.contains($0.id) })
 
                             Button("Uncheck All") {
-                                viewModel.excludeAllApps()
+                                viewModel.setIncluded(filteredAffectedApps.map(\.id), false)
                             }
                             .buttonStyle(.bordered)
+                            .disabled(filteredAffectedApps.allSatisfy { viewModel.excludedApps.contains($0.id) })
                         }
                         ArchifyRowList(data: filteredAffectedApps, maxHeight: 320) { app in
                             AppRemovalRow(
@@ -325,7 +327,7 @@ struct LanguageCleanerView: View {
     // MARK: - Action
 
     private var allLanguagesSelected: Bool {
-        !summaries.isEmpty && viewModel.selectedLanguages.count == summaries.count
+        !filteredSummaries.isEmpty && filteredSummaries.allSatisfy { viewModel.selectedLanguages.contains($0.key) }
     }
 
     private var actionBar: some View {
@@ -405,7 +407,16 @@ struct LanguageCleanerView: View {
         guard appCount > 0 else {
             return "Every app that has these languages is unchecked."
         }
+        let shown = Set(filteredSummaries.map(\.key))
+        let hidden = viewModel.selectedLanguages.filter { !shown.contains($0) }.count
         return "From \(appCount) \(appCount == 1 ? "app" : "apps") · frees \(formatSize(viewModel.selectedSize))"
+            + (hidden == 0 ? "" : " · \(hidden) selected \(hidden == 1 ? "language isn't" : "languages aren't") shown by your search")
+    }
+
+    /// The rest is on the page behind the question.
+    private static func list(_ names: [String]) -> String {
+        guard names.count > 12 else { return ListFormatter.localizedString(byJoining: names) }
+        return names.prefix(12).joined(separator: ", ") + ", and \(names.count - 12) more"
     }
 
     private var confirmationTitle: String {
@@ -474,7 +485,7 @@ private struct LanguageRow: View {
         .buttonStyle(.plain)
         .accessibilityLabel(
             "\(isSelected ? "Selected" : "Not selected"), \(summary.displayName), "
-                + "\(summary.removableAppCount) apps, \(sizeText)"
+                + "\(summary.removableAppCount) \(summary.removableAppCount == 1 ? "app" : "apps"), \(sizeText)"
         )
     }
 }

@@ -44,10 +44,12 @@ APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
 HELPER="$APP/Contents/Library/LaunchServices/com.oct4pie.archifyhelper"
 DAEMON_PLIST="$APP/Contents/Library/LaunchDaemons/com.oct4pie.archify.helper.plist"
 SPARKLE_FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
-SPARKLE_BINARY="$SPARKLE_FRAMEWORK/Versions/B/Sparkle"
 TEAM_ID="${ARCHIFY_RELEASE_TEAM_ID:-9827C97648}"
+CLIENT_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archify\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+HELPER_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archifyhelper\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
 
-eval "$("$ROOT/scripts/project-version.py" --format shell)"
+VERSION_SETTINGS="$("$ROOT/scripts/project-version.py" --format shell)"
+eval "$VERSION_SETTINGS"
 
 fail() {
     echo "FAIL: $*" >&2
@@ -62,6 +64,9 @@ pass() {
 [[ -x "$HELPER" ]] || fail "privileged helper missing"
 [[ -f "$DAEMON_PLIST" ]] || fail "SMAppService daemon plist missing"
 [[ -d "$SPARKLE_FRAMEWORK" ]] || fail "Sparkle framework missing"
+for text in LICENSE THIRD_PARTY_NOTICES.md; do
+    cmp -s "$ROOT/$text" "$APP/Contents/Resources/$text" || fail "$text is missing or out of date"
+done
 [[ ! -e "$APP/Contents/Resources/ldid" ]] || fail "host-specific ldid is bundled"
 
 APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
@@ -70,11 +75,7 @@ APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/
 [[ "$APP_BUILD" == "$ARCHIFY_BUILD" ]] || fail "build number mismatch"
 pass "version $APP_VERSION ($APP_BUILD)"
 
-for binary in "$APP/Contents/MacOS/archify" "$HELPER" "$SPARKLE_BINARY"; do
-    slices="$(lipo -archs "$binary")"
-    [[ "$slices" == *arm64* && "$slices" == *x86_64* ]] || fail "non-universal binary: $binary ($slices)"
-done
-pass "app, helper, and Sparkle are arm64+x86_64"
+"$ROOT/scripts/check-app.py" "$APP" --version "$ARCHIFY_VERSION" --build "$ARCHIFY_BUILD"
 
 codesign --verify --deep --strict --all-architectures "$APP"
 pass "deep code-signature verification"
@@ -92,8 +93,10 @@ grep -q 'runtime' <<<"$HELPER_DETAILS" || fail "helper hardened runtime flag mis
 pass "Developer ID team and hardened runtime"
 
 APP_HELPER_REQUIREMENT="$(/usr/libexec/PlistBuddy -c 'Print :SMPrivilegedExecutables:com.oct4pie.archifyhelper' "$APP/Contents/Info.plist")"
-grep -q "$TEAM_ID" <<<"$APP_HELPER_REQUIREMENT" || fail "app helper requirement is not Team-ID-bound"
-strings "$HELPER" | grep -F "certificate leaf[subject.OU] = \"$TEAM_ID\"" >/dev/null || fail "helper client requirement is not Team-ID-bound"
+[[ "$APP_HELPER_REQUIREMENT" == "$HELPER_REQUIREMENT" ]] || fail "the app expects a helper signed by another team"
+strings "$HELPER" | grep -F "$CLIENT_REQUIREMENT" >/dev/null || fail "the helper expects an app signed by another team"
+codesign --verify --strict -R="$CLIENT_REQUIREMENT" "$APP" || fail "app does not meet the helper's requirement"
+codesign --verify --strict -R="$HELPER_REQUIREMENT" "$HELPER" || fail "helper does not meet the app's requirement"
 pass "mutual helper authentication requirements"
 
 plutil -lint "$APP/Contents/Info.plist" "$DAEMON_PLIST" >/dev/null

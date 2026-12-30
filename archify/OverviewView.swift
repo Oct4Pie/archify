@@ -48,8 +48,15 @@ final class OverviewModel: ObservableObject {
     @Published private(set) var skippedFiles = false
     @Published private(set) var trash: [TrashSummary] = []
     @Published private(set) var merged: ShrinkSummary?
-    /// The apps were left alone because Archify Helper isn't ready.
-    @Published private(set) var isHelperMissing = false
+    /// Why the apps were left alone after all.
+    @Published private(set) var skippedApps: String?
+    /// The apps' results are from this run.
+    /// How this run made the apps smaller. Nil when it didn’t get to them.
+    @Published private(set) var optimized: BatchProcessing.RunResult?
+    /// The parts the scan couldn't check.
+    @Published private(set) var missed: Set<Part> = []
+    /// Tells this scan's answers from an earlier one's.
+    private var run = UUID()
     @Published private(set) var space = DiskSpace.current()
     /// What the scan found, to compare with what is left.
     private(set) var foundSize: UInt64 = 0
@@ -73,12 +80,17 @@ final class OverviewModel: ObservableObject {
         }
     }
 
+    private var isScanningOrFreeing: Bool { phase == .scanning || phase == .freeing }
+
     func scan(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel) {
-        guard phase != .scanning, phase != .freeing,
-              !batch.isScanning, !batch.isProcessing, !batch.isQuittingApps, !leftovers.isBusy, !storage.isBusy, !duplicates.isBusy
+        guard !isScanningOrFreeing,
+              !batch.isScanning, !batch.isProcessing, !batch.isQuittingApps, !leftovers.isBusy, !storage.isBusy, !storage.isScanning, !duplicates.isBusy
         else { return }
         cancellables = []
+        run = UUID()
+        let run = run
         known = []
+        missed = []
         trash = []
         foundSize = 0
         fileCount = 0
@@ -93,130 +105,251 @@ final class OverviewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .first { !$0 }
             .sink { [weak self] _ in
-                batch.selectAllApps()
-                self?.finish(.apps, batch, leftovers, duplicates)
+                guard let self, self.run == run, self.phase == .scanning else { return }
+                batch.select(true, apps: batch.appSizes.map(\.0))
+                self.finish(.apps, batch, leftovers, duplicates)
             }
             .store(in: &cancellables)
 
         leftovers.scan([.leftovers, .installers, .developer, .caches]) { [weak self] in
-            guard let self, self.phase == .scanning else { return }
+            guard let self, self.run == run, self.phase == .scanning else { return }
             self.finish(.leftovers, batch, leftovers, duplicates)
             self.finish(.developer, batch, leftovers, duplicates)
-            self.scanFiles(batch, leftovers, storage, duplicates)
+            self.scanFiles(run, batch, leftovers, storage, duplicates)
         }
     }
 
-    private func scanFiles(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel) {
+    private func scanFiles(
+        _ run: UUID, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel
+    ) {
         storage.refreshSources()
         skippedFiles = !storage.hasFullDiskAccess
+        func compare() {
+            duplicates.scan(SpaceKind.home) { [weak self] isDone in
+                guard let self, self.run == run else { return }
+                self.countFiles(leftovers, storage, duplicates)
+                self.finish(.duplicates, batch, leftovers, duplicates, checked: isDone)
+            }
+        }
         guard !skippedFiles else {
-            finish(.files, batch, leftovers, duplicates)
-            finish(.duplicates, batch, leftovers, duplicates)
+            finish(.files, batch, leftovers, duplicates, checked: false)
+            finish(.duplicates, batch, leftovers, duplicates, checked: false)
             return
         }
         storage.age = .year
         storage.scan(SpaceKind.home)
+        guard storage.isScanning else {
+            // Another page is using it.
+            finish(.files, batch, leftovers, duplicates, checked: false)
+            compare()
+            return
+        }
         storage.$isScanning.combineLatest(storage.$isFindingForgotten)
             .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
             .first { !$0 && !$1 }
             .sink { [weak self] _ in
-                guard let self else { return }
+                guard let self, self.run == run, self.phase == .scanning else { return }
                 self.countFiles(leftovers, storage, duplicates)
-                self.finish(.files, batch, leftovers, duplicates)
-                guard self.phase == .scanning else { return }
-                duplicates.scan(SpaceKind.home) { [weak self] in
-                    self?.countFiles(leftovers, storage, duplicates)
-                    self?.finish(.duplicates, batch, leftovers, duplicates)
-                }
+                self.finish(.files, batch, leftovers, duplicates, checked: storage.root?.path == SpaceKind.home)
+                compare()
             }
             .store(in: &cancellables)
+    }
+
+    /// Whether one of the folders is, or holds, the path.
+    private static func holds(_ folders: Set<String>, _ path: String) -> Bool {
+        var path = path as NSString
+        while path.length > 1 {
+            if folders.contains(path as String) { return true }
+            path = path.deletingLastPathComponent as NSString
+        }
+        return false
+    }
+
+    /// The groups without files that go to the Trash anyway.
+    private static func groups(_ groups: [DuplicateGroup], without folders: Set<String>) -> [DuplicateGroup] {
+        guard !folders.isEmpty else { return groups }
+        return groups.compactMap { group in
+            // The others could share the storage of one that stays instead,
+            // which the next scan finds.
+            guard !holds(folders, group.source.path) else { return nil }
+            let copies = group.copies.filter { !holds(folders, $0.path) }
+            return copies.isEmpty ? nil : DuplicateGroup(source: group.source, copies: copies)
+        }
+    }
+
+    /// How much of the duplicates is in files another part counts.
+    func countCopies(_ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
+        let groups = isComplete(duplicates) ? duplicates.groups : []
+        let counted = groups.reduce(0) { $0 + $1.savings }
+            - Self.groups(groups, without: Set(leftovers.listedPaths)).reduce(0) { $0 + $1.savings }
+        if countedTwice != counted { countedTwice = counted }
     }
 
     /// An old installer is also an old large file, and either can have
     /// copies. Each counts once.
     func countFiles(_ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel) {
-        let listed = leftovers.listedPaths
-        func isListed(_ path: String) -> Bool { listed.contains { path == $0 || path.hasPrefix($0 + "/") } }
-        let copies = known.contains(.duplicates) || duplicates.phase == .found ? duplicates.groups.flatMap(\.copies) : []
-        countedTwice = copies.filter { isListed($0.path) }.reduce(0) { $0 + $1.own }
-        let merged = Set(copies.map(\.path))
-        let files = storage.forgottenFiles.filter { !isListed($0.path) && !merged.contains($0.path) }
+        let listed = Set(leftovers.listedPaths)
+        let groups = isComplete(duplicates) ? duplicates.groups : []
+        countCopies(leftovers, duplicates)
+        let merged = Set(groups.flatMap { $0.copies.map(\.path) })
+        let files = storage.forgottenFiles.filter { !merged.contains($0.path) && !Self.holds(listed, $0.path) }
         fileCount = files.count
         fileSize = files.reduce(0) { $0 + $1.node.size }
     }
 
-    private func finish(_ part: Part, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
+    /// What the page lists is from the home folder, not another one that
+    /// was scanned there.
+    private func isComplete(_ duplicates: DuplicatesViewModel) -> Bool {
+        duplicates.root == SpaceKind.home && (duplicates.phase == .found || duplicates.phase == .merging)
+    }
+
+    private func finish(
+        _ part: Part, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel, checked: Bool = true
+    ) {
         guard phase == .scanning else { return }
-        known.insert(part)
-        guard known.count == Part.allCases.count else { return }
+        if checked { known.insert(part) } else { missed.insert(part) }
+        guard known.count + missed.count == Part.allCases.count else { return }
         phase = .found
-        foundSize = Part.allCases.reduce(0) { $0 + size($1, batch, leftovers, duplicates) }
+        foundSize = known.reduce(0) { $0 + size($1, batch, leftovers, duplicates) }
     }
 
     /// Keeps what was found so far.
     func cancelScan(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ storage: SpaceMapViewModel, _ duplicates: DuplicatesViewModel) {
         guard phase == .scanning else { return }
         cancellables = []
+        run = UUID()
         if batch.isScanning { batch.control.cancel() }
+        leftovers.cancelScan()
         if storage.isScanning { storage.cancelScan() }
         if duplicates.phase == .scanning { duplicates.control.cancel() }
         phase = known.isEmpty ? .idle : .found
         foundSize = known.reduce(0) { $0 + size($1, batch, leftovers, duplicates) }
     }
 
+    /// Nothing for a part this scan didn't check.
     func size(_ part: Part, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) -> UInt64 {
+        guard known.contains(part) else { return 0 }
         switch part {
         case .apps: return batch.appSizes.reduce(0) { $0 + $1.2 }
-        case .duplicates: return duplicates.savings - min(countedTwice, duplicates.savings)
+        case .duplicates: return isComplete(duplicates) ? duplicates.savings - min(countedTwice, duplicates.savings) : 0
         case .files: return fileSize
         case .developer: return leftovers.size(of: .developer) + leftovers.size(of: .caches)
         case .leftovers: return leftovers.size(of: .leftovers) + leftovers.size(of: .installers)
         }
     }
 
-    /// Merges the picked duplicates, moves the picked files to the Trash,
-    /// then optimizes the picked apps that aren't open. Large files are
-    /// never part of it.
-    func free(_ parts: Set<Part>, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
-        guard phase == .found, !batch.isScanning, !batch.isProcessing, !leftovers.isBusy, !duplicates.isBusy else { return }
-        phase = .freeing
-        trash = []
-        merged = nil
-        isHelperMissing = false
-        batch.dismissRunOutcome()
-        // Before any of them is in the Trash.
-        guard parts.contains(.duplicates), !duplicates.selected.isEmpty else {
-            freeRest(parts, batch, leftovers)
-            return
+    // MARK: Freeing
+
+    /// Exactly what Free Up does, fixed when the person is asked about it.
+    /// Picking something else on a page in the meantime doesn't change it.
+    struct Plan: Identifiable {
+        let id = UUID()
+        fileprivate let run: UUID
+        let apps: [(path: String, savings: UInt64)]
+        /// The same apps, with what they were when they were scanned.
+        fileprivate let optimizing: BatchProcessing.Run?
+        /// Left out, as an open app can't be changed.
+        let openApps: Int
+        fileprivate let groups: [DuplicateGroup]
+        let cleanups: [CleanupPlan]
+        /// Picked on the Cleanup page, but in need of a closer look there.
+        let leftOut: Int
+
+        static func kinds(of part: Part) -> [LeftoversViewModel.Kind] {
+            switch part {
+            case .leftovers: return [.leftovers, .installers]
+            case .developer: return [.developer, .caches]
+            case .apps, .duplicates, .files: return []
+            }
         }
-        duplicates.merge { [weak self] in
-            self?.merged = duplicates.summary
-            if duplicates.summary?.wasCanceled == true { self?.finishFreeing() } else { self?.freeRest(parts, batch, leftovers) }
+
+        func cleanups(in parts: Set<Part>) -> [CleanupPlan] {
+            let kinds = parts.flatMap(Self.kinds)
+            return cleanups.filter { kinds.contains($0.kind) }
+        }
+
+        /// Files that go to the Trash in the same run aren't merged first.
+        func duplicates(in parts: Set<Part>) -> [DuplicateGroup] {
+            guard parts.contains(.duplicates) else { return [] }
+            return OverviewModel.groups(groups, without: Set(cleanups(in: parts).flatMap(\.paths)))
+        }
+
+        /// The things in a part, by name.
+        func contents(_ part: Part, in parts: Set<Part>) -> [(name: String, size: UInt64)] {
+            switch part {
+            case .apps: return apps.map { (FileManager.default.displayName(atPath: $0.path), $0.savings) }
+            case .duplicates: return duplicates(in: parts).map { ($0.name, $0.savings) }
+            case .files: return []
+            case .developer, .leftovers: return cleanups(in: [part]).flatMap(\.entries).map { ($0.title, $0.size) }
+            }
+        }
+
+        func size(_ part: Part, in parts: Set<Part>) -> UInt64 {
+            contents(part, in: parts).reduce(0) { $0 + $1.size }
         }
     }
 
-    private func freeRest(_ parts: Set<Part>, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel) {
-        var kinds: [LeftoversViewModel.Kind] = []
-        if parts.contains(.leftovers) { kinds += [.leftovers, .installers] }
-        if parts.contains(.developer) { kinds += [.developer, .caches] }
-        leftovers.moveSelectionsToTrash(kinds) { [weak self] summaries in
-            guard let self else { return }
-            self.trash = summaries
-            guard parts.contains(.apps) else {
+    func plan(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) -> Plan {
+        let picked = known.contains(.apps) ? batch.appSizes.filter { batch.selectedApps.contains($0.0) } : []
+        let open = RunningApplications.runningAppPaths(in: picked.map(\.0))
+        let kinds = [Part.leftovers, .developer].filter(known.contains).flatMap(Plan.kinds)
+        let closed = picked.filter { !open.contains($0.0) }
+        return Plan(
+            run: run,
+            apps: closed.map { ($0.0, $0.2) },
+            optimizing: closed.isEmpty ? nil : batch.plannedRun(only: Set(closed.map(\.0))),
+            openApps: open.count,
+            groups: known.contains(.duplicates) && isComplete(duplicates) ? duplicates.selected : [],
+            cleanups: kinds.compactMap { leftovers.plan(for: $0, onlyRecommended: true) },
+            leftOut: leftovers.selectedCautions(kinds)
+        )
+    }
+
+    /// Merges the duplicates, moves the files to the Trash, then optimizes
+    /// the apps. Large files are never part of it. Each step looks at its
+    /// items again right before it changes them.
+    func free(
+        _ plan: Plan, _ parts: Set<Part>, _ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel
+    ) {
+        guard phase == .found, plan.run == run,
+              !batch.isScanning, !batch.isProcessing, !batch.isQuittingApps, !leftovers.isBusy, !duplicates.isBusy
+        else { return }
+        let optimizing = parts.contains(.apps) ? plan.optimizing : nil
+        // Before anything changes. Once it is set up, the same plan starts.
+        guard !batch.needsHelper(for: optimizing?.paths ?? []) || HelperAccess.shared.ensureReady(retry: { [weak self] in
+            self?.free(plan, parts, batch, leftovers, duplicates)
+        }) else { return }
+        phase = .freeing
+        trash = []
+        merged = nil
+        skippedApps = nil
+        optimized = nil
+        batch.dismissRunOutcome()
+
+        func optimize() {
+            guard let optimizing else { return finishFreeing() }
+            // An app that was opened meanwhile is left out by the run itself.
+            batch.start(optimizing) { [weak self] result in
+                guard let self else { return }
+                self.optimized = result
+                if result == nil { self.skippedApps = "Your apps weren’t changed. Open Optimize Apps to try again." }
                 self.finishFreeing()
-                return
             }
-            batch.selectedApps.subtract(RunningApplications.runningAppPaths(in: Array(batch.selectedApps)))
-            guard !batch.selectedApps.isEmpty else {
-                self.finishFreeing()
-                return
+        }
+        func clean() {
+            leftovers.moveToTrash(plan.cleanups(in: parts)) { [weak self] summaries in
+                guard let self else { return }
+                self.trash = summaries
+                if summaries.last?.wasCanceled == true { self.finishFreeing() } else { optimize() }
             }
-            // While Archify Helper still needs approval this ends at once.
-            // The same run starts again, and ends here again, once it has it.
-            batch.startProcessingSelectedApps { [weak self] in
-                self?.isHelperMissing = HelperAccess.shared.issue != nil && batch.processedAppSizes.isEmpty && batch.failedApps.isEmpty
-                self?.finishFreeing()
-            }
+        }
+        // Before any of them is in the Trash.
+        let groups = plan.duplicates(in: parts)
+        guard !groups.isEmpty else { return clean() }
+        duplicates.merge(only: groups) { [weak self] in
+            self?.merged = duplicates.summary
+            if duplicates.summary?.wasCanceled == true { self?.finishFreeing() } else { clean() }
         }
     }
 
@@ -239,15 +372,12 @@ struct OverviewView: View {
     @EnvironmentObject private var model: OverviewModel
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var focus: OverviewModel.Part?
-    @State private var isConfirming = false
+    @State private var plan: OverviewModel.Plan?
     let open: (UtilityType) -> Void
 
     private typealias Part = OverviewModel.Part
 
-    /// Approving Archify Helper starts the run again after it ended.
-    private var phase: OverviewModel.Phase {
-        model.phase == .done && batch.isProcessing ? .freeing : model.phase
-    }
+    private var phase: OverviewModel.Phase { model.phase }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -277,12 +407,15 @@ struct OverviewView: View {
         .onChange(of: storage.revision) { _ in recountFiles() }
         .onChange(of: storage.age) { _ in recountFiles() }
         .onChange(of: duplicates.savings) { _ in recountFiles() }
-        .sheet(isPresented: $isConfirming) {
-            FreeUpSheet(options: options) { model.free($0, batch, leftovers, duplicates) }
+        // What Cleanup lists decides what of the rest counts twice.
+        .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
+        .sheet(item: $plan) { plan in
+            FreeUpSheet(plan: plan) { model.free(plan, $0, batch, leftovers, duplicates) }
         }
     }
 
     private func recountFiles() {
+        model.countCopies(leftovers, duplicates)
         guard model.known.contains(.files), !model.skippedFiles, !storage.isScanning, storage.root != nil else { return }
         model.countFiles(leftovers, storage, duplicates)
     }
@@ -347,32 +480,34 @@ struct OverviewView: View {
 
     private var results: some View {
         let isScanning = phase == .scanning
-        let kept = size(.apps) + (model.known.contains(.duplicates) ? size(.duplicates) : 0)
         return VStack(alignment: .leading, spacing: 0) {
             if !isScanning && total == 0 {
                 Text("Nothing to clear.")
                     .font(.system(size: 34, weight: .bold))
                     .archifyWide()
-                text("Your apps are as small as they can be, and nothing is left over.")
+                text(model.known.count == Part.allCases.count
+                    ? "Archify found nothing to make smaller and nothing left over."
+                    : "Archify found nothing in the places it could check.")
                     .padding(.top, 10)
             } else {
-                Text(isScanning ? "Found so far" : "You can free up to")
+                Text(isScanning ? "Found so far" : "Archify found")
                     .font(.system(size: 17))
                     .foregroundStyle(.secondary)
                 ArchifyBigSize(total)
                     .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: total)
-                Text(kept > 0 ? "\(FootprintFormat.size(kept)) of it without deleting anything." : " ")
+                Text(isScanning ? " " : split)
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
-                    .accessibilityHidden(kept == 0)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(isScanning)
             }
             VStack(spacing: 2) {
                 ForEach(Part.allCases, id: \.self) { part in
                     OverviewRow(
                         part: part,
                         detail: detail(part),
-                        size: model.known.contains(part) && !((part == .files || part == .duplicates) && model.skippedFiles) ? size(part) : nil,
-                        isScanning: isScanning && !model.known.contains(part)
+                        size: model.known.contains(part) ? size(part) : nil,
+                        isScanning: isScanning && !model.known.contains(part) && !model.missed.contains(part)
                     ) { show(part) }
                     .onHover { isInside in
                         if isInside { focus = part } else if focus == part { focus = nil }
@@ -393,8 +528,10 @@ struct OverviewView: View {
                     Button("Cancel") { model.cancelScan(batch, leftovers, storage, duplicates) }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    if pickedSize > 0 {
-                        Button("Free Up \(FootprintFormat.size(pickedSize))…") { isConfirming = true }
+                    let current = model.plan(batch, leftovers, duplicates)
+                    let picked = FreeUpSheet.parts.reduce(0) { $0 + current.size($1, in: Set(FreeUpSheet.parts)) }
+                    if picked > 0 {
+                        Button("Free Up \(FootprintFormat.size(picked))…") { plan = current }
                             .buttonStyle(ArchifyMainButtonStyle())
                             .keyboardShortcut(.defaultAction)
                     }
@@ -409,6 +546,22 @@ struct OverviewView: View {
             .padding(.top, 18)
         }
         .onDisappear { focus = nil }
+    }
+
+    /// What Free Up does at once, what goes to the Trash, and what is left
+    /// for someone to look at.
+    private var split: String {
+        let plan = model.plan(batch, leftovers, duplicates), parts = Set(FreeUpSheet.parts)
+        let now = plan.size(.apps, in: parts) + plan.size(.duplicates, in: parts)
+        let later = plan.size(.developer, in: parts) + plan.size(.leftovers, in: parts)
+        let rest = total - min(now + later, total)
+        guard now + later > 0 else { return "Open a part to see what you can free." }
+        // Open apps, large files, and what needs a closer look.
+        return [
+            now > 0 ? "\(FootprintFormat.size(now)) without deleting a file" : nil,
+            later > 0 ? "\(FootprintFormat.size(later)) through the Trash" : nil
+        ].compactMap { $0 }.joined(separator: ", ") + "."
+            + (rest > 0 ? " Free Up leaves out the other \(FootprintFormat.size(rest))." : "")
     }
 
     private var progressText: String {
@@ -440,6 +593,8 @@ struct OverviewView: View {
                     RunControlButtons(control: duplicates.control)
                 } else if batch.isProcessing {
                     RunControlButtons(control: batch.control)
+                } else {
+                    RunControlButtons(control: leftovers.control)
                 }
             }
             .padding(.top, 10)
@@ -448,8 +603,12 @@ struct OverviewView: View {
 
     private var done: some View {
         let moved = model.trash.reduce(0) { $0 + $1.freed }
-        let failed = batch.failedApps.count + model.trash.reduce(0) { $0 + $1.failed.count } + (model.merged?.failed ?? 0)
-        let smaller = batch.processedAppSizes.isEmpty ? 0 : batch.totalSavedSpace
+        let stuck = model.trash.flatMap(\.failed)
+        // This run's own numbers. Optimize Apps may do more meanwhile.
+        let apps = model.optimized ?? .init()
+        let failed = apps.failed + apps.partial + stuck.count + (model.merged?.failed ?? 0)
+        let smaller = apps.saved
+        let smallerApps = apps.changed
         let shared = model.merged?.freed ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             if smaller + shared > 0 {
@@ -458,7 +617,7 @@ struct OverviewView: View {
                     .foregroundStyle(.secondary)
                 ArchifyBigSize(smaller + shared)
                 if smaller > 0 {
-                    text(batch.processedAppSizes.count == 1 ? "1 app is smaller and works the way it did." : "\(batch.processedAppSizes.count) apps are smaller and work the way they did.")
+                    text(smallerApps == 1 ? "1 app is smaller." : "\(smallerApps) apps are smaller.")
                         .padding(.top, 8)
                 }
                 if shared > 0, let merged = model.merged {
@@ -475,19 +634,17 @@ struct OverviewView: View {
                 text("\(FootprintFormat.size(moved)) is in the Trash. It still uses space until you empty the Trash.")
                     .padding(.top, 8)
             }
-            if model.isHelperMissing {
-                text("Your apps weren’t changed, because Archify Helper isn’t ready yet.")
-                    .padding(.top, 8)
-            }
+            if let reason = model.skippedApps { text(reason).padding(.top, 8) }
             if failed > 0 {
-                text(failed == 1 ? "1 item couldn’t be changed and was left as it was." : "\(failed) items couldn’t be changed and were left as they were.")
+                text((failed == 1 ? "1 item needs a look." : "\(failed) items need a look.")
+                    + (stuck.first.map { " “\(($0.path as NSString).lastPathComponent)”: \($0.error ?? "It couldn’t be moved.")" } ?? ""))
                     .padding(.top, 8)
             }
             HStack(spacing: 10) {
                 Button(total > 0 ? "See What’s Left" : "Done") { model.showWhatIsLeft() }
                     .buttonStyle(ArchifyMainButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                if !batch.failedApps.isEmpty {
+                if apps.failed + apps.partial > 0 {
                     Button("Show Details") { open(.batchProcessor) }.controlSize(.large)
                 } else if moved > 0 {
                     Button("Open Trash") { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
@@ -509,19 +666,20 @@ struct OverviewView: View {
     // MARK: Parts
 
     private func detail(_ part: Part) -> String {
-        guard model.known.contains(part) else { return phase == .scanning ? "Checking…" : "Not checked" }
+        guard model.known.contains(part) else {
+            if model.missed.contains(part) { return model.skippedFiles ? "Needs Full Disk Access" : "Couldn’t be checked" }
+            return phase == .scanning ? "Checking…" : "Not checked"
+        }
         func count(_ number: Int, _ one: String, _ many: String) -> String { number == 1 ? "1 \(one)" : "\(number) \(many)" }
         switch part {
         case .duplicates:
-            if model.skippedFiles { return "Needs Full Disk Access" }
             return duplicates.groups.isEmpty ? "None over 1 MB" : count(duplicates.groups.count, "file has copies", "files have copies")
         case .apps: return batch.appSizes.isEmpty ? "All as small as they can be" : count(batch.appSizes.count, "app", "apps")
         case .files:
-            if model.skippedFiles { return "Needs Full Disk Access" }
-            return model.fileCount == 0 ? "None untouched for \(storage.age.title)" : count(model.fileCount, "file", "files") + ", untouched for \(storage.age.title)"
+            return model.fileCount == 0 ? "None untouched for \(storage.age.title)" : count(model.fileCount, "file", "files") + ", untouched for \(storage.age.title), for you to pick"
         case .developer:
             let number = leftovers.developerFiles.count + leftovers.caches.count
-            return number == 0 ? "None" : "From \(count(number, "app or tool", "apps and tools")), made again when needed"
+            return number == 0 ? "None" : "\(count(number, "app or tool", "apps and tools")), remade when needed"
         case .leftovers:
             let parts = [
                 leftovers.leftovers.isEmpty ? nil : count(leftovers.leftovers.count, "removed app", "removed apps"),
@@ -545,42 +703,6 @@ struct OverviewView: View {
             leftovers.kind = leftovers.leftovers.isEmpty ? .installers : .leftovers
             open(.leftovers)
         }
-    }
-
-    private var pickedApps: UInt64 {
-        batch.appSizes.filter { batch.selectedApps.contains($0.0) }.reduce(0) { $0 + $1.2 }
-    }
-
-    private var pickedSize: UInt64 {
-        pickedApps + duplicates.selected.reduce(0) { $0 + $1.savings } + LeftoversViewModel.Kind.allCases.reduce(0) { $0 + leftovers.selectedSize(of: $1) }
-    }
-
-    private var options: [FreeUpSheet.Option] {
-        let open = RunningApplications.runningAppPaths(in: Array(batch.selectedApps))
-        let apps = batch.appSizes.filter { batch.selectedApps.contains($0.0) && !open.contains($0.0) }
-        let other = leftovers.selectedSize(of: .leftovers) + leftovers.selectedSize(of: .installers)
-        return [
-            .init(
-                part: .apps,
-                title: apps.count == 1 ? "Make 1 app smaller" : "Make \(apps.count) apps smaller",
-                detail: "They work as before. To undo this, you reinstall the app."
-                    + (open.isEmpty ? "" : open.count == 1 ? " 1 more is open and will be skipped." : " \(open.count) more are open and will be skipped."),
-                size: apps.reduce(0) { $0 + $1.2 }
-            ),
-            .init(
-                part: .duplicates,
-                title: "Merge identical files",
-                detail: "Every file stays where it is and opens as before. Only the storage behind them is shared.",
-                size: duplicates.selected.reduce(0) { $0 + $1.savings }
-            ),
-            .init(
-                part: .developer,
-                title: "Move caches and developer files to the Trash",
-                detail: "Your apps and tools make or download them again when they need them.",
-                size: leftovers.selectedSize(of: .developer) + leftovers.selectedSize(of: .caches)
-            ),
-            .init(part: .leftovers, title: "Move leftovers and installers to the Trash", detail: "From apps you removed, and installers for apps you already have.", size: other)
-        ].filter { $0.size > 0 }
     }
 }
 
@@ -632,55 +754,42 @@ private struct OverviewRow: View {
 
 /// Says what is about to happen, part by part, before anything does.
 private struct FreeUpSheet: View {
-    struct Option {
-        let part: OverviewModel.Part
-        let title: String
-        let detail: String
-        let size: UInt64
-    }
+    typealias Part = OverviewModel.Part
+    static let parts: [Part] = [.apps, .duplicates, .developer, .leftovers]
 
-    let options: [Option]
-    let start: (Set<OverviewModel.Part>) -> Void
-    @State private var skipped: Set<OverviewModel.Part> = []
+    let plan: OverviewModel.Plan
+    let start: (Set<Part>) -> Void
+    @State private var skipped: Set<Part> = []
+    @State private var expanded: Part?
     @Environment(\.dismiss) private var dismiss
 
+    private var chosen: Set<Part> { Set(Self.parts.filter { !skipped.contains($0) && plan.size($0, in: Set(Self.parts)) > 0 }) }
+
+    /// Skipping one part can add to another, so each size is the one it has
+    /// with what is picked now.
+    private func size(_ part: Part) -> UInt64 { plan.size(part, in: chosen.union([part])) }
+
+    private var now: UInt64 { chosen.intersection([.apps, .duplicates]).reduce(0) { $0 + size($1) } }
+    private var later: UInt64 { chosen.intersection([.developer, .leftovers]).reduce(0) { $0 + size($1) } }
+
     var body: some View {
-        let chosen = options.filter { !skipped.contains($0.part) }
         VStack(alignment: .leading, spacing: 18) {
-            Text("Free up \(FootprintFormat.size(chosen.reduce(0) { $0 + $1.size }))?")
+            Text("Free up \(FootprintFormat.size(now + later))?")
                 .font(.title2.weight(.bold))
                 .archifyWide()
-            ForEach(options, id: \.part) { option in
-                Toggle(isOn: Binding(
-                    get: { !skipped.contains(option.part) },
-                    set: { if $0 { skipped.remove(option.part) } else { skipped.insert(option.part) } }
-                )) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.title).font(.body.weight(.medium))
-                            Text(option.detail)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        Text(FootprintFormat.size(option.size))
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                    .padding(.leading, 6)
-                }
-            }
-            Text("None of your own files are deleted. You can put items back from the Trash until you empty it, and they use space until then.")
+            ForEach(Self.parts.filter { size($0) > 0 }, id: \.self, content: row)
+            Text(note)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Free Up Space") {
+                    let chosen = chosen
                     dismiss()
-                    start(Set(chosen.map(\.part)))
+                    start(chosen)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(chosen.isEmpty)
@@ -690,6 +799,91 @@ private struct FreeUpSheet: View {
         .padding(24)
         .frame(width: 480)
         .background(ArchifyBarBackground())
+    }
+
+    private var note: String {
+        var parts: [String] = []
+        if later > 0 {
+            parts.append("\(FootprintFormat.size(later)) goes to the Trash. You can put it back until you empty the Trash, and it uses space until then.")
+        }
+        if plan.leftOut > 0 {
+            parts.append(plan.leftOut == 1
+                ? "1 thing you picked on the Cleanup page isn't included, as it needs a closer look there."
+                : "\(plan.leftOut) things you picked on the Cleanup page aren't included, as they need a closer look there.")
+        }
+        parts.append("Anything that changed or is in use by then is left alone.")
+        return parts.joined(separator: " ")
+    }
+
+    private func row(_ part: Part) -> some View {
+        let contents = plan.contents(part, in: chosen.union([part]))
+        return Toggle(isOn: Binding(
+            get: { !skipped.contains(part) },
+            set: { if $0 { skipped.remove(part) } else { skipped.insert(part) } }
+        )) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(title(part, count: contents.count)).font(.body.weight(.medium))
+                    Spacer(minLength: 0)
+                    Text(FootprintFormat.size(size(part)))
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                Text(detail(part))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(expanded == part ? "Hide List" : contents.count == 1 ? "Show What It Is" : "Show All \(contents.count)") {
+                    expanded = expanded == part ? nil : part
+                }
+                .buttonStyle(.link)
+                .font(.subheadline)
+                if expanded == part {
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(contents.indices, id: \.self) { index in
+                                HStack {
+                                    Text(contents[index].name).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    Text(FootprintFormat.size(contents[index].size)).monospacedDigit().fixedSize()
+                                }
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 8)
+                    }
+                    .frame(maxHeight: 130)
+                }
+            }
+            .padding(.leading, 6)
+        }
+    }
+
+    private func title(_ part: Part, count: Int) -> String {
+        switch part {
+        case .apps: return count == 1 ? "Make 1 app smaller" : "Make \(count) apps smaller"
+        case .duplicates: return "Merge identical files"
+        case .developer: return "Move caches and developer files to the Trash"
+        case .leftovers, .files: return "Move leftovers and installers to the Trash"
+        }
+    }
+
+    private func detail(_ part: Part) -> String {
+        switch part {
+        case .apps:
+            let change: String
+            switch (plan.optimizing?.thins, plan.optimizing?.compresses) {
+            case (true, true): change = "Removes code for other Macs and compresses files."
+            case (true, false): change = "Removes code for other Macs."
+            default: change = "Compresses files."
+            }
+            let skipped = plan.openApps == 0 ? "" : plan.openApps == 1 ? " 1 more is open and is skipped." : " \(plan.openApps) more are open and are skipped."
+            return change + " To undo this, reinstall the app." + skipped
+        case .duplicates: return "Every file stays where it is. Only the storage behind them is shared."
+        case .developer: return "Your apps and tools make or download them again when they need them."
+        case .leftovers, .files: return "What apps you removed left behind, and installers you picked."
+        }
     }
 }
 

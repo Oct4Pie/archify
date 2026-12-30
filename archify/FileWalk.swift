@@ -11,9 +11,15 @@ import UniformTypeIdentifiers
 /// live data and synced files are still left alone.
 struct ShrinkRules {
     private static let cloudFolders = ["Creative Cloud Files", "Dropbox", "Google Drive", "OneDrive"]
-    private static let exactCloudFolders: Set<String> = ["Box", "Box Sync", "MEGA", "Nextcloud", "pCloud Drive"]
+    private static let exactCloudFolders: Set<String> = ["Box Sync", "MEGA", "Nextcloud", "ownCloud", "pCloud Drive"]
+    /// What sync services keep in the folder they sync, whatever its name is.
+    private static let syncMarkers: Set<String> = [
+        ".dropbox", ".dropbox.cache", ".stfolder", ".nextcloudsync.log", ".owncloudsync.log", ".tmp.drivedownload", ".tmp.driveupload"
+    ]
     /// Folders in the home folder that belong to apps or to macOS.
-    private static let appFolders: Set<String> = ["Library", "Applications", ".Trash"]
+    private static let appFolders: Set<String> = ["Library", "Applications"]
+    /// Git keeps its own files compressed.
+    private static let neverOpened: Set<String> = [".git", ".Trash", ".Trashes"]
 
     let home: String
     /// Hidden folders mostly hold what tools manage.
@@ -27,15 +33,35 @@ struct ShrinkRules {
 
     /// Whether to look inside the folder `name` in `parent`.
     func opens(_ name: String, in parent: String) -> Bool {
-        // Git keeps its own files compressed.
-        if name == ".git" || name == ".Trash" || name == ".Trashes" { return false }
+        if Self.neverOpened.contains(name) { return false }
         if name.hasPrefix("."), !includesHidden { return false }
-        if parent == home {
-            if Self.appFolders.contains(name) || Self.exactCloudFolders.contains(name)
-                || Self.cloudFolders.contains(where: name.hasPrefix) { return false }
-            if isInCloud(parent + "/" + name) { return false }
+        if parent == home, Self.appFolders.contains(name) { return false }
+        return !Self.isPackage(name) && !isCloudFolder(name, in: parent)
+    }
+
+    private func isCloudFolder(_ name: String, in parent: String) -> Bool {
+        Self.cloudFolders.contains(where: name.hasPrefix) || Self.exactCloudFolders.contains(name)
+            // Too common a name to mean the service anywhere else.
+            || (name == "Box" && parent == home) || isInCloud(parent + "/" + name)
+    }
+
+    /// Whether an item called `name` shows that a service syncs `folder`.
+    /// The home folder holds the services' own settings.
+    func marksSync(_ name: String, in folder: String) -> Bool {
+        guard name.hasPrefix("."), folder != home else { return false }
+        return Self.syncMarkers.contains(name) || ((name.hasPrefix(".sync_") || name.hasPrefix("._sync_")) && name.hasSuffix(".db"))
+    }
+
+    private func holdsSyncMarker(_ folder: String) -> Bool {
+        guard folder != home, let directory = opendir(folder) else { return false }
+        defer { closedir(directory) }
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
+            }
+            if marksSync(name, in: folder) { return true }
         }
-        return !Self.isPackage(name)
+        return false
     }
 
     /// Apps, photo libraries, and projects some app keeps as one file.
@@ -56,7 +82,7 @@ struct ShrinkRules {
     /// Why a folder someone chose can't be used, or nil.
     func refusal(for path: String) -> String? {
         let isInHome = path == home || path.hasPrefix(home + "/")
-        guard isInHome || (path.hasPrefix("/Volumes/") && path.split(separator: "/").count > 1) || path.hasPrefix("/Users/Shared") else {
+        guard isInHome || (path.hasPrefix("/Volumes/") && path.split(separator: "/").count > 1) || path == "/Users/Shared" || path.hasPrefix("/Users/Shared/") else {
             return "Choose a folder in your home folder or on another disk."
         }
         if path == home + "/Library" || path.hasPrefix(home + "/Library/") {
@@ -64,8 +90,10 @@ struct ShrinkRules {
         }
         var parent = isInHome ? home : ""
         for name in path.dropFirst(parent.count).split(separator: "/").map(String.init) {
-            if parent == home, Self.exactCloudFolders.contains(name) || Self.cloudFolders.contains(where: name.hasPrefix)
-                || isInCloud(parent + "/" + name) {
+            if Self.neverOpened.contains(name) || (parent == home && Self.appFolders.contains(name)) {
+                return "Its files belong to macOS, Git, or your apps, so Archify leaves it alone."
+            }
+            if isCloudFolder(name, in: parent) || holdsSyncMarker(parent + "/" + name) {
                 return "It syncs with a cloud service, which would send every changed file again."
             }
             if Self.isPackage(name) { return "This is an app or a library, not a folder. To make apps smaller, use Optimize Apps." }
@@ -75,21 +103,52 @@ struct ShrinkRules {
     }
 }
 
+/// Asks again, right before files change, whether their folders may be used.
+/// A folder can start to sync after a scan. Each is looked at once.
+final class ShrinkRecheck {
+    private let rules: ShrinkRules
+    private let lock = NSLock()
+    private var known: [String: Bool] = [:]
+
+    init(_ rules: ShrinkRules) { self.rules = rules }
+
+    func allows(_ file: String) -> Bool {
+        let folder = (file as NSString).deletingLastPathComponent
+        lock.lock()
+        let answer = known[folder]
+        lock.unlock()
+        if let answer { return answer }
+        let allows = folder == rules.home || rules.refusal(for: folder) == nil
+        lock.lock()
+        known[folder] = allows
+        lock.unlock()
+        return allows
+    }
+}
+
 /// Lists the files in folders, several folders at a time, without opening
 /// one or making a cloud service download anything.
 enum FileWalk {
+    /// Returns the folders that couldn't be read, or only in part.
+    ///
+    /// - Parameter marksSync: An item with such a name means a service syncs
+    ///   the folder, so nothing in it is listed.
+    @discardableResult
     static func run(
         _ roots: [String],
         opens: @escaping (_ name: String, _ parent: String) -> Bool,
+        marksSync: @escaping (_ name: String, _ folder: String) -> Bool = { _, _ in false },
         isCanceled: @escaping () -> Bool = { false },
         file: @escaping (_ folder: String, _ entry: SpaceScanner.Entry, _ device: dev_t) -> Void
-    ) {
+    ) -> [String] {
         let condition = NSCondition()
         var waiting: [(path: String, device: dev_t)] = roots.compactMap { root in
             var info = stat()
             return lstat(root, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR ? (root, info.st_dev) : nil
         }
         var unfinished = waiting.count
+        let found = Set(waiting.map(\.path))
+        var unread = roots.filter { !found.contains($0) }
 
         func work() {
             let policy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
@@ -109,25 +168,39 @@ enum FileWalk {
                 }
                 condition.unlock()
                 var subfolders: [(path: String, device: dev_t)] = []
+                var isRead = true
                 if !isCanceled() {
                     autoreleasepool {
                         let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                        guard descriptor >= 0 else { return }
+                        guard descriptor >= 0 else {
+                            isRead = errno == ENOENT
+                            return
+                        }
                         defer { close(descriptor) }
                         // Another disk mounted inside this one is not part of it.
                         var info = stat()
                         guard fstat(descriptor, &info) == 0, info.st_dev == folder.device else { return }
-                        _ = SpaceScanner.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
+                        var files: [SpaceScanner.Entry] = []
+                        var isSynced = false
+                        isRead = SpaceScanner.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
+                            if marksSync(entry.name, folder.path) { isSynced = true }
+                            guard !isSynced else { return }
                             guard entry.flags & UInt32(SF_DATALESS) == 0 else { return }
                             if entry.type == VDIR.rawValue {
                                 if opens(entry.name, folder.path) { subfolders.append((folder.path + "/" + entry.name, folder.device)) }
                             } else if entry.type == VREG.rawValue {
-                                file(folder.path, entry, folder.device)
+                                files.append(entry)
                             }
                         }
+                        guard !isSynced else {
+                            subfolders = []
+                            return
+                        }
+                        files.forEach { file(folder.path, $0, folder.device) }
                     }
                 }
                 condition.lock()
+                if !isRead { unread.append(folder.path) }
                 waiting += subfolders
                 unfinished += subfolders.count - 1
                 condition.broadcast()
@@ -136,6 +209,7 @@ enum FileWalk {
         }
         let workers = min(max(ProcessInfo.processInfo.activeProcessorCount - 1, 1), 8)
         DispatchQueue.concurrentPerform(iterations: workers) { _ in work() }
+        return unread.sorted()
     }
 
     /// Calls `body` for each item on several cores, and stops early once

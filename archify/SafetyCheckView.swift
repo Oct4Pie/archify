@@ -10,10 +10,14 @@ final class SafetyCheckViewModel: ObservableObject {
     @Published private(set) var items: [SafetyItem] = []
     @Published private(set) var protections: [MacProtection] = []
     @Published private(set) var checked: Date?
+    /// Folders with startup items that couldn't be listed.
+    @Published private(set) var unread: [String] = []
     @Published private(set) var isChecking = false
     @Published private(set) var isRemoving = false
     @Published private(set) var lastSummary: TrashSummary?
     @Published var review: TrashReview?
+    /// The files as they were when they were checked.
+    private var reviewed: [String: ReviewedItem] = [:]
 
     func items(_ level: SafetyItem.Level) -> [SafetyItem] { items.filter { $0.level == level } }
 
@@ -23,10 +27,14 @@ final class SafetyCheckViewModel: ObservableObject {
         lastSummary = nil
         DispatchQueue.global(qos: .userInitiated).async {
             let items = SafetyScanner().items()
+            let reviewed = ReviewedItem.all(items.compactMap(\.file))
             let protections = MacProtection.all()
+            let unread = SafetyScanner.unreadFolders(home: SpaceKind.home)
             DispatchQueue.main.async {
                 self.items = items
+                self.reviewed = reviewed
                 self.protections = protections
+                self.unread = unread
                 self.checked = Date()
                 self.isChecking = false
             }
@@ -50,14 +58,15 @@ final class SafetyCheckViewModel: ObservableObject {
             actionTitle: "Move to Trash",
             items: [row],
             appPaths: [],
-            policy: policy
+            policy: policy,
+            reviewed: reviewed
         )
     }
 
-    func moveToTrash(_ paths: [String], policy: TrashPolicy) {
+    func moveToTrash(_ paths: [String], review: TrashReview) {
         guard !isRemoving, !paths.isEmpty else { return }
         isRemoving = true
-        TrashAction.run(paths, sizes: [:], policy: policy, quitting: []) { summary in
+        TrashAction.run(paths, reviewed: review.reviewed, sizes: [:], policy: review.policy, quitting: []) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.items.removeAll { $0.file.map(moved.contains) == true }
             self.lastSummary = summary
@@ -88,10 +97,10 @@ struct SafetyCheckView: View {
             if let summary = model.lastSummary {
                 ArchifyNotice(
                     title: summary.moved.isEmpty ? summary.title : "It won't start by itself anymore",
-                    message: summary.moved.isEmpty ? summary.message : "If it is running now, it stops when you restart your Mac. " + summary.message,
+                    message: summary.moved.isEmpty ? summary.message : jobMessage(summary) + " " + summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
                     onDismiss: model.dismissSummary,
-                    canUndo: !summary.moved.isEmpty
+                    canUndo: summary.isUndoable
                 )
             }
             if model.isChecking {
@@ -103,7 +112,16 @@ struct SafetyCheckView: View {
             }
         }
         .sheet(item: $model.review) { review in
-            TrashReviewSheet(review: review) { model.moveToTrash($0, policy: review.policy) }
+            TrashReviewSheet(review: review) { model.moveToTrash($0, review: review) }
+        }
+    }
+
+    /// Taking the file away and stopping the job are two things.
+    private func jobMessage(_ summary: TrashSummary) -> String {
+        switch summary.moved.first?.job {
+        case .stopped: return "Archify also stopped it."
+        case .wasNotLoaded: return "It wasn't running from this file."
+        case .stillLoaded, nil: return "If it is running now, it stops when you restart your Mac."
         }
     }
 
@@ -112,7 +130,7 @@ struct SafetyCheckView: View {
             tone: .blue,
             title: "Unwanted software has to start somewhere",
             points: [
-                ("power", "What starts by itself", "Every item that starts when you log in or turn on your Mac, including those System Settings names only by developer."),
+                ("power", "What starts by itself", "Everything apps set to start with launch files, when you log in or turn on your Mac, including what System Settings names only by developer. It also lists other apps and tools running now."),
                 ("signature", "Who made it", "Archify checks each signature and points out what is unsigned, changed, or withdrawn by Apple. For the last one, macOS asks Apple about the certificate."),
                 ("info.circle", "This isn't an antivirus", "It doesn't look for known malware. macOS does that itself, and this page shows whether that is on.")
             ],
@@ -123,11 +141,21 @@ struct SafetyCheckView: View {
 
     @ViewBuilder private var results: some View {
         let warnings = model.items(.warning), notices = model.items(.notice), fine = model.items(.fine)
-        if warnings.isEmpty {
+        if !model.unread.isEmpty {
             ArchifyNotice(
-                title: "Nothing stands out",
-                message: "Archify checked \(model.items.count) items. This isn't an antivirus, so it can't rule out malware.",
-                kind: .success
+                title: "Part of this Mac couldn't be checked",
+                message: "Archify can't look in \(model.unread.map(\.abbreviatedPath).joined(separator: " and ")).",
+                kind: .warning
+            )
+        }
+        if warnings.isEmpty {
+            let unread = model.items.filter(\.isUnread).count
+            let isWhole = unread == 0 && model.unread.isEmpty
+            ArchifyNotice(
+                title: isWhole ? "Nothing stands out" : "Nothing stands out in what Archify could check",
+                message: (unread == 0 ? "" : unread == 1 ? "1 item couldn't be read. " : "\(unread) items couldn't be read. ")
+                    + "Archify checked \(model.items.count - unread) items: what starts from launch files, and what is running now. Apps in your login items are listed only while they run. This isn't an antivirus, so it can't rule out malware.",
+                kind: isWhole ? .success : .warning
             )
         } else {
             section(
@@ -157,7 +185,7 @@ struct SafetyCheckView: View {
             }
         }
         HStack {
-            Text("To turn login items off without removing anything, use System Settings.")
+            Text("Login items that apps add themselves are in System Settings, where you can turn anything off without removing it.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Spacer()

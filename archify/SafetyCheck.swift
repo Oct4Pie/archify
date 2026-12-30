@@ -86,6 +86,8 @@ struct SafetyItem: Identifiable, Equatable {
         case everyLogin
         /// Starts with the Mac and may do anything on it.
         case startup
+        /// Starts with the Mac as an account with fewer rights.
+        case limitedStartup
         case running
 
         var title: String {
@@ -93,6 +95,7 @@ struct SafetyItem: Identifiable, Equatable {
             case .login: return "Starts when you log in"
             case .everyLogin: return "Starts when anyone logs in"
             case .startup: return "Starts with your Mac, with full access"
+            case .limitedStartup: return "Starts with your Mac"
             case .running: return "Running now"
             }
         }
@@ -117,6 +120,8 @@ struct SafetyItem: Identifiable, Equatable {
     let reason: String
     /// The program is gone, so the launch file is left over.
     var isLeftover = false
+    /// Archify couldn't look at it, so it may or may not be fine.
+    var isUnread = false
 }
 
 /// Looks at what starts by itself and what is running, and points out what
@@ -131,6 +136,8 @@ struct SafetyScanner {
         let script: String?
         /// Commands written in the launch file itself.
         let commands: String?
+        /// Archify couldn't read the launch file.
+        var isUnread = false
     }
 
     var home = SpaceKind.home
@@ -170,12 +177,14 @@ struct SafetyScanner {
     // MARK: Judging
 
     private func item(for job: Job, signature: ProgramSignature.State?) -> SafetyItem {
-        func make(_ level: SafetyItem.Level, _ reason: String, isLeftover: Bool = false) -> SafetyItem {
+        func make(_ level: SafetyItem.Level, _ reason: String, isLeftover: Bool = false, isUnread: Bool = false) -> SafetyItem {
             SafetyItem(
                 name: Self.name(of: job), origin: job.origin, file: job.file, program: job.script ?? job.program,
-                signature: job.script == nil && job.commands == nil ? signature : nil, level: level, reason: reason, isLeftover: isLeftover
+                signature: job.script == nil && job.commands == nil ? signature : nil, level: level, reason: reason,
+                isLeftover: isLeftover, isUnread: isUnread
             )
         }
+        if job.isUnread { return make(.notice, "Archify can't read the file that starts it, so it couldn't be checked.", isUnread: true) }
         if let commands = job.commands {
             return Self.downloads(commands)
                 ? make(.warning, "It gets something from the internet and may run it each time it starts.")
@@ -190,14 +199,14 @@ struct SafetyScanner {
         guard let program = job.program, program.hasPrefix("/") else { return make(.notice, "It doesn't say where the app it starts is.") }
         guard exists(program) else { return make(.notice, "The app it starts is gone, so it does nothing.", isLeftover: true) }
         let (level, reason) = Self.judge(program, signature ?? .unreadable)
-        return make(level, reason)
+        return make(level, reason, isUnread: (signature ?? .unreadable) == .unreadable)
     }
 
     private func item(running program: String, signature: ProgramSignature.State) -> SafetyItem {
         var (level, reason) = Self.judge(program, signature)
         // Developers run what they just built from such folders all day.
         if signature == .noDeveloper, level == .warning { level = .notice }
-        return SafetyItem(name: Self.name(ofProgram: program), origin: .running, file: nil, program: program, signature: signature, level: level, reason: reason)
+        return SafetyItem(name: Self.name(ofProgram: program), origin: .running, file: nil, program: program, signature: signature, level: level, reason: reason, isUnread: signature == .unreadable)
     }
 
     static func judge(_ program: String, _ signature: ProgramSignature.State) -> (SafetyItem.Level, String) {
@@ -240,9 +249,21 @@ struct SafetyScanner {
 
     // MARK: Reading
 
+    /// Folders with launch files that can't be listed.
+    static func unreadFolders(home: String) -> [String] {
+        jobFolders(home: home).map(\.path).filter {
+            mayExist($0) && (try? FileManager.default.contentsOfDirectory(atPath: $0)) == nil
+        }
+    }
+
     static func jobs(in folder: String, origin: SafetyItem.Origin) -> [Job] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-        return names.filter { $0.hasSuffix(".plist") }.compactMap { job(at: folder + "/" + $0, origin: origin) }
+        return names.filter { $0.hasSuffix(".plist") }.map { name in
+            job(at: folder + "/" + name, origin: origin) ?? Job(
+                file: folder + "/" + name, origin: origin, label: (name as NSString).deletingPathExtension,
+                program: nil, script: nil, commands: nil, isUnread: true
+            )
+        }
     }
 
     static func job(at file: String, origin: SafetyItem.Origin) -> Job? {
@@ -268,8 +289,10 @@ struct SafetyScanner {
                 if script == nil, !rest.isEmpty { commands = rest.joined(separator: " ") }
             }
         }
+        // Without an account of its own, macOS runs it as the administrator.
+        let account = list["UserName"] as? String ?? "root"
         return Job(
-            file: file, origin: origin,
+            file: file, origin: origin == .startup && account != "root" ? .limitedStartup : origin,
             label: list["Label"] as? String ?? ((file as NSString).lastPathComponent as NSString).deletingPathExtension,
             program: program, script: script, commands: commands
         )
@@ -335,7 +358,7 @@ struct MacProtection: Identifiable, Equatable {
             MacProtection(
                 id: "xprotect", title: "Malware protection",
                 explanation: "macOS checks apps against known malware when they open, and removes it when it finds some.",
-                state: state(text("/usr/bin/xprotect", ["status"]), on: "launch scans: enabled", off: "launch scans: disabled"),
+                state: malwareProtection(text("/usr/bin/xprotect", ["status"])),
                 updated: installedDate(text("/usr/bin/xprotect", ["version"]))
             ),
             MacProtection(
@@ -360,6 +383,14 @@ struct MacProtection: Identifiable, Equatable {
                 settings: "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall", isOptional: true
             )
         ]
+    }
+
+    /// It looks at apps as they open, and at the Mac now and then. Both have
+    /// to be on.
+    static func malwareProtection(_ text: String) -> State {
+        let parts = ["launch", "background"].map { state(text, on: "\($0) scans: enabled", off: "\($0) scans: disabled") }
+        if parts.contains(.off) { return .off }
+        return parts.contains(.unknown) ? .unknown : .on
     }
 
     static func state(_ text: String, on: String, off: String, alsoOn: String? = nil) -> State {

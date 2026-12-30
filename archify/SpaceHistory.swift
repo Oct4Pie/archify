@@ -18,10 +18,19 @@ struct SpaceRecord: Codable, Equatable, Identifiable {
     /// Relative to the root. Folders that aren't listed were smaller than
     /// `smallestFolder`.
     let folders: [String: UInt64]
+    /// The disk, as another one can be mounted under the same name.
+    var volume: String?
+    /// Folders macOS didn't let Archify read, relative to the root.
+    var unread: Set<String>?
 
     static let smallestFolder: UInt64 = 10_000_000
 
-    init(date: Date, root: String, hasFullDiskAccess: Bool, size: UInt64, folders: [String: UInt64]) {
+    init(
+        date: Date, root: String, hasFullDiskAccess: Bool, size: UInt64, folders: [String: UInt64],
+        volume: String? = nil, unread: Set<String>? = nil
+    ) {
+        self.volume = volume
+        self.unread = unread
         self.date = date
         self.root = root
         self.hasFullDiskAccess = hasFullDiskAccess
@@ -29,7 +38,7 @@ struct SpaceRecord: Codable, Equatable, Identifiable {
         self.folders = folders
     }
 
-    init(_ root: SpaceNode, hasFullDiskAccess: Bool, date: Date = Date()) {
+    init(_ root: SpaceNode, hasFullDiskAccess: Bool, unread: [String] = [], date: Date = Date()) {
         var folders: [String: UInt64] = [:]
         func visit(_ node: SpaceNode, path: String) {
             for child in node.children {
@@ -41,7 +50,27 @@ struct SpaceRecord: Codable, Equatable, Identifiable {
             }
         }
         visit(root, path: "")
-        self.init(date: date, root: root.name, hasFullDiskAccess: hasFullDiskAccess, size: root.size, folders: folders)
+        let prefix = root.name.hasSuffix("/") ? root.name : root.name + "/"
+        self.init(
+            date: date, root: root.name, hasFullDiskAccess: hasFullDiskAccess, size: root.size, folders: folders,
+            volume: try? URL(fileURLWithPath: root.name).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
+            unread: Set(unread.map { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : "" })
+        )
+    }
+
+    /// Whether a difference between the two scans means something changed.
+    /// Not when the disk is unknown, or its top folder couldn't be read.
+    func isComparable(with other: SpaceRecord) -> Bool {
+        root == other.root && volume != nil && volume == other.volume && hasFullDiskAccess == other.hasFullDiskAccess
+            && !missesRoot && !other.missesRoot
+    }
+
+    /// An empty path stands for the scanned folder itself.
+    private var missesRoot: Bool { unread?.contains("") ?? false }
+
+    /// Folders only one of the scans could read.
+    func readDifferently(from other: SpaceRecord) -> Set<String> {
+        (unread ?? []).symmetricDifference(other.unread ?? [])
     }
 }
 
@@ -87,6 +116,11 @@ struct SpaceChange: Identifiable, Equatable {
             return explained
         }
         _ = visit("")
+        // Being able to read a folder, or not, isn't growth.
+        let differing = old.readDifferently(from: new)
+        result.removeAll { change in
+            differing.contains { $0.isEmpty || ($0 + "/").hasPrefix(change.path + "/") || change.path.hasPrefix($0 + "/") }
+        }
         return result.sorted { ($0.grown, $1.path) > ($1.grown, $0.path) }
     }
 }
@@ -128,8 +162,9 @@ struct SpaceHistory {
         }
     }
 
-    func removeAll() {
-        for (url, _) in all() { try? FileManager.default.removeItem(at: url) }
+    /// - Parameter root: Nil for every folder that was ever scanned.
+    func removeAll(of root: String? = nil) {
+        for (url, record) in all() where root == nil || record.root == root { try? FileManager.default.removeItem(at: url) }
     }
 }
 

@@ -141,6 +141,168 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(data(path), new)
     }
 
+    /// An app that opened the file before the swap saves after it. The two
+    /// kinds are a plain file and one the app only keeps mapped in memory.
+    func testASaveThroughAnEarlierOpenIsKept() throws {
+        let programs = [
+            "f = open(sys.argv[1], 'r+b'); ready(); f.write(b'EDIT'); f.close()",
+            """
+            import ctypes
+            c = ctypes.CDLL(None); c.mmap.restype = ctypes.c_void_p
+            c.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_longlong]
+            f = os.open(sys.argv[1], os.O_RDWR); m = c.mmap(None, 1500000, 3, 1, f, 0); os.close(f); ready(); ctypes.memmove(m, b'EDIT', 4)
+            """
+        ]
+        let contents = Self.random(1_500_000)
+        for (index, program) in programs.enumerated() {
+            let first = try write("a\(index)", contents), second = try write("b\(index)", contents)
+            let openFiles = OpenFiles(maximumAge: 60)
+            let swap = FileSwap(openFiles: openFiles)
+            // What is open was read before the app opened the file.
+            XCTAssertFalse(openFiles.contains(try stamp(second)))
+            let writer = Process(), input = Pipe(), output = Pipe()
+            writer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            writer.arguments = ["-B", "-c", "import os, sys\ndef ready():\n  print('ready', flush=True); sys.stdin.readline()\n" + program, second]
+            writer.standardInput = input
+            writer.standardOutput = output
+            let old = try stamp(second)
+            try writer.run()
+            _ = output.fileHandleForReading.availableData
+
+            let outcome = swap.merge(second, expecting: old, with: first, expecting: try stamp(first))
+
+            XCTAssertEqual(outcome, .unchanged(.open))
+            input.fileHandleForWriting.write(Data("\n".utf8))
+            writer.waitUntilExit()
+            XCTAssertEqual(writer.terminationStatus, 0)
+            XCTAssertEqual(data(second)?.prefix(4), Data("EDIT".utf8))
+            XCTAssertEqual(data(first), contents)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home).count, 4)
+    }
+
+    /// The app is done before Archify looks, so only the original shows it.
+    func testAFinishedSaveToTheOriginalIsFound() throws {
+        let contents = Self.random(1_500_000)
+        for (index, change) in [{ (file: Int32) in _ = pwrite(file, "EDIT", 4, 0) }, { fsetxattr($0, "com.example.tag", "x", 1, 0, 0) }].enumerated() {
+            let first = try write("a\(index)", contents), second = try write("b\(index)", contents)
+            let file = open(second, O_RDWR)
+            defer { close(file) }
+            let swap = FileSwap()
+            swap.writers = {
+                change(file)
+                return []
+            }
+            XCTAssertEqual(swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)), .unchanged(.changed))
+            XCTAssertEqual(index == 0 ? data(second)?.prefix(4) : contents.prefix(4), index == 0 ? Data("EDIT".utf8) : contents.prefix(4))
+            XCTAssertEqual(getxattr(second, "com.example.tag", nil, 0, 0, 0), index == 0 ? -1 : 1)
+        }
+    }
+
+    func testATagAddedWhilePreparingIsKept() throws {
+        let path = try write("a", Self.text(500_000))
+        let outcome = swap.replace(path, expecting: try stamp(path)) { original, prepared in
+            fclonefileat(original, AT_FDCWD, prepared, 0)
+            _ = TransparentCompression.compressFile(atPath: prepared)
+            setxattr(path, "com.example.tag", "x", 1, 0, 0)
+            return .ready
+        }
+        XCTAssertEqual(outcome, .unchanged(.changed))
+        XCTAssertEqual(getxattr(path, "com.example.tag", nil, 0, 0, 0), 1)
+    }
+
+    /// Both versions changed, or the original can't go back: neither is lost,
+    /// and no other file is replaced.
+    func testBothVersionsStayWhenTheOriginalCannotGoBack() throws {
+        let contents = Self.random(1_500_000)
+        try write("Recovered b", Data("someone's own".utf8))
+        for isTaken in [true, false] {
+            let first = try write("a", contents), second = try write("b", contents)
+            let file = open(second, O_RDWR)
+            defer { close(file) }
+            let swap = FileSwap()
+            let exchange = swap.exchange
+            var count = 0
+            swap.exchange = { count += 1; return count == 1 || isTaken ? exchange($0, $1, $2) : EIO }
+            swap.writers = {
+                pwrite(file, "EDIT", 4, 0)
+                if isTaken { try? Data("newer".utf8).write(to: URL(fileURLWithPath: second)) }
+                return []
+            }
+            guard case .failed(let message) = swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first))
+            else { return XCTFail("lost a version") }
+            let recovered = isTaken ? "Recovered 2 b" : "Recovered 3 b"
+            XCTAssertTrue(message.contains(recovered), message)
+            XCTAssertEqual(data(home + "/" + recovered)?.prefix(4), Data("EDIT".utf8))
+            XCTAssertEqual(data(second), isTaken ? Data("newer".utf8) : contents)
+        }
+        XCTAssertEqual(data(home + "/Recovered b"), Data("someone's own".utf8))
+    }
+
+    func testAVersionWithNowhereToGoIsKeptAnyway() throws {
+        // In the home folder, or when that fails too, where it is.
+        try keepsAVersion(whenHomeIsUsable: true)
+        try keepsAVersion(whenHomeIsUsable: false)
+    }
+
+    private func keepsAVersion(whenHomeIsUsable isUsable: Bool) throws {
+        let contents = Self.random(1_500_000)
+        let first = try write("a\(isUsable)", contents), second = try write("Folder/b\(isUsable)", contents)
+        var kept: String?
+        do {
+            let file = open(second, O_RDWR)
+            defer { close(file) }
+            let swap = FileSwap()
+            let rescue = home + "/Rescue"
+            try FileManager.default.createDirectory(atPath: rescue, withIntermediateDirectories: true)
+            swap.lastResort = isUsable ? rescue : rescue + "/missing"
+            let exchange = swap.exchange
+            swap.exchange = { [home] in
+                guard kept == nil else { return EIO }
+                kept = $0
+                let result = exchange($0, $1, $2)
+                chmod(home + "/Folder", 0o500)
+                return result
+            }
+            swap.writers = { pwrite(file, "EDIT", 4, 0); return [] }
+            let outcome = swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first))
+            chmod(home + "/Folder", 0o755)
+            guard case .failed(let message) = outcome else { return XCTFail("\(outcome)") }
+            if isUsable {
+                let name = try XCTUnwrap(try FileManager.default.contentsOfDirectory(atPath: rescue).first)
+                XCTAssertTrue(message.contains(name), message)
+                XCTAssertEqual(data(rescue + "/" + name)?.prefix(4), Data("EDIT".utf8))
+                return
+            }
+            XCTAssertTrue(message.contains(try XCTUnwrap(kept)), message)
+        }
+        let path = try XCTUnwrap(kept)
+        XCTAssertEqual(data(path)?.prefix(4), Data("EDIT".utf8))
+        try FileManager.default.removeItem(atPath: (path as NSString).deletingLastPathComponent)
+    }
+
+    func testABatchSettlesByItselfAndReportsEveryFile() throws {
+        let contents = Self.text(300_000)
+        let paths = try (0..<150).map { try write("batch/\($0).txt", contents) }
+        let swap = FileSwap(), lock = NSLock()
+        var looks = 0
+        swap.writers = { looks += 1; return OpenFiles.writers() }
+        var files: [ShrunkFile] = []
+        for path in paths {
+            swap.beginCompressing(path, expecting: try stamp(path)) { outcome, stamp in
+                lock.lock()
+                defer { lock.unlock() }
+                guard case .replaced = outcome, let stamp, let file = ShrunkFile(path: path, stamp: stamp) else { return XCTFail("\(outcome)") }
+                files.append(file)
+            }
+        }
+        swap.settle()
+        XCTAssertEqual(files.count, 150)
+        XCTAssertLessThan(looks, 20)
+        XCTAssertTrue(files.allSatisfy { if case .same = $0.state { return true } else { return false } })
+        XCTAssertTrue(paths.allSatisfy { data($0) == contents && TransparentCompression.isCompressed(atPath: $0) })
+    }
+
     // MARK: Compressing
 
     func testCompressingKeepsContentsAndDetails() throws {
@@ -234,8 +396,54 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNotNil(rules.refusal(for: "/usr/local"))
         XCTAssertNotNil(rules.refusal(for: home + "/Dropbox/Work"))
         XCTAssertNotNil(rules.refusal(for: home + "/Pictures/Photos.photoslibrary"))
+        // The same folders a scan doesn't look into.
+        for path in ["/.Trash", "/Applications", "/Code/.git", "/Code/Dropbox (Work)/x"] { XCTAssertNotNil(rules.refusal(for: home + path), path) }
+        XCTAssertNotNil(rules.refusal(for: "/Users/SharedElsewhere"))
+        XCTAssertNil(rules.refusal(for: "/Users/Shared/Work"))
         XCTAssertNil(rules.refusal(for: home + "/Documents/Work"))
         XCTAssertNil(rules.refusal(for: "/Volumes/Backup"))
+        // Wherever a synced folder is, not only at the top of the home folder.
+        for path in ["/Nextcloud", "/Code/Nextcloud/Notes", "/Code/MEGA"] {
+            XCTAssertNotNil(rules.refusal(for: home + path), path)
+            XCTAssertFalse(rules.opens((path as NSString).lastPathComponent == "Notes" ? "Nextcloud" : (path as NSString).lastPathComponent, in: home + "/Code"), path)
+        }
+        XCTAssertNil(rules.refusal(for: home + "/Code/Box"))
+        XCTAssertNotNil(rules.refusal(for: home + "/Box"))
+    }
+
+    func testLeavesFoldersAServiceSyncsUnderAnyName() throws {
+        try write("Code/plain/a.log", Self.text(20_000))
+        try write("Code/work/deep/b.log", Self.text(20_000))
+        try write("Code/work/c.log", Self.text(20_000))
+        let file = home + "/Code/work/deep/b.log"
+        XCTAssertTrue(ShrinkRecheck(rules).allows(file))
+        try write("Code/work/.sync_1a2b.db", Data())
+        // Services keep their settings in the home folder itself.
+        try write(".dropbox/info.json", Data())
+
+        var found: [String] = []
+        let lock = NSLock()
+        FileWalk.run([home + "/Code"], opens: rules.opens, marksSync: rules.marksSync) { folder, entry, _ in
+            lock.lock()
+            found.append(folder + "/" + entry.name)
+            lock.unlock()
+        }
+        XCTAssertEqual(found, [home + "/Code/plain/a.log"])
+        XCTAssertNotNil(rules.refusal(for: home + "/Code/work/deep"))
+        XCTAssertNil(rules.refusal(for: home + "/Code/plain"))
+        // It started to sync after the scan.
+        XCTAssertFalse(ShrinkRecheck(rules).allows(file))
+        XCTAssertTrue(ShrinkRecheck(rules).allows(home + "/Code/plain/a.log"))
+    }
+
+    func testSaysWhatItCouldNotReadEvenWhenThereIsNothingToGain() throws {
+        try write("Notes/in/a.txt", Data("short".utf8))
+        XCTAssertEqual(chmod(home + "/Notes/in", 0), 0)
+        defer { chmod(home + "/Notes/in", 0o700) }
+        var unread: [String] = []
+        let found = FolderCompressionScanner(rules: rules).folders([home + "/Notes"], control: RunControl(), unread: { unread = $0 })
+        XCTAssertEqual(found, [])
+        XCTAssertEqual(unread, [home + "/Notes/in"])
     }
 
     // MARK: History
@@ -260,6 +468,128 @@ final class ShrinkTests: XCTestCase {
         }
         let make = { SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: 0, folders: $0) }
         XCTAssertEqual(SpaceChange.between(make(before), make(after)).map(\.path), ["A"])
+    }
+
+    func testAFolderOnlyOneScanCouldReadIsNotGrowth() {
+        func record(_ folders: [String: UInt64], unread: Set<String> = [], volume: String? = "A") -> SpaceRecord {
+            SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: 0, folders: folders, volume: volume, unread: unread)
+        }
+        let old = record(["Movies": 100_000_000, "Private": 10_000_000], unread: ["Private/Inner"])
+        let new = record(["Movies": 300_000_000, "Private": 900_000_000, "Private/Inner": 890_000_000])
+
+        XCTAssertEqual(SpaceChange.between(old, new).map(\.path), ["Movies"])
+        XCTAssertTrue(new.isComparable(with: old))
+        XCTAssertFalse(new.isComparable(with: record([:], volume: "B")))
+        // Two unknown disks aren't the same one, and a scan that couldn't
+        // read the folder itself says nothing about what shrank.
+        XCTAssertFalse(record([:], volume: nil).isComparable(with: record([:], volume: nil)))
+        XCTAssertFalse(new.isComparable(with: record([:], unread: [""])))
+        XCTAssertEqual(SpaceChange.between(record(["x": 90_000_000]), record([:], unread: [""])), [])
+    }
+
+    func testForgettingOneFolderKeepsTheOthers() {
+        let history = SpaceHistory(folder: URL(fileURLWithPath: home + "/Forget"))
+        for root in ["/a", "/b"] {
+            history.add(SpaceRecord(date: Date(), root: root, hasFullDiskAccess: true, size: 0, folders: [:]))
+        }
+        history.removeAll(of: "/a")
+        XCTAssertEqual(history.records(of: "/a").count, 0)
+        XCTAssertEqual(history.records(of: "/b").count, 1)
+        history.removeAll()
+        XCTAssertEqual(history.records(of: "/b").count, 0)
+    }
+
+    func testKeepsWhateverSomeoneSavesInTheNewFile() throws {
+        for mode in ["date", "tag", "memory", "plain"] {
+            let content = Data(repeating: 65, count: 1_500_000)
+            let source = try write("source-\(mode)", content), path = try write("copy-\(mode)", content)
+            let old = open(path, O_RDWR)
+            let swap = FileSwap()
+            var outcome: FileSwap.Outcome?
+            swap.beginMerge(path, expecting: try stamp(path), with: source, expecting: try stamp(source)) { result, _ in outcome = result }
+            let new = open(path, O_RDWR)
+            var state = stat()
+            fstat(new, &state)
+            switch mode {
+            case "tag":
+                XCTAssertEqual(fsetxattr(new, "com.example.test", "tag", 3, 0, 0), 0)
+                XCTAssertEqual(pwrite(old, "OLD!", 4, 0), 4)
+            case "memory":
+                let memory = try XCTUnwrap(mmap(nil, 1_500_000, PROT_READ | PROT_WRITE, MAP_SHARED, new, 0))
+                memcpy(memory, "EDIT", 4)
+                msync(memory, 1_500_000, MS_SYNC)
+                munmap(memory, 1_500_000)
+            default:
+                XCTAssertEqual(pwrite(new, "EDIT", 4, 0), 4)
+                if mode == "date" {
+                    var dates = [state.st_atimespec, state.st_mtimespec]
+                    futimens(new, &dates)
+                }
+            }
+            close(old)
+            close(new)
+            swap.settle()
+
+            if mode == "tag" {
+                // Each version has something the other doesn't.
+                guard case .failed(let message)? = outcome else { return XCTFail("\(String(describing: outcome))") }
+                XCTAssertTrue(message.contains("Recovered copy-tag"), message)
+                XCTAssertEqual(getxattr(path, "com.example.test", nil, 0, 0, 0), 3)
+                XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: home + "/Recovered copy-tag")).prefix(4), Data("OLD!".utf8))
+            } else {
+                XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)).prefix(4), Data("EDIT".utf8), mode)
+            }
+        }
+    }
+
+    func testFilesWithHolesAreLeftAlone() throws {
+        let path = try write("sparse", Data(repeating: 65, count: 1_500_000)), source = try write("sparse2", Data(repeating: 65, count: 1_500_000))
+        XCTAssertEqual(truncate(path, 2_500_000), 0)
+        XCTAssertEqual(truncate(source, 2_500_000), 0)
+        XCTAssertEqual(FileSwap().compress(path, expecting: try stamp(path)), .unchanged(.unsupported))
+        XCTAssertEqual(FileSwap().merge(path, expecting: try stamp(path), with: source, expecting: try stamp(source)), .unchanged(.unsupported))
+    }
+
+    func testWritesPathsTheWayPeopleDo() {
+        XCTAssertEqual((SpaceKind.home + "/Documents/A").abbreviatedPath, "~/Documents/A")
+        XCTAssertEqual(SpaceKind.home.abbreviatedPath, "Home")
+        XCTAssertEqual((SpaceKind.home + "2/A").abbreviatedPath, SpaceKind.home + "2/A")
+        XCTAssertEqual("/Library/LaunchDaemons".abbreviatedPath, "/Library/LaunchDaemons")
+    }
+
+    func testNamesFoldersThatCannotBeRead() throws {
+        let walked = URL(fileURLWithPath: home + "/Walk")
+        let locked = walked.appendingPathComponent("Locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        chmod(locked.path, 0)
+        defer { chmod(locked.path, 0o755) }
+        XCTAssertEqual(FileWalk.run([walked.path, home + "/Gone"], opens: { _, _ in true }) { _, _, _ in }, [home + "/Gone", locked.path])
+        chmod(locked.path, 0o755)
+        XCTAssertEqual(FileWalk.run([walked.path], opens: { _, _ in true }) { _, _, _ in }, [])
+    }
+
+    func testListsLaunchFilesItCannotRead() throws {
+        let folder = home + "/Launch"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try Data("damaged".utf8).write(to: URL(fileURLWithPath: folder + "/com.example.broken.plist"))
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "limited", "UserName": "_www", "Program": "/usr/local/x"], format: .xml, options: 0
+        ).write(to: URL(fileURLWithPath: folder + "/limited.plist"))
+
+        let jobs = SafetyScanner.jobs(in: folder, origin: .startup).sorted { $0.label < $1.label }
+
+        XCTAssertEqual(jobs.map(\.isUnread), [true, false])
+        XCTAssertEqual(jobs.last?.origin, .limitedStartup)
+        let item = SafetyScanner(signature: { _ in .apple }, exists: { _ in true }).items(jobs: [jobs[0]], running: [])
+        XCTAssertEqual(item.first?.level, .notice)
+    }
+
+    func testMalwareProtectionIsOnOnlyWhenBothPartsAre() {
+        let on = "XProtect launch scans: enabled\nXProtect background scans: enabled"
+        XCTAssertEqual(MacProtection.malwareProtection(on), .on)
+        XCTAssertEqual(MacProtection.malwareProtection(on.replacingOccurrences(of: "background scans: enabled", with: "background scans: disabled")), .off)
+        XCTAssertEqual(MacProtection.malwareProtection("XProtect launch scans: enabled"), .unknown)
+        XCTAssertEqual(MacProtection.malwareProtection(""), .unknown)
     }
 
     func testHistoryKeepsTheFirstAndLastScanOfADay() {
@@ -293,8 +623,10 @@ final class ShrinkTests: XCTestCase {
             ["Roles": ["Update"], "CapacityInUse": 500], ["Roles": ["Data"], "CapacityInUse": 99_999], ["Roles": [String]()]
         ]]]]
         let sizes = Dictionary(uniqueKeysWithValues: SystemDataScanner.volumeParts(list).map { ($0.id, $0.size) })
-        XCTAssertEqual(sizes, ["macos": 10_000, "startup": 0, "recovery": 2_500, "memory": 0])
-        XCTAssertEqual(SystemDataScanner.volumeParts([:]).map(\.size), [0, 0, 0, 0])
+        // Unknown isn't zero.
+        XCTAssertEqual(sizes, ["macos": 10_000, "recovery": 2_500])
+        XCTAssertEqual(SystemDataScanner.volumeParts([:]), [])
+        XCTAssertEqual(SystemDataScanner.volumeParts(["Containers": [["Volumes": [["Roles": ["System"]]]]]]), [])
     }
 
     // MARK: Safety
@@ -386,7 +718,7 @@ final class ShrinkTests: XCTestCase {
         guard case .replaced = swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)) else { return XCTFail("not merged") }
         let before = info(second)
 
-        guard case .replaced(let size) = swap.restore(second) else { return XCTFail("not restored") }
+        guard case .replaced(let size) = swap.restore(second, .merge) else { return XCTFail("not restored") }
 
         XCTAssertGreaterThan(size, 2_900_000)
         XCTAssertGreaterThan(own(second), 2_900_000)
@@ -398,7 +730,7 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(after.st_birthtimespec.tv_sec, before.st_birthtimespec.tv_sec)
         XCTAssertEqual(getxattr(second, "local.tag", nil, 0, 0, 0), 1)
         // Nothing left to undo.
-        XCTAssertEqual(swap.restore(second), .unchanged(.notWorthIt))
+        XCTAssertEqual(swap.restore(second, .merge), .unchanged(.notWorthIt))
     }
 
     func testDecompressingKeepsContentsAndDetails() throws {
@@ -410,7 +742,7 @@ final class ShrinkTests: XCTestCase {
             let before = info(path)
             XCTAssertNotEqual(before.st_flags & UInt32(UF_COMPRESSED), 0)
 
-            guard case .replaced = swap.restore(path) else { return XCTFail("not restored") }
+            guard case .replaced = swap.restore(path, .compress) else { return XCTFail("not restored") }
 
             let after = info(path)
             XCTAssertEqual(after.st_flags & UInt32(UF_COMPRESSED), 0)
@@ -427,11 +759,12 @@ final class ShrinkTests: XCTestCase {
         for path in [kept, changed, deleted] {
             guard case .replaced = swap.compress(path, expecting: try stamp(path)) else { return XCTFail("not compressed") }
         }
+        let files = try [kept, changed, deleted].map { try XCTUnwrap(ShrunkFile(path: $0, stamp: try stamp($0))) }
         try write("changed", Data("new".utf8))
         try FileManager.default.removeItem(atPath: deleted)
         let store = store()
         let record = UndoRecord(kind: .compress, name: nil, count: 3, size: 1_000_000)
-        XCTAssertTrue(store.add(record, items: [kept, changed, deleted]))
+        XCTAssertTrue(store.add(record, items: files))
         XCTAssertEqual(store.records(), [record])
 
         let summary = store.undo(record, control: RunControl())
@@ -444,13 +777,189 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(store.records(), [])
     }
 
+    func testUndoLeavesAnotherFileWithTheSameNameAlone() throws {
+        let contents = Self.random(2_000_000)
+        let first = try write("a", contents), second = try write("b", contents)
+        guard case .replaced = swap.merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)) else { return XCTFail("not merged") }
+        let file = try XCTUnwrap(ShrunkFile(path: second, stamp: try stamp(second)))
+        try FileManager.default.moveItem(atPath: second, toPath: home + "/moved")
+        // Same size and date, and compressed, but another file.
+        try write("b", Self.text(2_000_000))
+        guard case .replaced = swap.compress(second, expecting: try stamp(second)) else { return XCTFail("not compressed") }
+        let other = try stamp(second)
+        let store = store(), record = UndoRecord(kind: .merge, name: "b", count: 1, size: 2_000_000)
+        store.add(record, items: [file])
+
+        let summary = store.undo(record, control: RunControl())
+
+        XCTAssertEqual(summary.restored, 0)
+        XCTAssertEqual(summary.skipped, 1)
+        XCTAssertEqual(try stamp(second), other)
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: second))
+    }
+
+    func testADamagedUndoListIsReportedAndKept() throws {
+        let store = store()
+        for kind in [UndoRecord.Kind.trash, .merge] {
+            let record = UndoRecord(kind: kind, name: "x", count: 1, size: 9)
+            // Nothing in it is an item of this kind.
+            store.add(record, items: ["x"])
+            let summary = store.undo(record, control: RunControl())
+            XCTAssertEqual(summary.problems.count, 1)
+            store.removeEmptied()
+            XCTAssertEqual(store.records(), [record])
+            store.remove(record.id)
+        }
+    }
+
+    func testAnUndoListThatIsNotWholeIsNeverForgotten() throws {
+        let store = store()
+        let path = try write("b", Self.text(1000))
+        let file = try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        // It says two and has one, or none.
+        for items in [[file], [ShrunkFile]()] {
+            let record = UndoRecord(kind: .compress, name: nil, count: 2, size: 9)
+            if items.isEmpty {
+                let journal = UndoJournal(.compress, store: store)
+                journal.add([file], size: 1, name: "b")
+                journal.finish()
+                let id = try XCTUnwrap(store.records().first).id
+                let url = store.folder.appendingPathComponent(id.uuidString + ".undo")
+                // The list is cut off, the total isn't.
+                let whole = try Data(contentsOf: url)
+                try whole.prefix(whole.count / 3).write(to: url)
+                XCTAssertNil(store.items(of: id, as: ShrunkFile.self))
+                store.remove(id)
+                continue
+            }
+            store.add(record, items: items)
+            let summary = store.undo(record, control: RunControl())
+            XCTAssertEqual(summary.problems.count, 1)
+            XCTAssertEqual(summary.restored, 0)
+            XCTAssertEqual(store.records(), [record])
+            store.remove(record.id)
+        }
+    }
+
+    func testAJournalKeepsWhatWasDoneBeforeAnInterruption() throws {
+        let store = store()
+        let files = try ["a", "b", "c"].map { name -> ShrunkFile in
+            let path = try write(name, Self.text(1000))
+            return try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        }
+        var journal: UndoJournal? = UndoJournal(.compress, store: store)
+        journal?.add([files[0], files[1]], size: 20, name: "a")
+        // Still going on, so it isn't offered.
+        XCTAssertEqual(store.records(), [])
+        journal?.add([files[2]], size: 30, name: "c")
+        // Archify stops here, in the middle of writing more.
+        journal = nil
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: store.folder, includingPropertiesForKeys: nil).first)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([200, 0, 0, 0, 9, 0, 0, 0, 1, 2]))
+        try handle.close()
+
+        let record = try XCTUnwrap(store.records().first)
+        XCTAssertTrue(record.wasInterrupted)
+        XCTAssertEqual(record.count, 3)
+        XCTAssertEqual(record.size, 30)
+        XCTAssertEqual(store.items(of: record.id, as: ShrunkFile.self), files)
+
+        journal = UndoJournal(.merge, store: store)
+        journal?.add([files[0]], size: 5, name: "a")
+        journal?.finish(size: 7)
+        let whole = try XCTUnwrap(store.records().first { $0.kind == .merge })
+        XCTAssertFalse(whole.wasInterrupted)
+        XCTAssertEqual(whole.name, "a")
+        XCTAssertEqual(whole.size, 7)
+        XCTAssertEqual(store.items(of: whole.id, as: ShrunkFile.self), [files[0]])
+    }
+
+    func testAFileThatCannotBeReadStaysOnTheUndoList() throws {
+        let path = try write("in/a", Self.text(1000))
+        let file = try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        let store = store(), record = UndoRecord(kind: .compress, name: "a", count: 1, size: 9)
+        store.add(record, items: [file])
+        XCTAssertEqual(chmod(home + "/in", 0), 0)
+        defer { chmod(home + "/in", 0o700) }
+        let summary = store.undo(record, control: RunControl())
+        XCTAssertEqual(summary.skipped, 0)
+        XCTAssertEqual(summary.problems.count, 1)
+        XCTAssertEqual(store.records(), [record])
+    }
+
+    func testAJobStartsAgainOnlyIfItWasRunning() throws {
+        let agents = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/LaunchAgents/"
+        XCTAssertTrue(Trasher.isUserLaunchAgent(agents + "x.plist"))
+        for (wasLoaded, expected) in [(true, 1), (false, 0), (nil, 0)] as [(Bool?, Int)] {
+            let trashed = try write("trash/job.plist", Data("x".utf8))
+            // Put back in a folder of its own, never the real one.
+            var item = try XCTUnwrap(TrashedItem(original: home + "/LaunchAgents/job.plist", trashed: trashed))
+            item.wasLoaded = wasLoaded
+            let store = store(), record = UndoRecord(kind: .trash, name: "job", count: 1, size: 0)
+            store.add(record, items: [item])
+            var started: [String] = []
+            _ = store.undo(record, control: RunControl(), start: { started.append($0); return true }, isAgent: { _ in true })
+            XCTAssertEqual(started.count, expected)
+            try FileManager.default.removeItem(atPath: item.original)
+        }
+    }
+
+    func testAJobStartsOnlyOnceItsProgramIsBack() throws {
+        var job = try XCTUnwrap(TrashedItem(original: home + "/job.plist", trashed: write("trash/job.plist", Data("x".utf8))))
+        job.wasLoaded = true
+        let tool = try XCTUnwrap(TrashedItem(original: home + "/tool", trashed: write("trash/tool", Data("x".utf8))))
+        let store = store(), record = UndoRecord(kind: .trash, name: nil, count: 2, size: 0)
+        store.add(record, items: [job, tool])
+        var wasThere = false
+        _ = store.undo(record, control: RunControl(), start: { _ in
+            wasThere = FileManager.default.fileExists(atPath: tool.original)
+            return true
+        }, isAgent: { _ in true })
+        XCTAssertTrue(wasThere)
+    }
+
+    func testAFolderThatCannotBeListedKeepsItsUndoList() throws {
+        let path = try write("in/a", Self.text(1000))
+        let file = try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        let store = store(), record = UndoRecord(kind: .compress, name: "a", count: 1, size: 9)
+        store.add(record, items: [file])
+        XCTAssertEqual(chmod(home + "/in", 0o311), 0)
+        defer { chmod(home + "/in", 0o700) }
+        XCTAssertEqual(store.undo(record, control: RunControl()).skipped, 0)
+        XCTAssertEqual(store.records(), [record])
+    }
+
+    func testADisconnectedDiskKeepsItsUndoList() throws {
+        let path = try write("b", Self.text(1000))
+        var file = try JSONSerialization.jsonObject(with: JSONEncoder().encode(XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path))))) as! [String: Any]
+        file["path"] = "/Volumes/archify-not-there-\(UUID().uuidString)/b"
+        let item = try JSONDecoder().decode(ShrunkFile.self, from: JSONSerialization.data(withJSONObject: file))
+        let store = store(), record = UndoRecord(kind: .compress, name: "b", count: 1, size: 9)
+        store.add(record, items: [item])
+        XCTAssertEqual(store.undo(record, control: RunControl()).problems.count, 1)
+        XCTAssertEqual(store.records(), [record])
+    }
+
+    func testUndoNeedsRoomOnTheDiskTheFilesAreOn() throws {
+        let path = try write("b", Self.text(1_000_000))
+        let store = store(), record = UndoRecord(kind: .compress, name: "b", count: 1, size: 9)
+        store.add(record, items: [try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))])
+        XCTAssertNil(store.missingSpace(for: record, spare: 0))
+        // It isn't compressed, so all of it is what it would use again.
+        XCTAssertEqual(store.neededSpace(for: record), (1_000_000 + 4095) / 4096 * 4096)
+        XCTAssertNotNil(store.missingSpace(for: record, spare: 1 << 60))
+    }
+
     func testCancelingAnUndoKeepsTheRestListed() throws {
         let contents = Self.text(600_000)
         let path = try write("a", contents)
         guard case .replaced = swap.compress(path, expecting: try stamp(path)) else { return XCTFail("not compressed") }
         let store = store()
         let record = UndoRecord(kind: .compress, name: "a", count: 1, size: 500_000)
-        store.add(record, items: [path])
+        let file = try XCTUnwrap(ShrunkFile(path: path, stamp: try stamp(path)))
+        store.add(record, items: [file])
         let control = RunControl()
         control.begin()
         control.cancel()
@@ -458,7 +967,7 @@ final class ShrinkTests: XCTestCase {
         XCTAssertTrue(summary.wasCanceled)
         XCTAssertEqual(summary.restored, 0)
         let left = try XCTUnwrap(store.records().first)
-        XCTAssertEqual(store.items(of: left.id, as: String.self), [path])
+        XCTAssertEqual(store.items(of: left.id, as: ShrunkFile.self), [file])
         XCTAssertEqual(left.size, 500_000)
     }
 
@@ -468,7 +977,7 @@ final class ShrinkTests: XCTestCase {
             let path = try write(name, Data(name.utf8)), trashed = trash + "/" + trashedName
             try FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)
             try FileManager.default.moveItem(atPath: path, toPath: trashed)
-            return try XCTUnwrap(TrashedItem(original: path, trashed: trashed))
+            return try XCTUnwrap(TrashedItem(original: path, trashed: trashed, size: 5))
         }
         let back = try moveToTrash("Docs/back", as: "back")
         let taken = try moveToTrash("Docs/taken", as: "taken")
@@ -482,7 +991,7 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(rename(trash + "/other", swapped.trashed), 0)
 
         let store = store()
-        let record = UndoRecord(kind: .trash, name: nil, count: 4, size: 10)
+        let record = UndoRecord(kind: .trash, name: nil, count: 4, size: 20)
         store.add(record, items: [back, taken, emptied, swapped])
         let summary = store.undo(record, control: RunControl())
 
@@ -495,7 +1004,9 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNil(data(swapped.original))
         XCTAssertEqual(data(swapped.trashed), Data("other".utf8))
         // Only the one that is still in the Trash can be tried again.
+        XCTAssertEqual(summary.size, 5)
         let left = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(left.size, 5)
         XCTAssertEqual(store.items(of: left.id, as: TrashedItem.self), [taken])
 
         try FileManager.default.removeItem(atPath: taken.trashed)
@@ -512,7 +1023,7 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(records.count, UndoStore.maximumCount)
         XCTAssertEqual(records.first?.name, "\(UndoStore.maximumCount + 4)")
         let files = try FileManager.default.contentsOfDirectory(atPath: store.folder.path)
-        XCTAssertEqual(files.count, UndoStore.maximumCount * 2)
+        XCTAssertEqual(files.count, UndoStore.maximumCount)
         XCTAssertEqual(info(store.folder.path).st_mode & 0o777, 0o700)
         XCTAssertEqual(info(store.folder.path + "/" + files[0]).st_mode & 0o777, 0o600)
     }
@@ -551,6 +1062,11 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(app.paths.count, 3)
         XCTAssertGreaterThan(app.caches, app.logs)
         XCTAssertTrue(app.isRecommended)
+        // What a website saved can't be made again.
+        try write("Library/Caches/com.example.app/IndexedDB/site/data", Data("x".utf8))
+        let changed = try XCTUnwrap(scanner.caches().first { $0.id == "com.example.app" })
+        XCTAssertFalse(changed.isRecommended)
+        XCTAssertEqual(AppCacheScanner.look(at: app.paths).mayHoldDocuments, [home + "/Library/Caches/com.example.app"])
         XCTAssertEqual(found["com.example.running"]?.state, .open)
         XCTAssertEqual(found["Unknown"]?.state, .unknown)
         XCTAssertEqual(found["com.google.Chrome"]?.paths, [home + "/Library/Caches/Google/Chrome"])

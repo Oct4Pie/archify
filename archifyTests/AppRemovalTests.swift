@@ -130,6 +130,36 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertEqual(policy.refusal(for: locked.path), .needsAdministrator)
     }
 
+    func testOnlyTheItemThatWasReviewedMoves() throws {
+        let manager = RecordingFileManager()
+        var paths: [String: String] = [:]
+        for name in ["same", "replaced", "edited", "folder"] {
+            let url = caches.appendingPathComponent(name)
+            if name == "folder" {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            } else {
+                try Data(name.utf8).write(to: url)
+            }
+            paths[name] = url.path
+        }
+        let reviewed = ReviewedItem.all(Array(paths.values))
+        try FileManager.default.moveItem(atPath: paths["replaced"]!, toPath: paths["replaced"]! + "-old")
+        try Data("replaced".utf8).write(to: URL(fileURLWithPath: paths["replaced"]!))
+        try Data("something longer".utf8).write(to: URL(fileURLWithPath: paths["edited"]!))
+        try Data("x".utf8).write(to: URL(fileURLWithPath: paths["folder"]! + "/new"))
+        let trasher = Trasher(
+            policy: TrashPolicy(allowedDirectories: [caches.path]), fileManager: manager,
+            reviewed: reviewed, stopLaunchAgent: { _ in .wasNotLoaded }
+        )
+
+        let outcomes = trasher.moveToTrash(["same", "replaced", "edited", "folder"].map { paths[$0]! })
+
+        XCTAssertEqual(manager.trashed, [paths["same"]!, paths["folder"]!])
+        XCTAssertEqual(outcomes[1].error, ReviewedItem.changedMessage)
+        XCTAssertEqual(outcomes[2].error, ReviewedItem.changedMessage)
+        XCTAssertEqual(reviewed[paths["replaced"]!]?.currentPath, paths["replaced"]! + "-old")
+    }
+
     func testTrasherMovesOnlyAllowedItemsAndStopsLaunchAgents() throws {
         let allowed = caches.appendingPathComponent("com.example.App")
         try makeDirectory(allowed)
@@ -137,7 +167,10 @@ final class TrashPolicyTests: XCTestCase {
         var stopped: [String] = []
         var trasher = Trasher(policy: policy)
         trasher.fileManager = fileManager
-        trasher.stopLaunchAgent = { stopped.append($0) }
+        trasher.stopLaunchAgent = {
+            stopped.append($0)
+            return .stopped
+        }
 
         let outcomes = trasher.moveToTrash([allowed.path, "/etc/hosts"])
 
@@ -223,6 +256,31 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(byID["com.example.Widgets"]?.isRecommended, false)
         XCTAssertEqual(byID["com.cli.tool"]?.hasAppEvidence, false)
         XCTAssertEqual(byID["com.cli.tool"]?.isRecommended, false)
+    }
+
+    func testARecentOrPersonalFileDeepInsideKeepsAFolderUnselected() throws {
+        let old = Date(timeIntervalSinceNow: -60 * 24 * 60 * 60)
+        for (id, file, date) in [
+            ("com.gone.Quiet", "Data/Library/Caches/b/state.db", old),
+            ("com.gone.Active", "Data/Library/Caches/b/state.db", Date()),
+            ("com.gone.Writer", "Data/Documents/a/Novel.docx", old)
+        ] {
+            try make("Containers/\(id)/\(file)", modified: date)
+            var folder = "Containers/\(id)/\(file)"
+            while folder.contains("/") {
+                folder = (folder as NSString).deletingLastPathComponent
+                try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: library.appendingPathComponent(folder).path)
+            }
+        }
+
+        let groups = LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: [])
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.identifier, $0) })
+
+        XCTAssertEqual(byID["com.gone.Quiet"]?.isRecommended, true)
+        XCTAssertEqual(byID["com.gone.Active"]?.caution, "Changed recently")
+        XCTAssertEqual(byID["com.gone.Writer"]?.caution, "May hold your documents")
+        let quiet = try XCTUnwrap(byID["com.gone.Quiet"])
+        XCTAssertNil(quiet.without(Set(quiet.items.map(\.path))))
     }
 
     func testRegisteredAppsAreNeverLeftovers() throws {

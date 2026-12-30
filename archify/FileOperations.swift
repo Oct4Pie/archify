@@ -5,155 +5,166 @@
 //  Created by oct4pie on 6/12/24.
 //
 
-import AppKit
 import Foundation
 
-class FileOperations {
-    let appState: AppState
-    let fileManager = FileManager.default
-    private let applicationCopier = ApplicationCopier(registry: .shared)
-    private let applicationThinner = ApplicationThinner(registry: .shared)
-    
-    init(appState: AppState) {
-        self.appState = appState
+/// Everything Optimize a Copy was asked for, fixed when it starts.
+struct CopyOptions {
+    enum Signing: Equatable {
+        case preserve
+        case adHoc(keepsEntitlements: Bool)
+        case ldid(path: String, keepsEntitlements: Bool)
     }
-    
-    func duplicateApp(
-        appDir: String,
-        outputDir: String,
-        named name: String? = nil
-    ) throws -> String {
-        let inputURL = URL(fileURLWithPath: appDir, isDirectory: true)
-        let outputRootURL = URL(fileURLWithPath: outputDir, isDirectory: true)
-        appState.appendLog(
-            "Copying \(inputURL.lastPathComponent) to \(outputRootURL.path)"
-        )
-        return try applicationCopier.copyApplication(
-            from: appDir,
-            toDirectory: outputDir,
-            named: name
-        )
+
+    let app: String
+    let folder: String
+    /// Nil uses the app's own name.
+    var name: String?
+    let architecture: String
+    var compresses = true
+    var signing = Signing.preserve
+    var parallelFiles = ApplicationThinner.defaultParallelFiles
+    /// The item that has the copy's name, to move to the Trash once the new
+    /// copy is finished.
+    var replaces: ReviewedItem?
+}
+
+struct CopyResult {
+    let path: String
+    let before: UInt64
+    let after: UInt64
+    /// What the person should know about the copy.
+    let notes: [String]
+}
+
+/// Makes a smaller copy of an app. All the work happens in a hidden folder
+/// next to where the copy goes, so an unfinished copy never has its name.
+struct CopyOptimizer {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
-    
-    func extractAndSignBinaries(
-        in dir: String, targetArch: String, noSign: Bool, noEntitlements: Bool
-    ) {
-        let universalApps = UniversalApps()
-        // Ad-hoc codesign reseals the whole copy afterwards, so thinning may
-        // touch binaries sealed as resources. LDID only signs the changed
-        // binaries and cannot repair a bundle seal.
-        let signaturePolicy: ApplicationThinner.SignaturePolicy =
-            !noSign && appState.useCodesign ? .willResign : .preserve
 
-        applicationThinner.thinApplicationReportingChanges(
-            atPath: dir,
-            targetArchitecture: targetArch,
-            signaturePolicy: signaturePolicy,
-            parallelFiles: OptimizeSpeed.parallelFiles
-        ) { changedPaths, thinningError in
-            guard let changedPaths else {
-                self.appState.appendLog(
-                    "Failed to thin app: \(thinningError ?? "Unknown error")"
-                )
-                DispatchQueue.main.async {
-                    self.appState.isProcessing = false
-                }
-                return
+    var registry: TransactionRegistry? = .shared
+    var undo = UndoStore()
+    let measure: (String) -> UInt64
+    let log: (String) -> Void
+    /// Opens the copy, and returns once it has quit.
+    var openOnce: ((String) throws -> Void)?
+
+    /// Blocks until done.
+    func run(_ options: CopyOptions) throws -> CopyResult {
+        var notes: [String] = []
+        let before = measure(options.app)
+        // An app that was damaged before would look like Archify did it.
+        var wasValid = false
+        if options.signing == .preserve {
+            switch ApplicationThinner.signatureState(ofApplication: options.app) {
+            case .valid: wasValid = true
+            case .unsigned: notes.append("The original app isn't signed, so the copy isn't either. macOS may not open it. To sign the copy, choose ad hoc in Advanced options.")
+            case .invalid: notes.append("The original app's signature is damaged, so the copy's is too. macOS may not open it. Installing the app again usually fixes that.")
             }
-
-            var signingSucceeded = true
-
-            if !noSign, self.appState.useLDID {
-                guard let ldidPath = self.appState.findLdid() else {
-                    self.appState.appendLog("A compatible ldid executable was not found.")
-                    signingSucceeded = false
-                    self.finishProcessing(
-                        directory: dir,
-                        universalApps: universalApps,
-                        success: signingSucceeded
-                    )
-                    return
-                }
-
-                let signer = Signer(appState: self.appState, ldidPath: ldidPath)
-                for path in changedPaths {
-                    if !signer.signBin(bin: path, noEnt: noEntitlements) {
-                        signingSucceeded = false
-                    }
+        }
+        log("The app uses \(before) bytes. Copying it…")
+        let folder = TrashPolicy.realPath(options.folder) ?? options.folder
+        let path = try ApplicationCopier(registry: registry).copyApplication(
+            from: options.app,
+            toDirectory: options.folder,
+            named: options.name,
+            replacing: options.replaces.map { reviewed in
+                { path in try moveAway(path, in: folder, reviewed: reviewed) }
+            }
+        ) { copy in
+            if let openOnce {
+                log("Opening the copy once…")
+                try openOnce(copy)
+                if wasValid, ApplicationThinner.signatureState(ofApplication: copy) != .valid {
+                    throw Failure(message: "The app changed itself when it was opened, so the copy's signature isn't valid anymore. Try again without opening it first.")
                 }
             }
+            notes += try optimize(copy, options)
+        }
+        let after = measure(path)
+        log("Saved the copy at \(path). It uses \(after) bytes.")
+        return CopyResult(path: path, before: before, after: after, notes: notes)
+    }
 
-            if !noSign, self.appState.useCodesign {
-                let signer = Signer(appState: self.appState, ldidPath: "")
-                if !signer.signApp(appPath: dir, noEnt: noEntitlements) {
-                    signingSucceeded = false
-                }
-            }
-
-            self.finishProcessing(
-                directory: dir,
-                universalApps: universalApps,
-                success: signingSucceeded
-            )
+    /// Returns how to put the old item back if the new one can't take its
+    /// place.
+    private func moveAway(_ path: String, in folder: String, reviewed: ReviewedItem) throws -> () -> String? {
+        let policy = TrashPolicy(allowedDirectories: [folder], applicationDirectories: [folder])
+        let size = measure(path)
+        let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path])[0]
+        guard let trashed = outcome.trashedPath else {
+            throw Failure(message: "The app that is there now couldn't be moved to the Trash, so it was kept. \(outcome.error ?? "")")
+        }
+        let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: size)
+        let item = TrashedItem(original: path, trashed: trashed, size: size)
+        if let item, undo.add(record, items: [item]) {
+            log("Moved the app that was there to the Trash.")
+        } else {
+            log("Moved the app that was there to the Trash. The Undo page doesn't list it, so use Put Back in Finder to get it back.")
+        }
+        return {
+            guard renamex_np(trashed, path, UInt32(RENAME_EXCL)) == 0 else { return trashed }
+            undo.remove(record.id)
+            return nil
         }
     }
 
-    private func finishProcessing(
-        directory: String,
-        universalApps: UniversalApps,
-        success: Bool
-    ) {
-        // Compress last: signing rewrites binaries, which would store them
-        // uncompressed again.
-        guard success, appState.compressCopy else {
-            reportFinalSize(directory: directory, universalApps: universalApps, success: success)
-            return
+    private func optimize(_ copy: String, _ options: CopyOptions) throws -> [String] {
+        var notes: [String] = []
+        let thinner = ApplicationThinner(registry: registry)
+        // An ad hoc signature covers the whole copy afterwards, so files
+        // sealed as resources may change too. LDID only signs programs.
+        var policy = ApplicationThinner.SignaturePolicy.preserve
+        if case .adHoc = options.signing { policy = .willResign }
+
+        let done = DispatchSemaphore(value: 0)
+        var changed: [String]?
+        var problem: String?
+        log("Removing code for other Macs…")
+        // Files are compressed last, as signing stores them in full again.
+        thinner.thinApplicationReportingChanges(
+            atPath: copy, targetArchitecture: options.architecture, compress: false,
+            signaturePolicy: policy, parallelFiles: options.parallelFiles
+        ) {
+            (changed, problem) = ($0, $1)
+            done.signal()
         }
-        appState.appendLog("Compressing app files…")
-        applicationThinner.compressApplication(
-            atPath: directory,
-            parallelFiles: OptimizeSpeed.parallelFiles
-        ) { compressed, error in
-            if !compressed {
-                self.appState.appendLog("Files were not compressed: \(error ?? "Unknown error")")
+        done.wait()
+        if changed == nil {
+            guard ApplicationThinner.allowsCompressingAnyway(problem) else {
+                throw Failure(message: problem ?? "The code for other Macs couldn't be removed.")
             }
-            self.reportFinalSize(directory: directory, universalApps: universalApps, success: success)
+            notes.append((problem ?? "") + " The copy keeps all of it.")
         }
-    }
 
-    private func reportFinalSize(
-        directory: String,
-        universalApps: UniversalApps,
-        success: Bool
-    ) {
-        let finalSize = universalApps.calculateDirectorySize(path: directory)
-        DispatchQueue.main.async {
-            self.appState.finalAppSize = finalSize
-            self.appState.appendLog(
-                success
-                    ? "All binaries processed successfully."
-                    : "Binary processing completed with signing errors."
-            )
-            self.appState.appendLog("Final App Size: \(finalSize) bytes")
-            self.appState.isProcessing = false
+        let signer = CopySigner(log: log)
+        switch options.signing {
+        case .preserve: break
+        case .adHoc(let keepsEntitlements):
+            log("Signing the copy…")
+            notes += try signer.signAdHoc(copy, keepsEntitlements: keepsEntitlements)
+        case .ldid(let ldid, let keepsEntitlements):
+            for path in changed ?? [] {
+                notes += try signer.sign(path, withLdid: ldid, keepsEntitlements: keepsEntitlements)
+            }
+            if changed?.isEmpty == false {
+                notes.append("Archify can't check signatures made by LDID. Open the copy before you rely on it.")
+            }
         }
-    }
-    
-    func getArchitectures(path: String) -> [String]? {
-        MachOInspector.architectures(atPath: path)
-    }
 
-    func isUniversal(path: String, targetArch: String) -> String? {
-        guard let archs = getArchitectures(path: path) else { return nil }
-        return ArchitectureUtilities.preferredSlice(
-            from: archs,
-            targetArchitecture: targetArch
-        )
+        if options.compresses {
+            log("Compressing files…")
+            var isCompressed = false
+            thinner.compressApplication(atPath: copy, parallelFiles: options.parallelFiles) {
+                (isCompressed, problem) = ($0, $1)
+                done.signal()
+            }
+            done.wait()
+            if !isCompressed { notes.append("Its files aren't compressed. \(problem ?? "")") }
+        }
+        if case .adHoc = options.signing { try signer.verify(copy) }
+        return notes
     }
-    
-    func revealInFinder(path: String) {
-        let url = URL(fileURLWithPath: path)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
-    }
-    
 }

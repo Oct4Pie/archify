@@ -627,6 +627,18 @@ final class OptimizationHistoryTests: XCTestCase {
         }
     }
 
+    func testAnEmptyIdentifierCannotMatchAnAutomaticUpdate() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let path = try makeApp("Example", bundleID: "", version: "1.0")
+        history.record(path)
+        _ = try makeApp("Example", bundleID: "", version: "2.0")
+        XCTAssertEqual(history.updatedApps(), [])
+
+        // A record from an older version.
+        defaults.set([path: ["bundleID": "", "version": "1.0"]], forKey: "OptimizedApps")
+        XCTAssertEqual(history.updates(among: [path]), [])
+    }
+
     func testDifferentAppAtTheSamePathIsNotReported() throws {
         let history = OptimizationHistory(defaults: defaults)
         let path = try makeApp("Example", bundleID: "com.example.first", version: "1.0")

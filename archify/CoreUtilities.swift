@@ -781,7 +781,10 @@ struct OptimizationHistory {
     /// replaced by a different one at the same path is not included.
     func optimizedApps() -> [String] {
         currentRecords()
-            .filter { $0.value["bundleID"] == Self.bundleID(of: $0.key) }
+            .filter { path, record in
+                guard let identifier = Self.bundleID(of: path) else { return false }
+                return record["bundleID"] == identifier
+            }
             .keys
             .sorted()
     }
@@ -801,8 +804,8 @@ struct OptimizationHistory {
     func updates(among scannedPaths: [String]) -> [Update] {
         let records = currentRecords()
         return scannedPaths.compactMap { path in
-            guard let record = records[path],
-                  record["bundleID"] == Self.bundleID(of: path)
+            guard let record = records[path], let identifier = Self.bundleID(of: path),
+                  record["bundleID"] == identifier
             else {
                 return nil
             }
@@ -879,7 +882,9 @@ struct OptimizationHistory {
     }
 
     private static func bundleID(of appPath: String) -> String? {
-        infoValue("CFBundleIdentifier", of: appPath)
+        guard let identifier = infoValue("CFBundleIdentifier", of: appPath),
+              !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return identifier
     }
 
     private static func build(of appPath: String) -> String? { infoValue("CFBundleVersion", of: appPath) }

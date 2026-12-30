@@ -957,7 +957,7 @@ final class ApplicationsViewModel: ObservableObject {
         return review(
             for: footprint,
             title: "Reset \(footprint.app.name)?",
-            message: "The app's caches, logs, and settings move to the Trash, so it starts fresh the next time you open it. The app itself is kept.",
+            message: "Archify moves the files you select to the Trash. The app itself stays. It may still remember some settings.",
             actionTitle: "Move to Trash",
             items: footprint.items.filter { $0.category != .application },
             preselect: { $0.isSafeToPick && resettable.contains($0.category) }

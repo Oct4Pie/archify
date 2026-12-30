@@ -521,7 +521,7 @@ struct OverviewView: View {
     }
 
     private var isBusyElsewhere: Bool {
-        batch.isScanning || batch.isProcessing || batch.isQuittingApps || leftovers.isBusy || storage.isBusy || duplicates.isBusy
+        batch.isBusy || leftovers.isBusy || storage.isBusy || storage.isScanning || duplicates.isBusy
     }
 
     private var results: some View {
@@ -581,6 +581,7 @@ struct OverviewView: View {
                         Button("Free Up \(FootprintFormat.size(picked))…") { plan = current }
                             .buttonStyle(ArchifyMainButtonStyle())
                             .keyboardShortcut(.defaultAction)
+                            .disabled(batch.isBusy || leftovers.isBusy || duplicates.isBusy)
                     }
                     Button { model.scan(batch, leftovers, storage, duplicates) } label: {
                         Label("Scan Again", systemImage: "arrow.clockwise")

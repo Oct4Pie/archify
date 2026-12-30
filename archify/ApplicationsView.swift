@@ -7,6 +7,7 @@ import AppKit
 import SwiftUI
 
 struct ApplicationsView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var viewModel: ApplicationsViewModel
     @State private var expandedApps: Set<String> = []
     @State private var review: TrashReview?
@@ -138,7 +139,7 @@ struct ApplicationsView: View {
                     value: FootprintFormat.size(
                         ApplicationsViewModel.totalSize(of: viewModel.footprints.filter { viewModel.isUnused($0) })
                     ),
-                    emphasis: .orange
+                    emphasis: scheme == .dark ? .orange : Color(hex: 0x863600)
                 )
             }
         }
@@ -291,6 +292,7 @@ struct ApplicationsView: View {
 }
 
 private struct AppFootprintRow: View {
+    @Environment(\.colorScheme) private var scheme
     let footprint: AppFootprint
     let isUnused: Bool
     @Binding var isExpanded: Bool
@@ -402,7 +404,7 @@ private struct AppFootprintRow: View {
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(isUnused ? .orange : .secondary)
+                    .foregroundStyle(isUnused ? (scheme == .dark ? Color.orange : Color(hex: 0x863600)) : Color.primary.opacity(0.78))
                     .lineLimit(1)
             }
 

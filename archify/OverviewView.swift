@@ -1023,8 +1023,9 @@ private struct FreeUpReview: View {
     // MARK: The part that is open
 
     private func contents(_ section: Section) -> some View {
-        let shown = search.isEmpty ? section.items : section.items.filter { item in
-            item.name.localizedCaseInsensitiveContains(search) || item.paths.contains { $0.localizedCaseInsensitiveContains(search) }
+        let query = search
+        let shown = query.isEmpty ? section.items : section.items.filter { item in
+            item.name.localizedCaseInsensitiveContains(query) || item.paths.contains { $0.localizedCaseInsensitiveContains(query) }
         }
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {

@@ -58,6 +58,14 @@ final class KeepOnlyOne {
         others = group.files.filter { $0.path != path }
     }
 
+    /// A move can take long enough for a different app to remove the keeper.
+    var stillKept: Bool {
+        let descriptor = open(kept.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        return Self.stamp(descriptor) == kept.stamp
+    }
+
     /// Why the file stays after all, or nil. Reads both files once.
     func reasonToStay(_ path: String) -> String? {
         guard let other = others.first(where: { $0.path == path }) else { return ReviewedItem.changedMessage }

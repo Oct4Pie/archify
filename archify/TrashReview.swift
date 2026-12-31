@@ -133,6 +133,7 @@ enum TrashAction {
         owners: [String: [String]] = [:],
         users: [String: [String]] = [:],
         control: RunControl? = nil,
+        keeping: KeepOnlyOne? = nil,
         check: (([String]) -> [String: String])? = nil,
         completion: @escaping (TrashSummary) -> Void
     ) {
@@ -168,7 +169,7 @@ enum TrashAction {
                         guard open.isEmpty else { return "Quit \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: open))) and try again." }
                         return check?([path])[path]
                     }
-                    let trasher = Trasher(policy: policy, reviewed: reviewed)
+                    let trasher = Trasher(policy: policy, reviewed: reviewed, keeping: keeping)
                     var stuckApps = Set<String>()
                     // The helper stopped answering, or the password expired
                     // and wasn't given again.

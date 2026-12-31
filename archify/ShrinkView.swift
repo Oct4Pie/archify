@@ -314,13 +314,8 @@ final class DuplicatesViewModel: ObservableObject {
         TrashAction.run(
             paths, reviewed: review.reviewed,
             sizes: Dictionary(review.items.map { ($0.path, $0.size ?? 0) }, uniquingKeysWith: { first, _ in first }),
-            policy: review.policy, quitting: [], control: control,
-            // Asked about all of them first, then about each right before it
-            // moves. That is when it is compared, so Cancel works in between.
-            check: { asked in
-                guard asked.count == 1, let reason = keep.reasonToStay(asked[0]) else { return [:] }
-                return [asked[0]: reason]
-            }
+            // Compare after any pause and after saving the pending move.
+            policy: review.policy, quitting: [], control: control, keeping: keep
         ) { result in
             self.control.finish()
             let left = group.removing(Set(result.moved.map(\.path)), keeping: keep.kept)

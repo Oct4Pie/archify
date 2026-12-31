@@ -569,6 +569,32 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNotNil(keep.reasonToStay(path))
     }
 
+    func testKeepsTheOtherFileIfTheKeeperVanishesDuringTheMove() throws {
+        final class MovingManager: FileManager {
+            var trash = ""
+            var kept = ""
+            override func trashItem(at url: URL, resultingItemURL result: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+                try removeItem(atPath: kept)
+                try moveItem(atPath: url.path, toPath: trash)
+                result?.pointee = NSURL(fileURLWithPath: trash)
+            }
+        }
+        let pair = try group(["first", "second"], Data("only".utf8))
+        let path = pair.copies[0].path
+        let keep = try XCTUnwrap(KeepOnlyOne(pair, keeping: pair.source.path))
+        let manager = MovingManager()
+        manager.kept = pair.source.path
+        manager.trash = home + "/simulated-trash"
+        var mover = Trasher(policy: TrashPolicy(allowedDirectories: [home]), fileManager: manager)
+        mover.reviewed = ReviewedItem.all([path])
+        mover.keeping = keep
+        XCTAssertNil(keep.reasonToStay(path))
+        let result = mover.moveToTrash([path])[0]
+        XCTAssertFalse(result.succeeded)
+        XCTAssertNotNil(result.error)
+        XCTAssertEqual(data(path), Data("only".utf8))
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

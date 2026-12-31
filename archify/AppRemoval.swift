@@ -309,6 +309,8 @@ struct Trasher {
     /// Trash.
     var stopLaunchAgent: (String) -> LaunchControl.Result = LaunchControl.stop
 
+    var keeping: KeepOnlyOne?
+
     func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
         paths.map { path in
             if let refusal = policy.refusal(for: path) {
@@ -323,6 +325,9 @@ struct Trasher {
             // Read first: the Trash may be closed to launchctl and Archify.
             let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
             do {
+                if let reason = keeping?.reasonToStay(path) {
+                    return TrashOutcome(path: path, trashedPath: nil, error: reason)
+                }
                 var trashed: NSURL?
                 try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
                 // Something may have taken its place in the last moment.
@@ -335,6 +340,15 @@ struct Trasher {
                     if ReviewedItem(path: place) != nil {
                         return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.replacedMessage(in: place))
                     }
+                }
+                if let keeping, !keeping.stillKept {
+                    if let place = trashed?.path, reviewed?[path]?.matches(place) == true,
+                       renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                        return TrashOutcome(path: path, trashedPath: nil, error: KeepOnlyOne.keptChangedMessage)
+                    }
+                    let name = trashed?.lastPathComponent ?? (path as NSString).lastPathComponent
+                    return TrashOutcome(path: path, trashedPath: nil, error:
+                        "The file you chose to keep changed or disappeared. Check for “\(name)” in Finder’s Trash before you empty it. Archify couldn't put it back.")
                 }
                 // Stopped only once it has moved, so a failed move never
                 // leaves a job stopped that loads again at the next login.

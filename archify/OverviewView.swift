@@ -1143,11 +1143,12 @@ private struct FreeUpReview: View {
         let count = section.items.count, picked = section.picked.count
         switch section.part {
         case .apps:
-            guard picked == 0 || picked == count else { return "Make \(picked) of \(count) apps smaller" }
+            if picked == 0 { return "No apps selected" }
+            guard picked == count else { return "Make \(picked) of \(count) apps smaller" }
             return count == 1 ? "Make 1 app smaller" : "Make \(count) apps smaller"
         case .duplicates: return "Merge identical files"
         case .developer: return "Move caches and developer files to the Trash"
-        case .leftovers, .files: return "Move leftovers and installers to the Trash"
+        case .leftovers, .files: return "Move leftovers to the Trash"
         }
     }
 

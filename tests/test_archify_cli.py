@@ -1057,6 +1057,17 @@ class ArchifyCLITests(unittest.TestCase):
         )
         self.assertEqual(archify.signature_state(app), "unsigned")
 
+    def test_reports_a_signature_problem_even_if_launch_fails(self):
+        app = self.make_app()
+        output = self.make_output()
+        for state, warning in archify.SOURCE_SIGNATURE_WARNINGS.items():
+            with mock.patch.object(archify, "signature_state", return_value=state), \
+                    mock.patch.object(archify, "open_and_quit_app", side_effect=RuntimeError("launch failed")):
+                status, messages = self.run_cli("-app", app, "-o", output, "-Ns", "--launch")
+            self.assertEqual(status, 1)
+            self.assertIn(warning, messages)
+            self.assertLess(messages.index(warning), messages.index("launch failed"))
+
     def test_reports_a_signature_that_was_not_valid_before(self):
         app = self.make_signed_app()
         output = self.make_output()

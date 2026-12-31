@@ -2083,6 +2083,8 @@ def process_app(source_app, output_dir, args):
     initial_size = calculate_app_size(source_app)
     Log.append(f"Initial App Size: {human_readable_size(initial_size)}")
     source_state = signature_state(source_app)
+    if source_state != "valid":
+        Log.append(f"Warning: {SOURCE_SIGNATURE_WARNINGS[source_state]}.")
     strict = source_state == "valid" and has_valid_code_signature(
         source_app, deep=True
     )
@@ -2107,13 +2109,10 @@ def process_app(source_app, output_dir, args):
 
     if source_state != "valid":
         Log.append(
-            f"\nWarning: {SOURCE_SIGNATURE_WARNINGS[source_state]}. "
-            + (
-                "The copy has a new ad-hoc signature, which is valid."
-                if args.codesign
-                else "The copy as a whole was not checked either, so open it "
-                "before you delete the original."
-            )
+            "The copy has a new ad-hoc signature, which is valid."
+            if args.codesign
+            else "The copy as a whole was not checked either, so open it "
+            "before you delete the original."
         )
 
     final_size = calculate_app_size(output_app)

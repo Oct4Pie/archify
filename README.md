@@ -44,7 +44,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 
 - **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files you no longer use, and **What Grew** compares a scan with an earlier one.
-- **System Data** explains what macOS counts as System Data, and what to leave alone.
+- **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
 
 <p align="center"><img width="946" alt="Storage showing a home folder as a map of colored blocks sized by the space they take" src="docs/storage.webp"></p>
 

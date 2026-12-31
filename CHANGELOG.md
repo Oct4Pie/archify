@@ -16,8 +16,8 @@
 ### See and undo
 
 - Undo can put files back from the Trash and reverse merges and compression. If work stops partway through, Archify checks for unfinished changes when it reopens. It skips files it finds have changed.
-- What Grew, in Storage, compares a scan with an earlier one and names the app a folder belongs to.
-- System Data explains what macOS counts as System Data, and what to leave alone.
+- What Grew in Storage compares scans and names the app behind a folder when Archify can identify it.
+- System Data estimates how much space macOS, apps and other files use. It points out what to leave alone.
 - Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.
 
 ### Cleanup and Optimize Apps

@@ -1128,6 +1128,10 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertTrue(ApplicationThinner.prepareTrustedDirectory(denied))
         XCTAssertTrue(addACL("everyone allow add_file,delete_child", to: opened))
         XCTAssertTrue(addACL("everyone deny delete", to: denied))
+        defer {
+            XCTAssertTrue(addACL("everyone deny delete", to: denied, undo: true))
+            XCTAssertNoThrow(try FileManager.default.removeItem(at: denied))
+        }
         XCTAssertFalse(ApplicationThinner.prepareTrustedDirectory(opened))
         XCTAssertTrue(ApplicationThinner.prepareTrustedDirectory(denied))
 
@@ -1161,10 +1165,10 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(TransparentCompression.isCompressed(atPath: linked.path))
     }
 
-    private func addACL(_ entry: String, to url: URL) -> Bool {
+    private func addACL(_ entry: String, to url: URL, undo: Bool = false) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/chmod")
-        process.arguments = ["+a", entry, url.path]
+        process.arguments = [undo ? "-a" : "+a", entry, url.path]
         do {
             try process.run()
             process.waitUntilExit()

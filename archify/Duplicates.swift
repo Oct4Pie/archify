@@ -61,11 +61,11 @@ final class KeepOnlyOne {
     /// Why the file stays after all, or nil. Reads both files once.
     func reasonToStay(_ path: String) -> String? {
         guard let other = others.first(where: { $0.path == path }) else { return ReviewedItem.changedMessage }
-        let first = open(kept.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let first = open(kept.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard first >= 0 else { return Self.keptChangedMessage }
         defer { close(first) }
         guard Self.stamp(first) == kept.stamp else { return Self.keptChangedMessage }
-        let second = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let second = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard second >= 0 else { return "Archify can't read it now, so it was left alone." }
         defer { close(second) }
         guard Self.stamp(second) == other.stamp else { return ReviewedItem.changedMessage }
@@ -90,7 +90,9 @@ final class KeepOnlyOne {
 
     private static func stamp(_ descriptor: Int32) -> FileStamp? {
         var info = stat()
-        return fstat(descriptor, &info) == 0 ? FileStamp(info) : nil
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+        return FileStamp(info)
     }
 
     /// What shows that a folder is a project or website, whose files are

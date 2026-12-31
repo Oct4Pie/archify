@@ -561,6 +561,14 @@ final class ShrinkTests: XCTestCase {
         }
     }
 
+    func testKeepsACopyThatGainedAnotherNameSinceTheScan() throws {
+        let pair = try group(["first", "second"], Data("pair".utf8))
+        let keep = try XCTUnwrap(KeepOnlyOne(pair, keeping: pair.source.path))
+        let path = pair.copies[0].path
+        XCTAssertEqual(link(path, home + "/another"), 0)
+        XCTAssertNotNil(keep.reasonToStay(path))
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

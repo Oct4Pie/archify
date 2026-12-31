@@ -1125,12 +1125,12 @@ private struct ForgottenFilesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.isFindingForgotten ? "Looking for big files…" : title(files))
                     .font(.headline)
-                Text("Files of 50 MB or more that you haven't opened, changed, or added in \(viewModel.age.title).")
+                Text("Files of 50 MB or more with no recorded use, edits or additions in \(viewModel.age.title).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Not touched in", selection: $viewModel.age) {
+            Picker("No recorded use in", selection: $viewModel.age) {
                 ForEach(SpaceMapViewModel.Age.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .fixedSize()
@@ -1148,13 +1148,12 @@ private struct ForgottenFilesView: View {
                     ArchifyEmptyState(
                         title: "No forgotten files",
                         message: viewModel.hasBigFiles
-                            ? "Every big file here was opened, changed, or added more recently. "
-                                + "Files copied from another Mac or a backup count as added then."
+                            ? "No large files matched these dates. Archify skips files without dates."
                             : "None of your own files here are 50 MB or more.",
                         systemImage: "checkmark.circle"
                     )
                     if let shorter = viewModel.shorterAge {
-                        Button("Show \(SpaceFormat.files(shorter.count)) not touched in \(shorter.age.title)") {
+                        Button("Show \(SpaceFormat.files(shorter.count)) with no recorded use in \(shorter.age.title)") {
                             viewModel.age = shorter.age
                         }
                     }

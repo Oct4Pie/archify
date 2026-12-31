@@ -69,6 +69,15 @@ final class FreeUpChoiceTests: XCTestCase {
         XCTAssertEqual(picked(choice), [], "What appears later must not be picked")
     }
 
+    func testLeavingOutLastItemStillProtectsItInOtherParts() {
+        var choice = FreeUpChoice<Int>()
+        choice.set("installer", false, in: 1, shown: ["installer"], all: ["installer"])
+        XCTAssertEqual(choice.skipped, [1])
+        XCTAssertEqual(choice.left[1], ["installer"])
+        choice.set(1, true)
+        XCTAssertNil(choice.left[1])
+    }
+
     func testPickingOneThingOfASkippedPartPicksOnlyThat() {
         var choice = FreeUpChoice<Int>()
         choice.set(1, false)

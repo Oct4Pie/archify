@@ -33,7 +33,9 @@ struct FreeUpChoice<Part: Hashable>: Equatable {
             left[part]?.remove(id)
         } else {
             left[part, default: []].insert(id)
-            if !shown().contains(where: { includes($0, in: part) }) { set(part, false) }
+            // Remember explicit exclusions even when the last row goes off.
+            // Another part may also contain these paths.
+            if !shown().contains(where: { includes($0, in: part) }) { skipped.insert(part) }
         }
     }
 }

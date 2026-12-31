@@ -66,9 +66,12 @@
 		F2000000000000000000000D /* ExclusionsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000018 /* ExclusionsSettingsView.swift */; };
 		F2000000000000000000000E /* ExclusionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000019 /* ExclusionsTests.swift */; };
 		F2000000000000000000001D /* SpaceSaved.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001A /* SpaceSaved.swift */; };
+		F2000000000000000000FC01 /* FreeUpChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000FC02 /* FreeUpChoice.swift */; };
 		F2000000000000000000001E /* SpaceSaved.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001A /* SpaceSaved.swift */; };
+		F2000000000000000000FC03 /* FreeUpChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000FC02 /* FreeUpChoice.swift */; };
 		F2000000000000000000001F /* SpaceSavedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001B /* SpaceSavedView.swift */; };
 		F20000000000000000000020 /* SpaceSavedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000001C /* SpaceSavedTests.swift */; };
+		F2000000000000000000FC04 /* FreeUpChoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000FC05 /* FreeUpChoiceTests.swift */; };
 		F20000000000000000000025 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
 		F20000000000000000000026 /* DeveloperFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000027 /* DeveloperFiles.swift */; };
 		F20000000000000000000028 /* SpaceMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000002C /* SpaceMap.swift */; };
@@ -213,8 +216,10 @@
 		F20000000000000000000018 /* ExclusionsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusionsSettingsView.swift; sourceTree = "<group>"; };
 		F20000000000000000000019 /* ExclusionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusionsTests.swift; sourceTree = "<group>"; };
 		F2000000000000000000001A /* SpaceSaved.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSaved.swift; sourceTree = "<group>"; };
+		F2000000000000000000FC02 /* FreeUpChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeUpChoice.swift; sourceTree = "<group>"; };
 		F2000000000000000000001B /* SpaceSavedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedView.swift; sourceTree = "<group>"; };
 		F2000000000000000000001C /* SpaceSavedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSavedTests.swift; sourceTree = "<group>"; };
+		F2000000000000000000FC05 /* FreeUpChoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeUpChoiceTests.swift; sourceTree = "<group>"; };
 		F20000000000000000000027 /* DeveloperFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeveloperFiles.swift; sourceTree = "<group>"; };
 		F2000000000000000000002C /* SpaceMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMap.swift; sourceTree = "<group>"; };
 		F2000000000000000000002D /* SpaceMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceMapView.swift; sourceTree = "<group>"; };
@@ -348,6 +353,7 @@
 				F20000000000000000000A02 /* Look.swift */,
 				F20000000000000000000017 /* Exclusions.swift */,
 				F2000000000000000000001A /* SpaceSaved.swift */,
+				F2000000000000000000FC02 /* FreeUpChoice.swift */,
 				F2000000000000000000001B /* SpaceSavedView.swift */,
 				F20000000000000000000022 /* UpdatedAppsCheck.swift */,
 				F20000000000000000000024 /* FinderService.swift */,
@@ -375,6 +381,7 @@
 				F20000000000000000000016 /* AppRemovalTests.swift */,
 				F20000000000000000000019 /* ExclusionsTests.swift */,
 				F2000000000000000000001C /* SpaceSavedTests.swift */,
+				F2000000000000000000FC05 /* FreeUpChoiceTests.swift */,
 				F2000000000000000000002E /* SpaceMapTests.swift */,
 				F20000000000000000000F04 /* CopyOptimizerTests.swift */,
 				F20000000000000000000B16 /* ShrinkTests.swift */,
@@ -533,7 +540,9 @@
 				F2000000000000000000000C /* Exclusions.swift in Sources */,
 				F2000000000000000000000E /* ExclusionsTests.swift in Sources */,
 				F2000000000000000000001E /* SpaceSaved.swift in Sources */,
+				F2000000000000000000FC03 /* FreeUpChoice.swift in Sources */,
 				F20000000000000000000020 /* SpaceSavedTests.swift in Sources */,
+				F2000000000000000000FC04 /* FreeUpChoiceTests.swift in Sources */,
 				F20000000000000000000029 /* SpaceMap.swift in Sources */,
 				F20000000000000000000D06 /* UndoHistory.swift in Sources */,
 				F20000000000000000000D03 /* AppCaches.swift in Sources */,
@@ -614,6 +623,7 @@
 				F20000000000000000000A01 /* Look.swift in Sources */,
 				F2000000000000000000000B /* Exclusions.swift in Sources */,
 				F2000000000000000000001D /* SpaceSaved.swift in Sources */,
+				F2000000000000000000FC01 /* FreeUpChoice.swift in Sources */,
 				F2000000000000000000001F /* SpaceSavedView.swift in Sources */,
 				F20000000000000000000021 /* UpdatedAppsCheck.swift in Sources */,
 				F20000000000000000000023 /* FinderService.swift in Sources */,

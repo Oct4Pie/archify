@@ -38,12 +38,12 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 
 ## What it does
 
-**Overview** estimates how much space you could free in apps, caches and possible leftovers. With Full Disk Access, it also looks for identical and large files. Review your choices before you confirm.
+**Overview** estimates how much space you could free in apps, caches and possible leftovers. With Full Disk Access, it also looks for identical and large files. Before you confirm, you can leave out any single item.
 
 ### Clean
 
-- **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files you no longer use, and **What Grew** compares a scan with an earlier one.
+- **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
 
 <p align="center"><img width="946" alt="Storage showing a home folder as a map of colored blocks sized by the space they take" src="docs/storage.webp"></p>
@@ -55,10 +55,10 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 
 ### Apps
 
-- **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
 - **Applications** shows the space each app takes, including its data and caches, and helps you uninstall or reset it.
-- **Languages** removes translations you select. Your preferred languages and each app's main language are kept. If you chose another language for a single app, check for it before you confirm.
+- **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
 - **Optimize a Copy** makes a smaller copy of one app and never changes the original.
+- **Languages** removes translations you select. Your preferred languages and each app's main language are kept. If you chose another language for a single app, check for it before you confirm.
 
 ### Safety
 

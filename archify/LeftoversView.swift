@@ -765,7 +765,7 @@ final class LeftoversViewModel: ObservableObject {
         case .leftovers:
             let groups = leftovers.filter { chosen.contains($0.id) }
             entries = groups.map { group in
-                .init(title: group.identifier, size: group.size, cautions: Array(group.cautions.dropFirst(group.mayHoldDocuments ? 1 : 0)),
+                .init(id: group.id, title: group.identifier, size: group.size, cautions: Array(group.cautions.dropFirst(group.mayHoldDocuments ? 1 : 0)),
                       mayHoldDocuments: group.mayHoldDocuments, sizes: group.items.map { ($0.path, $0.size ?? 0) })
             }
             documents = Set(groups.flatMap(\.items).filter(\.mayHoldDocuments).map(\.path))
@@ -775,19 +775,19 @@ final class LeftoversViewModel: ObservableObject {
             )
         case .installers:
             entries = installers.filter { chosen.contains($0.id) }.map {
-                .init(title: $0.name, size: $0.size, sizes: [($0.path, $0.size)])
+                .init(id: $0.id, title: $0.name, size: $0.size, sizes: [($0.path, $0.size)])
             }
             policy = TrashPolicy(allowedDirectories: installerDirectories)
         case .developer:
             entries = developerFiles.filter { chosen.contains($0.id) }.map {
-                .init(title: $0.title, size: $0.size ?? 0, cautions: [$0.caution].compactMap { $0 }, sizes: [($0.path, $0.size ?? 0)])
+                .init(id: $0.id, title: $0.title, size: $0.size ?? 0, cautions: [$0.caution].compactMap { $0 }, sizes: [($0.path, $0.size ?? 0)])
             }
             policy = TrashPolicy(allowedDirectories: DeveloperFileScanner().allowedDirectories)
         case .caches:
             let caches = caches.filter { chosen.contains($0.id) && $0.canSelect }
             entries = caches.map { cache in
                 // The question says that open apps quit.
-                .init(title: cache.name, size: cache.size, cautions: cache.state == .open ? [] : Array(cache.cautions.dropFirst(cache.mayHoldDocuments ? 1 : 0)),
+                .init(id: cache.id, title: cache.name, size: cache.size, cautions: cache.state == .open ? [] : Array(cache.cautions.dropFirst(cache.mayHoldDocuments ? 1 : 0)),
                       mayHoldDocuments: cache.mayHoldDocuments, sizes: cache.items.map { ($0.path, $0.size) }, appToQuit: cache.state == .open ? cache.appPath : nil)
             }
             documents = Set(caches.flatMap(\.items).filter(\.mayHoldDocuments).map(\.path))
@@ -915,6 +915,7 @@ final class LeftoversViewModel: ObservableObject {
 /// it. Choosing something else in the meantime doesn't change it.
 struct CleanupPlan {
     struct Entry {
+        let id: String
         let title: String
         let size: UInt64
         var cautions: [String] = []
@@ -922,6 +923,16 @@ struct CleanupPlan {
         var mayHoldDocuments = false
         let sizes: [(path: String, size: UInt64)]
         var appToQuit: String?
+
+        /// With only some of its files. Nil when none are left.
+        func keeping(_ isKept: (String) -> Bool) -> Entry? {
+            let sizes = sizes.filter { isKept($0.path) }
+            guard sizes.count < self.sizes.count else { return self }
+            return sizes.isEmpty ? nil : Entry(
+                id: id, title: title, size: sizes.reduce(0) { $0 + $1.size }, cautions: cautions,
+                mayHoldDocuments: mayHoldDocuments, sizes: sizes, appToQuit: appToQuit
+            )
+        }
     }
 
     let kind: LeftoversViewModel.Kind
@@ -931,6 +942,11 @@ struct CleanupPlan {
     let reviewed: [String: ReviewedItem]
     /// Listed with a warning that they may hold documents.
     let knownDocuments: Set<String>
+
+    /// Nil when nothing is left.
+    func with(_ entries: [Entry]) -> CleanupPlan? {
+        entries.isEmpty ? nil : CleanupPlan(kind: kind, scannedAt: scannedAt, entries: entries, policy: policy, reviewed: reviewed, knownDocuments: knownDocuments)
+    }
 
     var paths: [String] { entries.flatMap { $0.sizes.map(\.path) } }
     var sizes: [String: UInt64] {

@@ -285,16 +285,36 @@ final class OverviewModel: ObservableObject {
             // A cache that goes with a leftover must not move a second time.
             return plans.compactMap { plan in
                 guard plan.kind == .developer || plan.kind == .caches else { return plan }
-                let entries = plan.entries.compactMap { entry -> CleanupPlan.Entry? in
-                    let sizes = entry.sizes.filter { !OverviewModel.holds(listed, $0.path) }
-                    guard !sizes.isEmpty else { return nil }
-                    return .init(title: entry.title, size: sizes.reduce(0) { $0 + $1.size }, cautions: entry.cautions,
-                                 mayHoldDocuments: entry.mayHoldDocuments, sizes: sizes, appToQuit: entry.appToQuit)
-                }
-                guard !entries.isEmpty else { return nil }
-                return CleanupPlan(kind: plan.kind, scannedAt: plan.scannedAt, entries: entries, policy: plan.policy,
-                                   reviewed: plan.reviewed, knownDocuments: plan.knownDocuments)
+                return plan.with(plan.entries.compactMap { $0.keeping { !OverviewModel.holds(listed, $0) } })
             }
+        }
+
+        /// The plan without the things the person left out. The files of a
+        /// leftover or cache that stays don't go with another part either.
+        func without(_ left: [Part: Set<String>]) -> Plan {
+            guard left.contains(where: { !$0.value.isEmpty }) else { return self }
+            func isLeft(_ id: String, _ part: Part) -> Bool { left[part]?.contains(id) == true }
+            func paths(left part: Part) -> [String] {
+                cleanups.filter { Self.kinds(of: part).contains($0.kind) }.flatMap { plan in
+                    plan.entries.filter { isLeft(Self.id($0, plan.kind), part) }.flatMap { $0.sizes.map(\.path) }
+                }
+            }
+            let leftovers = KeptPaths(paths(left: .leftovers))
+            let kept = KeptPaths(paths(left: .leftovers) + paths(left: .developer))
+            let apps = apps.filter { !isLeft($0.path, .apps) }
+            return Plan(
+                run: run,
+                apps: apps,
+                optimizing: apps.isEmpty ? nil : optimizing?.without(left[.apps] ?? []),
+                openApps: openApps,
+                groups: groups.filter { group in !isLeft(group.id, .duplicates) && !group.files.contains { kept.touches($0.path) } },
+                cleanups: cleanups.compactMap { plan in
+                    let isLeftover = Self.kinds(of: .leftovers).contains(plan.kind)
+                    let entries = plan.entries.filter { !isLeft(Self.id($0, plan.kind), isLeftover ? .leftovers : .developer) }
+                    return plan.with(isLeftover ? entries : entries.compactMap { $0.keeping { !leftovers.touches($0) } })
+                },
+                leftOut: leftOut
+            )
         }
 
         /// Files that go to the Trash in the same run aren't merged first.
@@ -303,17 +323,55 @@ final class OverviewModel: ObservableObject {
             return OverviewModel.groups(groups, without: Set(cleanups(in: parts).flatMap(\.paths)))
         }
 
-        /// The things in a part, by name.
-        func contents(_ part: Part, in parts: Set<Part>) -> [(name: String, size: UInt64)] {
+        /// One thing the person can leave out.
+        struct Item: Identifiable {
+            let id: String
+            let name: String
+            /// Where it is, or how many files it stands for.
+            let detail: String
+            let paths: [String]
+            /// What Show in Finder selects.
+            let shown: [String]
+            let size: UInt64
+        }
+
+        /// Two kinds share a part, so the kind is in the name.
+        private static func id(_ entry: CleanupPlan.Entry, _ kind: LeftoversViewModel.Kind) -> String { "\(kind) \(entry.id)" }
+
+        private static func folder(_ path: String) -> String {
+            ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
+        }
+
+        /// The things in a part.
+        func contents(_ part: Part, in parts: Set<Part>) -> [Item] {
             switch part {
-            case .apps: return apps.map { (FileManager.default.displayName(atPath: $0.path), $0.savings) }
-            case .duplicates: return duplicates(in: parts).map { ($0.name, $0.savings) }
+            case .apps:
+                return apps.map {
+                    Item(id: $0.path, name: FileManager.default.displayName(atPath: $0.path), detail: Self.folder($0.path),
+                         paths: [$0.path], shown: [$0.path], size: $0.savings)
+                }
+            case .duplicates:
+                return duplicates(in: parts).map {
+                    Item(id: $0.id, name: $0.name, detail: "\($0.files.count) identical files, one in \(Self.folder($0.source.path))",
+                         paths: $0.files.map(\.path), shown: [$0.source.path], size: $0.savings)
+                }
             case .files: return []
             case .developer, .leftovers:
                 let kinds = Self.kinds(of: part)
-                return cleanups(in: parts).filter { kinds.contains($0.kind) }.flatMap(\.entries).map { ($0.title, $0.size) }
+                return cleanups(in: parts).filter { kinds.contains($0.kind) }.flatMap { plan in
+                    plan.entries.map { entry in
+                        let paths = entry.sizes.map(\.path)
+                        let folder = paths.first.map(Self.folder) ?? ""
+                        return Item(id: Self.id(entry, plan.kind), name: entry.title,
+                                    detail: paths.count == 1 ? folder : "\(paths.count) items, one in \(folder)",
+                                    paths: paths, shown: paths, size: entry.size)
+                    }
+                }
             }
         }
+
+        /// Everything a part could list, whatever else is picked.
+        func allIDs(_ part: Part) -> [String] { contents(part, in: [part]).map(\.id) }
 
         func size(_ part: Part, in parts: Set<Part>) -> UInt64 {
             contents(part, in: parts).reduce(0) { $0 + $1.size }
@@ -446,7 +504,7 @@ struct OverviewView: View {
         // What Cleanup lists decides what of the rest counts twice.
         .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
         .sheet(item: $plan) { plan in
-            FreeUpSheet(plan: plan) { model.free(plan, $0, batch, leftovers, duplicates) }
+            FreeUpSheet(plan: plan) { model.free($0, $1, batch, leftovers, duplicates) }
         }
     }
 
@@ -526,6 +584,11 @@ struct OverviewView: View {
 
     private var results: some View {
         let isScanning = phase == .scanning
+        let current = isScanning ? nil : model.plan(batch, leftovers, duplicates)
+        // Sizes of what Free Up changes at once, and of what waits in the Trash.
+        let now = current.map { sum($0, [.apps, .duplicates]) } ?? 0
+        let later = current.map { sum($0, [.developer, .leftovers]) } ?? 0
+        let picked = now + later
         return VStack(alignment: .leading, spacing: 0) {
             if !isScanning && total == 0 {
                 Text("Nothing to clear.")
@@ -534,12 +597,12 @@ struct OverviewView: View {
                 text("Archify found no space to free in the places it could check.")
                     .padding(.top, 10)
             } else {
-                Text(isScanning ? "Found so far" : "Archify found")
+                Text(isScanning ? "Found so far" : picked > 0 ? "You can free up" : "Archify found")
                     .font(.system(size: 17))
                     .foregroundStyle(Color.primary.opacity(0.78))
-                ArchifyBigSize(total)
-                    .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: total)
-                Text(isScanning ? " " : split)
+                ArchifyBigSize(picked > 0 ? picked : total)
+                    .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: picked > 0 ? picked : total)
+                Text(isScanning ? " " : explanation(now: now, later: later))
                     .font(.system(size: 14))
                     .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
@@ -573,8 +636,6 @@ struct OverviewView: View {
                     Button("Cancel") { model.cancelScan(batch, leftovers, storage, duplicates) }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    let current = model.plan(batch, leftovers, duplicates)
-                    let picked = FreeUpSheet.parts.reduce(0) { $0 + current.size($1, in: Set(FreeUpSheet.parts)) }
                     if picked > 0 {
                         Button("Free Up \(FootprintFormat.size(picked))…") { plan = current }
                             .buttonStyle(ArchifyMainButtonStyle())
@@ -594,20 +655,20 @@ struct OverviewView: View {
         .onDisappear { focus = nil }
     }
 
-    /// What Free Up does at once, what goes to the Trash, and what is left
-    /// for someone to look at.
-    private var split: String {
-        let plan = model.plan(batch, leftovers, duplicates), parts = Set(FreeUpSheet.parts)
-        let now = plan.size(.apps, in: parts) + plan.size(.duplicates, in: parts)
-        let later = plan.size(.developer, in: parts) + plan.size(.leftovers, in: parts)
-        let rest = total - min(now + later, total)
-        guard now + later > 0 else { return "Open a part to see what you can free." }
-        // Open apps, large files, and what needs a closer look.
-        return [
-            now > 0 ? "\(FootprintFormat.size(now)) without deleting a file" : nil,
-            later > 0 ? "\(FootprintFormat.size(later)) through the Trash" : nil
-        ].compactMap { $0 }.joined(separator: ", ") + "."
-            + (rest > 0 ? " Free Up leaves out the other \(FootprintFormat.size(rest))." : "")
+    private func sum(_ plan: OverviewModel.Plan, _ parts: [Part]) -> UInt64 {
+        parts.reduce(0) { $0 + plan.size($1, in: Set(FreeUpSheet.parts)) }
+    }
+
+    /// When the space is free, and how much was found besides. That is open
+    /// apps, large files, and what needs a closer look.
+    private func explanation(now: UInt64, later: UInt64) -> String {
+        let picked = now + later
+        guard picked > 0 else { return "Open a part to see what you can free." }
+        let when = later == 0 ? "You get this space right away."
+            : now == 0 ? "You get this space once you empty the Trash."
+            : "\(FootprintFormat.size(now)) right away, and \(FootprintFormat.size(later)) once you empty the Trash."
+        guard total > picked else { return when }
+        return when + "\nArchify found \(FootprintFormat.size(total)) in all. Open a part to look through the rest."
     }
 
     private var progressText: String {
@@ -699,6 +760,9 @@ struct OverviewView: View {
                     + (stuck.first.map { " “\(($0.path as NSString).lastPathComponent)”: \($0.error ?? "It couldn’t be moved.")" } ?? ""))
                     .padding(.top, 8)
             }
+            if total > 0 {
+                text("\(FootprintFormat.size(total)) is left for you to look through.").padding(.top, 8)
+            }
             HStack(spacing: 10) {
                 Button(total > 0 ? "See What’s Left" : "Done") { model.showWhatIsLeft() }
                     .buttonStyle(ArchifyMainButtonStyle())
@@ -739,7 +803,7 @@ struct OverviewView: View {
             let found = batch.appSizes.isEmpty ? "None to optimize" : count(batch.appSizes.count, "app", "apps")
             return batch.scanWasStopped ? "Scan stopped. " + found : found
         case .files:
-            return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title), for you to pick"
+            return model.fileCount == 0 ? "None untouched for \(model.fileAge.title)" : count(model.fileCount, "file", "files") + ", untouched for \(model.fileAge.title)"
         case .developer:
             let number = leftovers.developerFiles.count + leftovers.caches.count
             return number == 0 ? "None found" : count(number, "item", "items")
@@ -825,30 +889,43 @@ private struct FreeUpSheet: View {
     static let parts: [Part] = [.apps, .duplicates, .developer, .leftovers]
 
     let plan: OverviewModel.Plan
-    let start: (Set<Part>) -> Void
-    @State private var skipped: Set<Part> = []
+    let start: (OverviewModel.Plan, Set<Part>) -> Void
+    @State private var choice = FreeUpChoice<Part>()
     @State private var expanded: Part?
     @Environment(\.dismiss) private var dismiss
 
-    private var chosen: Set<Part> {
-        let offered = Set(Self.parts.filter { !skipped.contains($0) })
-        return offered.filter { plan.size($0, in: offered) > 0 }
+    /// One part of the list, as it is with everything else that is picked.
+    private struct Section {
+        let part: Part
+        let items: [OverviewModel.Plan.Item]
+        let picked: [OverviewModel.Plan.Item]
+        let isSkipped: Bool
+
+        /// A skipped part shows what it would free.
+        var size: UInt64 { (isSkipped ? items : picked).reduce(0) { $0 + $1.size } }
     }
 
-    /// Skipping one part can add to another, so each size is the one it has
-    /// with what is picked now.
-    private func size(_ part: Part) -> UInt64 { plan.size(part, in: chosen.union([part])) }
-
-    private var now: UInt64 { chosen.intersection([.apps, .duplicates]).reduce(0) { $0 + size($1) } }
-    private var later: UInt64 { chosen.intersection([.developer, .leftovers]).reduce(0) { $0 + size($1) } }
+    private var sections: [Section] {
+        let offered = Set(Self.parts).subtracting(choice.skipped)
+        return Self.parts.compactMap { part in
+            // Leaving something out can add it to another part, so each is
+            // listed with what is picked in the others.
+            let others = plan.without(choice.left.filter { $0.key != part })
+            let items = others.contents(part, in: offered.union([part]))
+            guard items.contains(where: { $0.size > 0 }) else { return nil }
+            return Section(part: part, items: items, picked: items.filter { choice.includes($0.id, in: part) }, isSkipped: choice.skipped.contains(part))
+        }
+    }
 
     var body: some View {
+        let sections = sections, chosen = sections.filter { !$0.picked.isEmpty }
+        let later = chosen.filter { [.developer, .leftovers].contains($0.part) }.reduce(0) { $0 + $1.size }
         VStack(alignment: .leading, spacing: 18) {
-            Text("Free up \(FootprintFormat.size(now + later))?")
+            Text(chosen.isEmpty ? "Nothing is picked" : "Free up \(FootprintFormat.size(chosen.reduce(0) { $0 + $1.size }))?")
                 .font(.title2.weight(.bold))
                 .archifyWide()
-            ForEach(Self.parts.filter { size($0) > 0 }, id: \.self, content: row)
-            Text(note)
+            ForEach(sections, id: \.part, content: row)
+            Text(note(later: later))
                 .font(.subheadline)
                 .foregroundStyle(Color.primary.opacity(0.78))
                 .fixedSize(horizontal: false, vertical: true)
@@ -857,9 +934,8 @@ private struct FreeUpSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Free Up Space") {
-                    let chosen = chosen
                     dismiss()
-                    start(chosen)
+                    start(plan.without(choice.left), Set(chosen.map(\.part)))
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(chosen.isEmpty)
@@ -867,11 +943,11 @@ private struct FreeUpSheet: View {
             .controlSize(.large)
         }
         .padding(24)
-        .frame(width: 480)
+        .frame(width: 520)
         .background(ArchifyBarBackground())
     }
 
-    private var note: String {
+    private func note(later: UInt64) -> String {
         var parts: [String] = []
         if later > 0 {
             parts.append("\(FootprintFormat.size(later)) goes to the Trash. You can put it back until you empty the Trash, and it uses space until then.")
@@ -885,17 +961,18 @@ private struct FreeUpSheet: View {
         return parts.joined(separator: " ")
     }
 
-    private func row(_ part: Part) -> some View {
-        let contents = plan.contents(part, in: chosen.union([part]))
-        return Toggle(isOn: Binding(
-            get: { !skipped.contains(part) },
-            set: { if $0 { skipped.remove(part) } else { skipped.insert(part) } }
-        )) {
+    private func row(_ section: Section) -> some View {
+        let part = section.part, count = section.items.count, picked = section.picked.count
+        return HStack(alignment: .top, spacing: 8) {
+            partToggle(section)
+                .labelsHidden()
+                .accessibilityLabel(title(section))
+                .accessibilityValue(picked == count ? "Picked" : picked == 0 ? "Left out" : "\(picked) of \(count) picked")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(title(part, count: contents.count)).font(.body.weight(.medium))
+                    Text(title(section)).font(.body.weight(.medium))
                     Spacer(minLength: 0)
-                    Text(FootprintFormat.size(size(part)))
+                    Text(FootprintFormat.size(section.size))
                         .monospacedDigit()
                         .fixedSize()
                 }
@@ -903,36 +980,86 @@ private struct FreeUpSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
-                Button(expanded == part ? "Hide List" : contents.count == 1 ? "Show What It Is" : "Show All \(contents.count)") {
-                    expanded = expanded == part ? nil : part
+                HStack(spacing: 8) {
+                    Button(expanded == part ? "Hide List" : count == 1 ? "Show What It Is" : "Choose From All \(count)") {
+                        expanded = expanded == part ? nil : part
+                    }
+                    .buttonStyle(.link)
+                    if picked > 0, picked < count {
+                        Text("\(picked) of \(count) picked").foregroundStyle(Color.primary.opacity(0.78))
+                    }
                 }
-                .buttonStyle(.link)
                 .font(.subheadline)
                 if expanded == part {
                     ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(contents.indices, id: \.self) { index in
-                                HStack {
-                                    Text(contents[index].name).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 8)
-                                    Text(FootprintFormat.size(contents[index].size)).monospacedDigit().fixedSize()
-                                }
-                            }
+                        LazyVStack(spacing: 6) {
+                            ForEach(section.items) { itemRow($0, in: section) }
                         }
-                        .font(.caption)
-                        .foregroundStyle(Color.primary.opacity(0.78))
                         .padding(.trailing, 8)
                     }
-                    .frame(maxHeight: 130)
+                    .frame(maxHeight: 160)
                 }
             }
-            .padding(.leading, 6)
         }
     }
 
-    private func title(_ part: Part, count: Int) -> String {
-        switch part {
-        case .apps: return count == 1 ? "Make 1 app smaller" : "Make \(count) apps smaller"
+    @ViewBuilder
+    private func partToggle(_ section: Section) -> some View {
+        let isAll = section.picked.count == section.items.count
+        if #available(macOS 13, *) {
+            // Differing sources draw a dash.
+            Toggle(sources: [isAll, !section.picked.isEmpty].map { isOn in
+                Binding(get: { isOn }, set: { choice.set(section.part, $0) })
+            }, isOn: \.self) { Text(title(section)) }
+        } else {
+            Toggle(title(section), isOn: Binding(get: { !section.picked.isEmpty }, set: { choice.set(section.part, $0) }))
+        }
+    }
+
+    private func itemRow(_ item: OverviewModel.Plan.Item, in section: Section) -> some View {
+        HStack(spacing: 8) {
+            Toggle(item.name, isOn: Binding(
+                get: { choice.includes(item.id, in: section.part) },
+                set: { choice.set(item.id, $0, in: section.part, shown: section.items.map(\.id), all: plan.allIDs(section.part)) }
+            ))
+            .labelsHidden()
+            .accessibilityLabel("\(item.name), \(FootprintFormat.size(item.size))")
+            .accessibilityHint(item.detail)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: item.shown.first ?? ""))
+                .resizable()
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.name).font(.subheadline)
+                Text(item.detail)
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(item.paths.prefix(12).joined(separator: "\n") + (item.paths.count > 12 ? "\nand \(item.paths.count - 12) more" : ""))
+            Spacer(minLength: 8)
+            Text(FootprintFormat.size(item.size))
+                .font(.subheadline)
+                .monospacedDigit()
+                .fixedSize()
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting(item.shown.map { URL(fileURLWithPath: $0) })
+            } label: {
+                Image(systemName: "arrow.right.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Show in Finder")
+            .accessibilityLabel("Show \(item.name) in Finder")
+        }
+    }
+
+    private func title(_ section: Section) -> String {
+        let count = section.items.count, picked = section.picked.count
+        switch section.part {
+        case .apps:
+            guard picked == 0 || picked == count else { return "Make \(picked) of \(count) apps smaller" }
+            return count == 1 ? "Make 1 app smaller" : "Make \(count) apps smaller"
         case .duplicates: return "Merge identical files"
         case .developer: return "Move caches and developer files to the Trash"
         case .leftovers, .files: return "Move leftovers and installers to the Trash"

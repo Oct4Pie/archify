@@ -10,6 +10,7 @@ import signal
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -56,8 +57,12 @@ class Log:
         finally:
             # Closing Terminal can leave the log as the only way to find a copy.
             if Log.log_file:
-                Log.log_file.write(message + "\n")
-                Log.log_file.flush()
+                try:
+                    Log.log_file.write(message + "\n")
+                    Log.log_file.flush()
+                except OSError as error:
+                    Log.close_file()
+                    print(f"Stopped writing the log: {error}", file=sys.stderr)
 
     @staticmethod
     def open_file(path):
@@ -79,8 +84,12 @@ class Log:
     @staticmethod
     def close_file():
         if Log.log_file:
-            Log.log_file.close()
-            Log.log_file = None
+            try:
+                Log.log_file.close()
+            except OSError as error:
+                print(f"Could not finish the log: {error}", file=sys.stderr)
+            finally:
+                Log.log_file = None
 
 
 def run_process(arguments, **kwargs):
@@ -1968,8 +1977,8 @@ def parse_arguments():
         "--log_file",
         type=str,
         help=(
-            "Also write the messages to this new file, which only you can "
-            "read; an existing file is never overwritten (default: no log)"
+            "Also save messages to a new file. Logs can include private paths. "
+            "Existing files are never overwritten (default: no log)"
         ),
     )
     parser.add_argument(

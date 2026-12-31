@@ -1076,6 +1076,15 @@ class ArchifyCLITests(unittest.TestCase):
     def test_a_missing_folder_does_not_count_as_an_empty_app(self):
         self.assertIsNone(archify.calculate_app_size(self.root / "missing.app"))
 
+    def test_full_log_does_not_hide_the_result(self):
+        log = mock.Mock()
+        log.write.side_effect = OSError("disk full")
+        with mock.patch.object(archify.Log, "log_file", log), mock.patch("builtins.print") as output:
+            archify.Log.append("Copy finished")
+            archify.Log.append("Next app")
+            self.assertIsNone(archify.Log.log_file)
+            output.assert_any_call("Next app")
+
     def test_reports_a_signature_that_was_not_valid_before(self):
         app = self.make_signed_app()
         output = self.make_output()

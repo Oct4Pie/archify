@@ -99,11 +99,11 @@ The helper can optimize apps in /Applications, remove languages inside them, and
 
 ## Privacy
 
-Archify has no account, no ads, and no analytics. It goes online for two things: to look for updates, which you can turn off in Settings, and in Safety Check, where macOS may ask Apple whether a developer's certificate is still valid.
+Archify has no account, ads or analytics. It checks online for updates unless you turn off automatic checks in Settings. During Safety Check, macOS may ask Apple whether a developer's certificate is still valid.
 
 To compare scans and to undo changes, it keeps the names and sizes of folders from up to 24 scans per location, and the paths of files you merged, compressed, or moved to the Trash. To tell you when an app you optimized has updated, it keeps that app's path, identifier, version, and build number. It also counts the space you saved. All of this stays on your Mac. You can remove earlier scans under **What Grew**, each change on the **Undo** page, the list of optimized apps in **Settings → Updates**, and the count at the bottom of the sidebar.
 
-The helper notes what it did in the Mac's own log, which can include the path of an app.
+Messages from Archify and its helper can include file paths in local logs. The Terminal tool can also save messages to a file if you use `-L`. Check logs for private names and paths before sharing them.
 
 ## How it works
 

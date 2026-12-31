@@ -143,15 +143,15 @@ struct SizeCalculationView: View {
                 : "Click Measure to see what each app would save.",
             systemImage: "square.grid.2x2"
         ) {
-            ArchifyRowList(data: orderedApps.map(MeasuredApp.init), fills: true) { app in
-                appRow(app.path)
+            let results = self.results
+            ArchifyRowList(data: orderedApps(results).map(MeasuredApp.init), fills: true, isFixed: true) { app in
+                appRow(app.path, result: results[app.path])
             }
         }
     }
 
-    private func appRow(_ path: String) -> some View {
-        let result = results[path]
-        return HStack(spacing: 10) {
+    private func appRow(_ path: String, result: ScannedApp?) -> some View {
+        HStack(spacing: 10) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: path))
                 .resizable()
                 .frame(width: 32, height: 32)
@@ -256,9 +256,8 @@ struct SizeCalculationView: View {
     }
 
     /// Measured apps by what they'd save, then the rest by name.
-    private var orderedApps: [String] {
-        let results = self.results
-        return sizeCalculation.selectedAppPaths.sorted { lhs, rhs in
+    private func orderedApps(_ results: [String: ScannedApp]) -> [String] {
+        sizeCalculation.selectedAppPaths.sorted { lhs, rhs in
             let left = results[lhs].map { $0.thinSize + $0.compressSize }
             let right = results[rhs].map { $0.thinSize + $0.compressSize }
             switch (left, right) {

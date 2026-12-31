@@ -437,7 +437,7 @@ struct DuplicatesView: View {
                 ArchifyNotice(
                     title: trashed.title,
                     message: (trashed.wasCanceled ? "You stopped before the end. " : "") + trashed.message,
-                    kind: trashed.failed.isEmpty ? .success : .warning,
+                    kind: trashed.failed.isEmpty && !trashed.needsRecovery ? .success : .warning,
                     onDismiss: model.dismissTrashed,
                     canUndo: trashed.isUndoable
                 )

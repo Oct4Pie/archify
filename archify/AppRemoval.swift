@@ -166,6 +166,7 @@ struct TrashOutcome {
     /// What became of the job, when it is the file that starts one.
     var job: LaunchControl.Result?
 
+    var needsRecovery = false
     var succeeded: Bool { trashedPath != nil }
 }
 
@@ -340,17 +341,18 @@ struct Trasher {
                     // macOS may not let Archify look in the Trash. Only when
                     // it can see something else there is it the wrong item.
                     if ReviewedItem(path: place) != nil {
-                        return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.replacedMessage(in: place))
+                        return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.replacedMessage(in: place), needsRecovery: true)
                     }
                 }
                 if let keeping, !keeping.stillKept {
-                    if let place = trashed?.path, reviewed?[path]?.matches(place) == true,
-                       renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                    let confirmed = trashed?.path.flatMap { reviewed?[path]?.matches($0) == true ? $0 : nil }
+                    if let place = confirmed, renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
                         return TrashOutcome(path: path, trashedPath: nil, error: KeepOnlyOne.keptChangedMessage)
                     }
                     let name = trashed?.lastPathComponent ?? (path as NSString).lastPathComponent
-                    return TrashOutcome(path: path, trashedPath: nil, error:
-                        "The file you chose to keep changed or disappeared. Check for “\(name)” in Finder’s Trash before you empty it. Archify couldn't put it back.")
+                    return TrashOutcome(path: path, trashedPath: confirmed, error:
+                        "The file you chose to keep changed or disappeared. Check for “\(name)” in Finder’s Trash before you empty it. Archify couldn't put it back.",
+                        needsRecovery: true)
                 }
                 // Stopped only once it has moved, so a failed move never
                 // leaves a job stopped that loads again at the next login.

@@ -83,8 +83,11 @@ struct TrashSummary {
     var wasCanceled = false
     var note: String?
 
+    var needsRecovery: Bool { moved.contains(where: \.needsRecovery) || failed.contains(where: \.needsRecovery) }
+
     var title: String {
-        if moved.isEmpty { return "Nothing was moved to the Trash" }
+        if needsRecovery { return "Check the Trash before you empty it" }
+        if moved.isEmpty { return failed.isEmpty ? "Nothing was moved to the Trash" : "Couldn't complete the move to the Trash" }
         let items = moved.count == 1 ? "1 item" : "\(moved.count) items"
         return "Moved \(items) (\(FootprintFormat.size(freed))) to the Trash"
     }
@@ -92,7 +95,13 @@ struct TrashSummary {
     var message: String {
         let missing = (isMissingFromUndo ? "\nThe Undo page doesn't list all of it. Use Put Back in Finder's Trash for the rest." : "")
             + stillRunning + (note.map { "\n" + $0 } ?? "")
+        if needsRecovery {
+            let warnings = (moved + failed).filter(\.needsRecovery).compactMap(\.error)
+            let others = failed.filter { !$0.needsRecovery }.count
+            return warnings.joined(separator: "\n") + (others > 0 ? "\nOther items left in place: \(others)." : "") + missing
+        }
         guard !failed.isEmpty else {
+            if moved.isEmpty { return "No items to put back." + missing }
             return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it." + missing
         }
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }

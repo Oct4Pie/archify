@@ -579,9 +579,11 @@ final class ShrinkTests: XCTestCase {
         final class MovingManager: FileManager {
             var trash = ""
             var kept = ""
+            var fillsAgain = false
             override func trashItem(at url: URL, resultingItemURL result: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
                 try removeItem(atPath: kept)
                 try moveItem(atPath: url.path, toPath: trash)
+                if fillsAgain { try Data("new".utf8).write(to: url) }
                 result?.pointee = NSURL(fileURLWithPath: trash)
             }
         }
@@ -599,6 +601,18 @@ final class ShrinkTests: XCTestCase {
         XCTAssertFalse(result.succeeded)
         XCTAssertNotNil(result.error)
         XCTAssertEqual(data(path), Data("only".utf8))
+
+        let other = try group(["third", "fourth"], Data("last".utf8))
+        manager.kept = other.source.path
+        manager.fillsAgain = true
+        let fourth = other.copies[0].path
+        mover.reviewed = ReviewedItem.all([fourth])
+        mover.keeping = try XCTUnwrap(KeepOnlyOne(other, keeping: manager.kept))
+        let outcome = mover.moveToTrash([fourth])[0]
+        XCTAssertEqual(data(fourth), Data("new".utf8))
+        XCTAssertEqual(data(manager.trash), Data("last".utf8))
+        XCTAssertEqual(outcome.trashedPath, manager.trash)
+        XCTAssertNotNil(outcome.error)
     }
 
     func testSafetyCheckUsesTheJobItReadBeforeCheckingSignatures() throws {

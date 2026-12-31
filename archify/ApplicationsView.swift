@@ -69,7 +69,7 @@ struct ApplicationsView: View {
                 Text("\(FootprintFormat.size(viewModel.selectedSize)) selected")
                     .font(.headline)
                     .monospacedDigit()
-                Text("\(items) \(items == 1 ? "item" : "items") from \(apps) \(apps == 1 ? "app" : "apps")\(hidden == 0 ? "" : ", \(hidden) not shown now"). It frees space once you empty the Trash.")
+                Text("\(items) \(items == 1 ? "item" : "items") from \(apps) \(apps == 1 ? "app" : "apps")\(hidden == 0 ? "" : ", \(hidden) not shown now"). Space may free up when you empty the Trash.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

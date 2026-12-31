@@ -410,7 +410,7 @@ struct LanguageCleanerView: View {
         }
         let shown = Set(filtered(summaries).map(\.key))
         let hidden = viewModel.selectedLanguages.filter { !shown.contains($0) }.count
-        return "From \(appCount) \(appCount == 1 ? "app" : "apps") · frees \(formatSize(viewModel.selectedSize))"
+        return "From \(appCount) \(appCount == 1 ? "app" : "apps") · about \(formatSize(viewModel.selectedSize))"
             + (hidden == 0 ? "" : " · \(hidden) selected \(hidden == 1 ? "language isn't" : "languages aren't") shown by your search")
     }
 

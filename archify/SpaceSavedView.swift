@@ -64,12 +64,12 @@ private struct SpaceSavedDetails: View {
                 row("Merged duplicates", spaceSaved.total(.mergedDuplicates))
                 row("Compressed folders", spaceSaved.total(.compressedFolders))
                 Divider()
-                row("Saved", spaceSaved.saved, emphasized: true)
+                row("Estimated savings", spaceSaved.saved, emphasized: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 row("Moved to the Trash", spaceSaved.total(.movedToTrash))
-                Text("Apps, leftovers, and installers still use space until you empty the Trash, so they aren't counted as saved.")
+                Text("Shared files and snapshots can reduce savings. Items in the Trash don't count as saved.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -153,7 +153,7 @@ struct LeftoversView: View {
                     .monospacedDigit()
                 Text(viewModel.selectedCount == 0
                      ? "Click items in the list to select them."
-                     : "\(viewModel.selectedCount) \(viewModel.selectedCount == 1 ? "item" : "items"). Space frees up when you empty the Trash.")
+                     : "\(viewModel.selectedCount) \(viewModel.selectedCount == 1 ? "item" : "items"). Space may free up when you empty the Trash.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

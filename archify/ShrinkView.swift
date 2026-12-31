@@ -295,7 +295,7 @@ final class DuplicatesViewModel: ObservableObject {
             title: "Move the other \(items.count == 1 ? "file" : "\(items.count.formatted()) files") to the Trash?",
             message: "“\(kept)” in \(SpaceFormat.location(keep.kept.path)) stays."
                 + (isRisky ? " Files that something may still need aren't selected." : "")
-                + " You can put files back until you empty the Trash. The space is free after that.",
+                + " You can put files back until you empty the Trash. Shared files may free little or no space.",
             actionTitle: "Move to Trash",
             items: items,
             appPaths: [],
@@ -538,7 +538,7 @@ struct DuplicatesView: View {
         return HStack(alignment: .top, spacing: 10) {
             Button { model.setSelected(group.id, !isSelected) } label: { ArchifySelectionMark(isSelected: isSelected) }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Merge \(group.copies.count.formatted()) \(group.copies.count == 1 ? "copy" : "copies") of \(group.name), frees \(FootprintFormat.size(group.savings))")
+                .accessibilityLabel("Merge \(group.copies.count.formatted()) \(group.copies.count == 1 ? "copy" : "copies") of \(group.name), could save \(FootprintFormat.size(group.savings))")
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
                 .padding(.top, 13)
             ArchifyDisclosure(isExpanded: Binding(
@@ -607,7 +607,7 @@ struct DuplicatesView: View {
         let selected = model.selected
         return HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(selected.isEmpty ? "Nothing selected" : "Frees \(FootprintFormat.size(selected.reduce(0) { $0 + $1.savings }))")
+                Text(selected.isEmpty ? "Nothing selected" : "Could save \(FootprintFormat.size(selected.reduce(0) { $0 + $1.savings }))")
                     .font(.headline)
                     .monospacedDigit()
                 Text(selected.isEmpty ? "Select the files you want to merge." : "No file is deleted.")
@@ -661,7 +661,7 @@ private struct KeepOnlyOneScreen: View {
         let shown = search.isEmpty ? choices : choices.filter { $0.id.abbreviatedPath.localizedCaseInsensitiveContains(search) }
         ArchifyReviewScreen(
             title: "Which “\(group.name)” do you want to keep?",
-            message: "These \(choices.count.formatted()) files are identical. Next, you choose which of the others go to the Trash. If an app, project or website uses a file from its folder, merge them instead.",
+            message: "These \(choices.count.formatted()) files look alike. Archify checks them again before moving any to the Trash. If an app, project or website uses a file from its folder, merge them instead.",
             back: back
         ) {
             VStack(alignment: .leading, spacing: 12) {

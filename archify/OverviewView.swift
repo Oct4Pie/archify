@@ -631,7 +631,7 @@ struct OverviewView: View {
                 text("Archify found no space to free in the places it could check.")
                     .padding(.top, 10)
             } else {
-                Text(isScanning ? "Found so far" : picked > 0 ? "You can free up" : "Archify found")
+                Text(isScanning ? "Found so far" : picked > 0 ? "Estimated savings" : "Archify found")
                     .font(.system(size: 17))
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(picked > 0 ? picked : total)
@@ -698,8 +698,8 @@ struct OverviewView: View {
         guard picked > 0 else {
             return all > 0 ? "You left everything out. Review it to pick something." : "Open a part to see what you can free."
         }
-        let when = later == 0 ? "You get this space right away."
-            : now == 0 ? "You get this space once you empty the Trash."
+        let when = later == 0 ? "Actual savings depend on shared files and snapshots."
+            : now == 0 ? "Emptying the Trash may free less if files share space."
             : "\(FootprintFormat.size(now)) now, \(FootprintFormat.size(later)) once you empty the Trash."
         if all > picked { return when + "\nYou left out \(FootprintFormat.size(all - picked))." }
         guard total > picked else { return when }
@@ -757,7 +757,7 @@ struct OverviewView: View {
         let shared = model.merged?.freed ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             if smaller + shared > 0 {
-                Text("You got back")
+                Text("Estimated savings")
                     .font(.system(size: 17))
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(smaller + shared)
@@ -1126,7 +1126,7 @@ private struct FreeUpReview: View {
         guard !chosen.isEmpty else { return "Check a part or single items to free their space." }
         let later = chosen.filter(\.isTrashed).reduce(0) { $0 + $1.size }
         var parts: [String] = []
-        if chosen.count > 1 { parts.append("One button frees all of it.") }
+        parts.append("Shared files and snapshots can reduce savings.")
         if later > 0 {
             parts.append("\(FootprintFormat.size(later)) goes to the Trash and uses space until you empty it.")
         }

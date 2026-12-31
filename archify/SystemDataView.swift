@@ -72,7 +72,7 @@ struct SystemDataView: View {
         if !report.hasVolumes {
             ArchifyNotice(
                 title: "Some of macOS is missing here",
-                message: "macOS didn't say how much all of its own parts use, so the total is too low.",
+                message: "macOS didn’t report the size of all its parts.",
                 kind: .info
             )
         }
@@ -94,8 +94,8 @@ struct SystemDataView: View {
             ArchifyNotice(title: "Time Machine keeps snapshots", message: snapshots(report).trimmingCharacters(in: .whitespaces), kind: .info)
         }
         ArchifyCard(
-            title: (report.isIncomplete || !report.hasVolumes ? "At least " : "") + "\(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) \(report.parts.count == 1 ? "part" : "parts")",
-            subtitle: "System Settings groups some of this under Applications, Developer, or Mail, so its numbers differ."
+            title: "About \(FootprintFormat.size(report.parts.reduce(0) { $0 + $1.size })) in \(report.parts.count) \(report.parts.count == 1 ? "part" : "parts")",
+            subtitle: "Copies can share space across folders. System Settings groups some files differently."
         ) {
             ArchifyRowList(data: report.parts) { row($0, largest: report.parts.first?.size ?? 1) }
         }

@@ -1793,7 +1793,7 @@ final class SpaceMapViewModel: ObservableObject {
         review = TrashReview(
             title: canMove ? "Move \(name) to the Trash?" : "\(isOne ? name : "These items") can't go to the Trash",
             message: canMove
-                ? "You can put \(isOne ? "it" : "them") back from the Trash in Finder. The space is free once you empty it."
+                ? "You can put \(isOne ? "it" : "them") back from the Trash in Finder. Shared files may free less space when you empty it."
                 : "Nothing was moved.",
             actionTitle: "Move to Trash",
             items: items,

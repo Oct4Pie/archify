@@ -560,6 +560,7 @@ struct OverviewView: View {
     private var total: UInt64 { model.known.reduce(0) { $0 + size($1) } }
 
     private var pyramid: some View {
+        let total = self.total
         let isWhole = phase == .idle || phase == .scanning || total == 0
         let layers = Part.allCases.map { part in
             ArchifyPyramid.Layer(
@@ -613,6 +614,7 @@ struct OverviewView: View {
     }
 
     private var results: some View {
+        let total = self.total
         let isScanning = phase == .scanning
         let current = isScanning ? nil : model.plan(batch, leftovers, duplicates)
         let sections = current?.sections(model.choice) ?? []
@@ -634,7 +636,7 @@ struct OverviewView: View {
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(picked > 0 ? picked : total)
                     .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: picked > 0 ? picked : total)
-                Text(isScanning ? " " : explanation(now: now, later: later, all: all))
+                Text(isScanning ? " " : explanation(now: now, later: later, all: all, total: total))
                     .font(.system(size: 14))
                     .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
@@ -691,7 +693,7 @@ struct OverviewView: View {
 
     /// When the space is free, and how much was found besides. That is open
     /// apps, large files, and what needs a closer look.
-    private func explanation(now: UInt64, later: UInt64, all: UInt64) -> String {
+    private func explanation(now: UInt64, later: UInt64, all: UInt64, total: UInt64) -> String {
         let picked = now + later
         guard picked > 0 else {
             return all > 0 ? "You left everything out. Review it to pick something." : "Open a part to see what you can free."
@@ -742,6 +744,7 @@ struct OverviewView: View {
     }
 
     private var done: some View {
+        let total = self.total
         let moved = model.trash.reduce(0) { $0 + $1.freed }
         let trashed = model.trash.flatMap(\.moved)
         let stuck = model.trash.flatMap(\.failed)

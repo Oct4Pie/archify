@@ -284,6 +284,18 @@ class UpdateConfigurationTests(unittest.TestCase):
         )
         self.assertIn('git diff --check "$BASE_SHA" HEAD', workflow)
 
+    def test_ci_limits_swift_tests_on_both_macs(self):
+        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        steps = workflow.split("- name: Swift tests")[1:]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            command = step.split("\n            test", 1)[0]
+            self.assertIn("-test-timeouts-enabled YES", command)
+            self.assertIn("-default-test-execution-time-allowance 180", command)
+            self.assertIn("-parallel-testing-enabled NO", command)
+
     def test_every_change_builds_the_whole_app(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"

@@ -83,6 +83,9 @@ jobs:
           xcodebuild \
             -project archify.xcodeproj \
             -scheme archifyTests \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -parallel-testing-enabled NO \
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
             MACOSX_DEPLOYMENT_TARGET=12.0 \
@@ -123,6 +126,9 @@ jobs:
           xcodebuild \
             -project archify.xcodeproj \
             -scheme archifyTests \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -parallel-testing-enabled NO \
             -configuration Debug \
             -destination 'platform=macOS,arch=x86_64' \
             ARCHS=x86_64 \

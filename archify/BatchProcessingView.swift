@@ -244,6 +244,7 @@ struct BatchProcessingView: View {
     }
 
     private func appListCard(_ shown: [(String, UInt64, UInt64)]) -> some View {
+        let scanned = batchProcessing.scannedByPath
         let biggest = Double(max(batchProcessing.appSizes.map(\.1).max() ?? 1, 1))
         let count = batchProcessing.appSizes.count
         return ArchifyCard(
@@ -294,8 +295,8 @@ struct BatchProcessingView: View {
                             app: app,
                             totalSize: listed.totalSize,
                             savableSize: listed.savableSize,
-                            breakdown: breakdown(for: app),
-                            parts: parts(of: listed, biggest: biggest),
+                            breakdown: breakdown(for: scanned[app]),
+                            parts: parts(of: listed, scanned: scanned[app], biggest: biggest),
                             update: batchProcessing.updatedApps.first { $0.path == app },
                             isSelected: batchProcessing.selectedApps.contains(app)
                         ) {
@@ -323,8 +324,7 @@ struct BatchProcessingView: View {
         }
     }
 
-    private func parts(of app: ListedApp, biggest: Double) -> [Double] {
-        let scanned = batchProcessing.scanned(app.path)
+    private func parts(of app: ListedApp, scanned: ScannedApp?, biggest: Double) -> [Double] {
         let code = batchProcessing.removesOtherArchitectures ? scanned?.thinSize ?? 0 : 0
         let compressing = app.savableSize - min(code, app.savableSize)
         return [app.totalSize - min(app.savableSize, app.totalSize), min(code, app.savableSize), compressing].map { Double($0) / biggest }
@@ -585,8 +585,8 @@ struct BatchProcessingView: View {
     }
 
     /// Where the savings come from.
-    private func breakdown(for app: String) -> String? {
-        guard let scanned = batchProcessing.scanned(app) else { return nil }
+    private func breakdown(for scanned: ScannedApp?) -> String? {
+        guard let scanned else { return nil }
         var parts: [String] = []
         if batchProcessing.removesOtherArchitectures, scanned.thinSize > 0 {
             parts.append("\(scanned.thinSize.humanReadableSize()) of code for other Macs")

@@ -102,8 +102,8 @@ class BatchProcessing: ObservableObject {
         notStartedApps = []
     }
 
-    func scanned(_ path: String) -> ScannedApp? {
-        scannedApps.first { $0.path == path }
+    var scannedByPath: [String: ScannedApp] {
+        Dictionary(scannedApps.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func isListed(_ app: ScannedApp) -> Bool {
@@ -317,9 +317,10 @@ class BatchProcessing: ObservableObject {
         let chosen = only ?? selectedApps
         // An app excluded in Settings since the scan is left alone.
         let excluded = Exclusions.shared.appIdentifiers
+        let scanned = scannedByPath
         let apps = appSizes.map(\.0)
             .filter { chosen.contains($0) && !Exclusions.isExcluded(applicationAt: $0, in: excluded) }
-            .compactMap(scanned)
+            .compactMap { scanned[$0] }
         return apps.isEmpty ? nil : Run(
             apps: apps, thins: removesOtherArchitectures, compresses: compressesFiles, architecture: systemArchitecture()
         )

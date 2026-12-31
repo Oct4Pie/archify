@@ -118,6 +118,7 @@ struct TrashPolicy {
         guard let parent = Self.realPath(url.deletingLastPathComponent().path) else {
             return .missing
         }
+        guard parent == url.deletingLastPathComponent().path else { return .outsideScannedFolders }
         if ImportantFolders.current.contains(parent == "/" ? "/" + name : parent + "/" + name) { return .importantFolder }
         let isApplication = applicationDirectories.contains(parent)
             && url.pathExtension.lowercased() == "app"

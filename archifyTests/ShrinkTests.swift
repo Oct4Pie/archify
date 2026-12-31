@@ -1603,6 +1603,17 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNil(cache.without([app]))
     }
 
+    func testContainerCacheLinkDoesNotOfferDocumentsForCleanup() throws {
+        try write("Documents/work", Self.random(1_200_000))
+        let folder = home + "/Library/Containers/org.example.editor/Data/Library"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let caches = folder + "/Caches"
+        XCTAssertEqual(symlink(home + "/Documents", caches), 0)
+        let scanner = AppCacheScanner(home: home, includesContainers: true, appPath: { _ in "/Applications/Editor.app" }, isRunning: { _ in false })
+        XCTAssertTrue(scanner.caches().isEmpty)
+        XCTAssertNotNil(TrashPolicy(allowedDirectories: [caches]).refusal(for: caches + "/work"))
+    }
+
     func testFindsCachesAppByApp() throws {
         let big = Self.random(1_200_000)
         try write("Library/Caches/com.example.app/data", big)

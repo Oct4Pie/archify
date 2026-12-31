@@ -35,10 +35,8 @@ struct ApplicationsView: View {
         .archifyActionBar(isShown: !viewModel.selectedItems.isEmpty && !viewModel.isScanning) {
             selectionBar
         }
-        .sheet(item: $review) { review in
-            TrashReviewSheet(review: review) { paths in
-                viewModel.moveToTrash(paths, review: review)
-            }
+        .archifyReview(item: $review) { shown in
+            TrashReviewScreen(review: shown, back: { review = nil }) { viewModel.moveToTrash($0, review: shown) }
         }
     }
 

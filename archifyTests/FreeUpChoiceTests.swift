@@ -13,6 +13,17 @@ final class FreeUpChoiceTests: XCTestCase {
         (ids ?? all).filter { choice.includes($0, in: 1) }
     }
 
+    func testKnowsWhetherAnythingIsLeftOut() {
+        var choice = FreeUpChoice<String>()
+        XCTAssertTrue(choice.isEverything)
+        choice.set("a", false, in: "apps", shown: ["a", "b"], all: ["a", "b"])
+        XCTAssertFalse(choice.isEverything)
+        choice.set("a", true, in: "apps", shown: ["a", "b"], all: ["a", "b"])
+        XCTAssertTrue(choice.isEverything)
+        choice.set("apps", false)
+        XCTAssertFalse(choice.isEverything)
+    }
+
     func testEverythingIsPickedAtFirst() {
         XCTAssertEqual(picked(FreeUpChoice()), all)
     }

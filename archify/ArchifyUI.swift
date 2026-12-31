@@ -764,6 +764,70 @@ extension View {
     }
 }
 
+/// A step that takes the whole page, such as choosing what goes. Its title
+/// and the bar with its one action stay put; the content gets the rest.
+struct ArchifyReviewScreen<Content: View, Bar: View>: View {
+    let title: String
+    let message: String
+    let back: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let bar: () -> Bar
+    @AccessibilityFocusState private var isTitleFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button(action: back) {
+                Label("Back", systemImage: "chevron.left")
+            }
+            .buttonStyle(.bordered)
+            .keyboardShortcut(.cancelAction)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.title.weight(.bold))
+                    .archifyWide()
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($isTitleFocused)
+                Text(message)
+                    .foregroundStyle(Color.primary.opacity(0.84))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            content()
+                .environment(\.archifyPageFills, true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .frame(maxWidth: ArchifyUI.contentWidth)
+        .padding(.horizontal, ArchifyUI.pagePadding)
+        .padding(.top, 20)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .archifyActionBar(bar)
+        .onAppear { isTitleFocused = true }
+    }
+}
+
+extension View {
+    /// Shows a review in place of the page. The page keeps its state
+    /// underneath, so Back returns to it as it was.
+    func archifyReview<Item: Identifiable, Screen: View>(
+        item: Binding<Item?>, @ViewBuilder screen: (Item) -> Screen
+    ) -> some View {
+        let isOpen = item.wrappedValue != nil
+        return opacity(isOpen ? 0 : 1)
+            .disabled(isOpen)
+            .allowsHitTesting(!isOpen)
+            .accessibilityHidden(isOpen)
+            .overlay {
+                if let item = item.wrappedValue { screen(item).id(item.id) }
+            }
+            // Another page was opened. What is listed may not hold later.
+            .onDisappear { if item.wrappedValue != nil { item.wrappedValue = nil } }
+    }
+}
+
 /// The checkbox that shows whether a list row is selected. `isMixed` shows
 /// a dash, for a row where only some of its parts are selected.
 struct ArchifySelectionMark: View {

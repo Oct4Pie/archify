@@ -111,8 +111,8 @@ struct SafetyCheckView: View {
                 results
             }
         }
-        .sheet(item: $model.review) { review in
-            TrashReviewSheet(review: review) { model.moveToTrash($0, review: review) }
+        .archifyReview(item: $model.review) { review in
+            TrashReviewScreen(review: review, back: { model.review = nil }) { model.moveToTrash($0, review: review) }
         }
     }
 

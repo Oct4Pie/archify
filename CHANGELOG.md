@@ -5,7 +5,8 @@
 ### Overview
 
 - Archify opens with Overview. One scan checks apps, caches and possible leftovers. With Full Disk Access it also checks for identical and large files. You choose what to change.
-- The big number is what Free Up will free, not everything the scan found. Before you start, you can leave out single items and show them in Finder.
+- The big number is what Free Up will free, not everything the scan found.
+- What to free up, uninstall or move to the Trash is chosen on a full page instead of a small pop-up. You can search the items to free up, leave out single ones and show them in Finder. One button frees everything you picked, and Archify remembers your choices until the next scan.
 - Every page has a new look, and the app has a new icon.
 
 ### Free space without deleting

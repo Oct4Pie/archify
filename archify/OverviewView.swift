@@ -57,6 +57,8 @@ final class OverviewModel: ObservableObject {
     @Published private(set) var optimized: BatchProcessing.RunResult?
     /// The parts the scan couldn't check.
     @Published private(set) var missed: Set<Part> = []
+    /// What the person left out of Free Up. It is kept until the next scan.
+    @Published var choice = FreeUpChoice<Part>()
     /// Tells this scan's answers from an earlier one's.
     private var run = UUID()
     @Published private(set) var space = DiskSpace.current()
@@ -93,6 +95,7 @@ final class OverviewModel: ObservableObject {
         cancellables = []
         run = UUID()
         let run = run
+        choice = .init()
         known = []
         missed = []
         trash = []
@@ -352,7 +355,7 @@ final class OverviewModel: ObservableObject {
                 }
             case .duplicates:
                 return duplicates(in: parts).map {
-                    Item(id: $0.id, name: $0.name, detail: "\($0.files.count) identical files, one in \(Self.folder($0.source.path))",
+                    Item(id: $0.id, name: $0.name, detail: "\($0.files.count.formatted()) identical files, one in \(Self.folder($0.source.path))",
                          paths: $0.files.map(\.path), shown: [$0.source.path], size: $0.savings)
                 }
             case .files: return []
@@ -366,7 +369,34 @@ final class OverviewModel: ObservableObject {
                                     detail: paths.count == 1 ? folder : "\(paths.count) items, one in \(folder)",
                                     paths: paths, shown: paths, size: entry.size)
                     }
-                }
+                }.sorted { $0.size > $1.size }
+            }
+        }
+
+        /// The parts Free Up works through.
+        static let parts: [Part] = [.apps, .duplicates, .developer, .leftovers]
+
+        /// One part of the review, as it is with everything else that is picked.
+        struct Section: Identifiable {
+            let part: Part
+            let items: [Item]
+            let picked: [Item]
+
+            var id: Part { part }
+            /// Whether it goes to the Trash, and frees space once that is empty.
+            var isTrashed: Bool { !Plan.kinds(of: part).isEmpty }
+            var size: UInt64 { picked.reduce(0) { $0 + $1.size } }
+        }
+
+        func sections(_ choice: FreeUpChoice<Part>) -> [Section] {
+            let offered = Set(Self.parts).subtracting(choice.skipped)
+            return Self.parts.compactMap { part in
+                // Leaving something out can add it to another part, so each is
+                // listed with what is picked in the others.
+                let others = without(choice.left.filter { $0.key != part })
+                let items = others.contents(part, in: offered.union([part]))
+                guard items.contains(where: { $0.size > 0 }) else { return nil }
+                return Section(part: part, items: items, picked: items.filter { choice.includes($0.id, in: part) })
             }
         }
 
@@ -503,8 +533,11 @@ struct OverviewView: View {
         .onChange(of: duplicates.savings) { _ in recountFiles() }
         // What Cleanup lists decides what of the rest counts twice.
         .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
-        .sheet(item: $plan) { plan in
-            FreeUpSheet(plan: plan) { model.free($0, $1, batch, leftovers, duplicates) }
+        .archifyReview(item: $plan) { shown in
+            FreeUpReview(plan: shown, choice: $model.choice, back: { plan = nil }) {
+                plan = nil
+                model.free($0, $1, batch, leftovers, duplicates)
+            }
         }
     }
 
@@ -585,10 +618,12 @@ struct OverviewView: View {
     private var results: some View {
         let isScanning = phase == .scanning
         let current = isScanning ? nil : model.plan(batch, leftovers, duplicates)
+        let sections = current?.sections(model.choice) ?? []
         // Sizes of what Free Up changes at once, and of what waits in the Trash.
-        let now = current.map { sum($0, [.apps, .duplicates]) } ?? 0
-        let later = current.map { sum($0, [.developer, .leftovers]) } ?? 0
+        let now = sum(sections.filter { !$0.isTrashed })
+        let later = sum(sections.filter(\.isTrashed))
         let picked = now + later
+        let all = model.choice.isEverything ? picked : sum(current?.sections(.init()) ?? [])
         return VStack(alignment: .leading, spacing: 0) {
             if !isScanning && total == 0 {
                 Text("Nothing to clear.")
@@ -602,7 +637,7 @@ struct OverviewView: View {
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(picked > 0 ? picked : total)
                     .animation(reducesMotion ? nil : .easeOut(duration: 0.5), value: picked > 0 ? picked : total)
-                Text(isScanning ? " " : explanation(now: now, later: later))
+                Text(isScanning ? " " : explanation(now: now, later: later, all: all))
                     .font(.system(size: 14))
                     .foregroundStyle(Color.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
@@ -636,8 +671,8 @@ struct OverviewView: View {
                     Button("Cancel") { model.cancelScan(batch, leftovers, storage, duplicates) }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    if picked > 0 {
-                        Button("Free Up \(FootprintFormat.size(picked))…") { plan = current }
+                    if !sections.isEmpty {
+                        Button("Review and Free Up") { plan = current }
                             .buttonStyle(ArchifyMainButtonStyle())
                             .keyboardShortcut(.defaultAction)
                             .disabled(batch.isBusy || leftovers.isBusy || duplicates.isBusy)
@@ -655,20 +690,21 @@ struct OverviewView: View {
         .onDisappear { focus = nil }
     }
 
-    private func sum(_ plan: OverviewModel.Plan, _ parts: [Part]) -> UInt64 {
-        parts.reduce(0) { $0 + plan.size($1, in: Set(FreeUpSheet.parts)) }
-    }
+    private func sum(_ sections: [OverviewModel.Plan.Section]) -> UInt64 { sections.reduce(0) { $0 + $1.size } }
 
     /// When the space is free, and how much was found besides. That is open
     /// apps, large files, and what needs a closer look.
-    private func explanation(now: UInt64, later: UInt64) -> String {
+    private func explanation(now: UInt64, later: UInt64, all: UInt64) -> String {
         let picked = now + later
-        guard picked > 0 else { return "Open a part to see what you can free." }
+        guard picked > 0 else {
+            return all > 0 ? "You left everything out. Review it to pick something." : "Open a part to see what you can free."
+        }
         let when = later == 0 ? "You get this space right away."
             : now == 0 ? "You get this space once you empty the Trash."
-            : "\(FootprintFormat.size(now)) right away, and \(FootprintFormat.size(later)) once you empty the Trash."
+            : "\(FootprintFormat.size(now)) now, \(FootprintFormat.size(later)) once you empty the Trash."
+        if all > picked { return when + "\nYou left out \(FootprintFormat.size(all - picked))." }
         guard total > picked else { return when }
-        return when + "\nArchify found \(FootprintFormat.size(total)) in all. Open a part to look through the rest."
+        return when + "\nArchify found \(FootprintFormat.size(total)) in all. Open a part for the rest."
     }
 
     private var progressText: String {
@@ -794,7 +830,7 @@ struct OverviewView: View {
             if model.missed.contains(part) { return model.skippedFiles ? "Needs Full Disk Access" : "Couldn’t be checked" }
             return phase == .scanning ? "Checking…" : "Not checked"
         }
-        func count(_ number: Int, _ one: String, _ many: String) -> String { number == 1 ? "1 \(one)" : "\(number) \(many)" }
+        func count(_ number: Int, _ one: String, _ many: String) -> String { number == 1 ? "1 \(one)" : "\(number.formatted()) \(many)" }
         switch part {
         case .duplicates:
             let found = duplicates.groups.isEmpty ? "None to merge" : count(duplicates.groups.count, "file has copies", "files have copies")
@@ -883,124 +919,76 @@ private struct OverviewRow: View {
     }
 }
 
-/// Says what is about to happen, part by part, before anything does.
-private struct FreeUpSheet: View {
+/// Says what is about to happen, part by part, before anything does. One
+/// button frees what is picked in all of them.
+private struct FreeUpReview: View {
     typealias Part = OverviewModel.Part
-    static let parts: [Part] = [.apps, .duplicates, .developer, .leftovers]
+    typealias Section = OverviewModel.Plan.Section
 
     let plan: OverviewModel.Plan
+    @Binding var choice: FreeUpChoice<Part>
+    let back: () -> Void
     let start: (OverviewModel.Plan, Set<Part>) -> Void
-    @State private var choice = FreeUpChoice<Part>()
-    @State private var expanded: Part?
-    @Environment(\.dismiss) private var dismiss
-
-    /// One part of the list, as it is with everything else that is picked.
-    private struct Section {
-        let part: Part
-        let items: [OverviewModel.Plan.Item]
-        let picked: [OverviewModel.Plan.Item]
-        let isSkipped: Bool
-
-        /// A skipped part shows what it would free.
-        var size: UInt64 { (isSkipped ? items : picked).reduce(0) { $0 + $1.size } }
-    }
-
-    private var sections: [Section] {
-        let offered = Set(Self.parts).subtracting(choice.skipped)
-        return Self.parts.compactMap { part in
-            // Leaving something out can add it to another part, so each is
-            // listed with what is picked in the others.
-            let others = plan.without(choice.left.filter { $0.key != part })
-            let items = others.contents(part, in: offered.union([part]))
-            guard items.contains(where: { $0.size > 0 }) else { return nil }
-            return Section(part: part, items: items, picked: items.filter { choice.includes($0.id, in: part) }, isSkipped: choice.skipped.contains(part))
-        }
-    }
+    @State private var opened: Part?
+    @State private var search = ""
 
     var body: some View {
-        let sections = sections, chosen = sections.filter { !$0.picked.isEmpty }
-        let later = chosen.filter { [.developer, .leftovers].contains($0.part) }.reduce(0) { $0 + $1.size }
-        VStack(alignment: .leading, spacing: 18) {
-            Text(chosen.isEmpty ? "Nothing is picked" : "Free up \(FootprintFormat.size(chosen.reduce(0) { $0 + $1.size }))?")
-                .font(.title2.weight(.bold))
-                .archifyWide()
-            ForEach(sections, id: \.part, content: row)
-            Text(note(later: later))
-                .font(.subheadline)
-                .foregroundStyle(Color.primary.opacity(0.78))
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Free Up Space") {
-                    dismiss()
-                    start(plan.without(choice.left), Set(chosen.map(\.part)))
+        let sections = plan.sections(choice), chosen = sections.filter { !$0.picked.isEmpty }
+        ArchifyReviewScreen(
+            title: "Choose what to free up",
+            message: "Uncheck what you want to leave alone. Archify remembers your choices until the next scan.",
+            back: back
+        ) {
+            HStack(alignment: .top, spacing: 20) {
+                let open = sections.first { $0.part == opened } ?? sections.first
+                VStack(spacing: 4) {
+                    ForEach(sections) { partRow($0, isOpen: $0.part == open?.part) }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(chosen.isEmpty)
+                .frame(minWidth: 224, idealWidth: 270, maxWidth: 270)
+                if let open { contents(open) }
             }
-            .controlSize(.large)
+        } bar: {
+            bar(chosen)
         }
-        .padding(24)
-        .frame(width: 520)
-        .background(ArchifyBarBackground())
     }
 
-    private func note(later: UInt64) -> String {
-        var parts: [String] = []
-        if later > 0 {
-            parts.append("\(FootprintFormat.size(later)) goes to the Trash. You can put it back until you empty the Trash, and it uses space until then.")
-        }
-        if plan.leftOut > 0 {
-            parts.append(plan.leftOut == 1
-                ? "1 thing you picked on the Cleanup page isn't included, as it needs a closer look there."
-                : "\(plan.leftOut) things you picked on the Cleanup page aren't included, as they need a closer look there.")
-        }
-        parts.append("Close apps that might use these files before you start.")
-        return parts.joined(separator: " ")
-    }
+    // MARK: Parts
 
-    private func row(_ section: Section) -> some View {
+    private func partRow(_ section: Section, isOpen: Bool) -> some View {
         let part = section.part, count = section.items.count, picked = section.picked.count
-        return HStack(alignment: .top, spacing: 8) {
+        return HStack(spacing: 8) {
             partToggle(section)
                 .labelsHidden()
-                .accessibilityLabel(title(section))
                 .accessibilityValue(picked == count ? "Picked" : picked == 0 ? "Left out" : "\(picked) of \(count) picked")
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(title(section)).font(.body.weight(.medium))
-                    Spacer(minLength: 0)
-                    Text(FootprintFormat.size(section.size))
-                        .monospacedDigit()
-                        .fixedSize()
-                }
-                Text(detail(part))
+            Button {
+                opened = part
+                search = ""
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(part.title)
+                        .font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Text(picked == 0 ? "Left out" : picked < count ? "\(picked.formatted()) of \(count.formatted()) items"
+                             : count == 1 ? "1 item" : "All \(count.formatted()) items")
+                            .foregroundStyle(Color.primary.opacity(0.78))
+                        Spacer(minLength: 0)
+                        // A part that is left out shows what it would free.
+                        Text(FootprintFormat.size((picked == 0 ? section.items : section.picked).reduce(0) { $0 + $1.size }))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.primary.opacity(picked == 0 ? 0.6 : 1))
+                    }
                     .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.78))
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Button(expanded == part ? "Hide List" : count == 1 ? "Show What It Is" : "Choose From All \(count)") {
-                        expanded = expanded == part ? nil : part
-                    }
-                    .buttonStyle(.link)
-                    if picked > 0, picked < count {
-                        Text("\(picked) of \(count) picked").foregroundStyle(Color.primary.opacity(0.78))
-                    }
+                    .lineLimit(1)
                 }
-                .font(.subheadline)
-                if expanded == part {
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            ForEach(section.items) { itemRow($0, in: section) }
-                        }
-                        .padding(.trailing, 8)
-                    }
-                    .frame(maxHeight: 160)
-                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isOpen ? .isSelected : [])
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(isOpen ? 0.1 : 0)))
     }
 
     @ViewBuilder
@@ -1010,27 +998,58 @@ private struct FreeUpSheet: View {
             // Differing sources draw a dash.
             Toggle(sources: [isAll, !section.picked.isEmpty].map { isOn in
                 Binding(get: { isOn }, set: { choice.set(section.part, $0) })
-            }, isOn: \.self) { Text(title(section)) }
+            }, isOn: \.self) { Text(section.part.title) }
         } else {
-            Toggle(title(section), isOn: Binding(get: { !section.picked.isEmpty }, set: { choice.set(section.part, $0) }))
+            Toggle(section.part.title, isOn: Binding(get: { !section.picked.isEmpty }, set: { choice.set(section.part, $0) }))
         }
     }
 
+    // MARK: The part that is open
+
+    private func contents(_ section: Section) -> some View {
+        let shown = search.isEmpty ? section.items : section.items.filter { item in
+            item.name.localizedCaseInsensitiveContains(search) || item.paths.contains { $0.localizedCaseInsensitiveContains(search) }
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title(section)).font(.headline)
+                Text(detail(section.part))
+                    .font(.subheadline)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if section.items.count > 8 {
+                ArchifySearchField(placeholder: "Search these items", text: $search)
+            }
+            if shown.isEmpty {
+                Text("Nothing here matches “\(search)”.")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+            } else {
+                ArchifyRowList(data: shown, fills: true) { itemRow($0, in: section) }
+                    // A short list ends below its last row.
+                    .frame(maxHeight: max(CGFloat(shown.count) * 60 + 12, 120))
+                    // Another part starts at its top.
+                    .id(section.part)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func itemRow(_ item: OverviewModel.Plan.Item, in section: Section) -> some View {
-        HStack(spacing: 8) {
-            Toggle(item.name, isOn: Binding(
+        HStack(spacing: 10) {
+            Toggle("\(item.name), \(FootprintFormat.size(item.size))", isOn: Binding(
                 get: { choice.includes(item.id, in: section.part) },
                 set: { choice.set(item.id, $0, in: section.part, shown: section.items.map(\.id), all: plan.allIDs(section.part)) }
             ))
             .labelsHidden()
-            .accessibilityLabel("\(item.name), \(FootprintFormat.size(item.size))")
             .accessibilityHint(item.detail)
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.shown.first ?? ""))
                 .resizable()
-                .frame(width: 18, height: 18)
+                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(item.name).font(.subheadline)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name)
                 Text(item.detail)
                     .font(.caption)
                     .foregroundStyle(Color.primary.opacity(0.78))
@@ -1040,7 +1059,6 @@ private struct FreeUpSheet: View {
             .help(item.paths.prefix(12).joined(separator: "\n") + (item.paths.count > 12 ? "\nand \(item.paths.count - 12) more" : ""))
             Spacer(minLength: 8)
             Text(FootprintFormat.size(item.size))
-                .font(.subheadline)
                 .monospacedDigit()
                 .fixedSize()
             Button {
@@ -1052,9 +1070,53 @@ private struct FreeUpSheet: View {
             .help("Show in Finder")
             .accessibilityLabel("Show \(item.name) in Finder")
         }
+        .padding(.vertical, 6)
     }
 
-    private func title(_ section: Section) -> String {
+    // MARK: The one button
+
+    private func bar(_ chosen: [Section]) -> some View {
+        let size = chosen.reduce(0) { $0 + $1.size }
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(chosen.isEmpty ? "Nothing is picked"
+                     : "\(FootprintFormat.size(size)) picked" + (chosen.count == 1 ? "" : " in \(chosen.count) parts"))
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(note(chosen))
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            // Not the default button: Return in the search field would press it.
+            Button(chosen.isEmpty ? "Free Up Space" : "Free Up \(FootprintFormat.size(size))") {
+                start(plan.without(choice.left), Set(chosen.map(\.part)))
+            }
+            .buttonStyle(ArchifyMainButtonStyle())
+            .fixedSize()
+            .disabled(chosen.isEmpty)
+        }
+    }
+
+    private func note(_ chosen: [Section]) -> String {
+        guard !chosen.isEmpty else { return "Check a part or single items to free their space." }
+        let later = chosen.filter(\.isTrashed).reduce(0) { $0 + $1.size }
+        var parts: [String] = []
+        if chosen.count > 1 { parts.append("One button frees all of it.") }
+        if later > 0 {
+            parts.append("\(FootprintFormat.size(later)) goes to the Trash and uses space until you empty it.")
+        }
+        if plan.leftOut > 0 {
+            parts.append(plan.leftOut == 1
+                ? "1 thing you picked on the Cleanup page isn't included, as it needs a closer look there."
+                : "\(plan.leftOut) things you picked on the Cleanup page aren't included, as they need a closer look there.")
+        }
+        parts.append("Close apps that might use these files first.")
+        return parts.joined(separator: " ")
+    }
+
+    private func title(_ section: OverviewModel.Plan.Section) -> String {
         let count = section.items.count, picked = section.picked.count
         switch section.part {
         case .apps:

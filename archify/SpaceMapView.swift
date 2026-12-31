@@ -119,8 +119,8 @@ struct SpaceMapView: View {
                 }
             }
         }
-        .sheet(item: $viewModel.review) { review in
-            TrashReviewSheet(review: review) { viewModel.moveToTrash($0, review: review) }
+        .archifyReview(item: $viewModel.review) { review in
+            TrashReviewScreen(review: review, back: { viewModel.review = nil }) { viewModel.moveToTrash($0, review: review) }
         }
     }
 

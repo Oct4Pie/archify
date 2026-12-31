@@ -283,15 +283,17 @@ enum TrashAction {
     }
 }
 
-struct TrashReviewSheet: View {
+/// Lists what would move to the Trash, to pick from.
+struct TrashReviewScreen: View {
     let review: TrashReview
+    let back: () -> Void
     let onConfirm: ([String]) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String>
     @State private var isAskingAgain = false
 
-    init(review: TrashReview, onConfirm: @escaping ([String]) -> Void) {
+    init(review: TrashReview, back: @escaping () -> Void, onConfirm: @escaping ([String]) -> Void) {
         self.review = review
+        self.back = back
         self.onConfirm = onConfirm
         _selection = State(initialValue: Set(
             review.items.filter { $0.isPreselected && $0.refusal == nil }.map(\.path)
@@ -308,6 +310,14 @@ struct TrashReviewSheet: View {
         return review.items.first { $0.path.lowercased().hasSuffix(".app") && using.contains($0.path) && !selection.contains($0.path) }
     }
 
+    /// Roughly how tall all the rows are. Notes take a line of their own.
+    private var listHeight: CGFloat {
+        review.items.reduce(12) { height, item in
+            let lines = (item.refusal != nil || item.warning != nil ? 1 : 0) + (item.refusal == nil && item.note != nil ? 1 : 0)
+            return height + 60 + CGFloat(lines) * 18
+        }
+    }
+
     private var movable: [String] { review.items.filter { $0.refusal == nil }.map(\.path) }
 
     private var selectedSize: UInt64 {
@@ -315,67 +325,51 @@ struct TrashReviewSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(review.title)
-                    .font(.title3.weight(.semibold))
-                Text(review.message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !openApps.isEmpty {
-                ArchifyNotice(
-                    title: "Archify will ask \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: openApps))) to quit",
-                    message: "If any apps stay open, nothing moves.",
-                    kind: .warning
-                )
-            }
-
-            if let app = keptApp {
-                ArchifyNotice(
-                    title: "“\(app.title)” stays",
-                    message: app.refusal == nil
-                        ? "You didn't select the app, only its data. It may lose settings or documents, or stop working."
-                        : "Archify can't move the app, so only the data you select goes. The app may lose settings or documents, or stop working.",
-                    kind: .warning
-                )
-            }
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(review.items) { item in
-                        row(for: item)
-                        Divider()
-                    }
+        ArchifyReviewScreen(title: review.title, message: review.message, back: back) {
+            VStack(alignment: .leading, spacing: 14) {
+                if !openApps.isEmpty {
+                    ArchifyNotice(
+                        title: "Archify will ask \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: openApps))) to quit",
+                        message: "If any apps stay open, nothing moves.",
+                        kind: .warning
+                    )
                 }
-            }
-            .frame(minHeight: 160, maxHeight: 340)
 
-            HStack {
-                Text("\(selection.count) selected · \(FootprintFormat.size(selectedSize))")
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                if let app = keptApp {
+                    ArchifyNotice(
+                        title: "“\(app.title)” stays",
+                        message: app.refusal == nil
+                            ? "You didn't select the app, only its data. It may lose settings or documents, or stop working."
+                            : "Archify can't move the app, so only the data you select goes. The app may lose settings or documents, or stop working.",
+                        kind: .warning
+                    )
+                }
+
+                // A short list ends below its last row.
+                ArchifyRowList(data: review.items, fills: true) { row(for: $0) }
+                    .frame(maxHeight: max(listHeight, 120))
+            }
+        } bar: {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(selection.isEmpty ? "Nothing is selected" : "\(FootprintFormat.size(selectedSize)) selected")
+                        .font(.headline)
+                    Text("\(selection.count.formatted()) of \(review.items.count.formatted()) items")
+                        .font(.caption)
+                        .foregroundStyle(Color.primary.opacity(0.78))
+                }
+                .monospacedDigit()
                 if selection.count < movable.count {
                     Button("Select All") { selection = Set(movable) }
-                        .controlSize(.small)
                 }
-                Spacer()
-                Button("Cancel", role: .cancel) {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
                 Button(openApps.isEmpty ? review.actionTitle : "Quit and \(review.actionTitle)") {
                     if risky.isEmpty { confirm() } else { isAskingAgain = true }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ArchifyMainButtonStyle())
                 .disabled(selection.isEmpty)
             }
         }
-        .padding(22)
-        .frame(minWidth: 600, idealWidth: 600, maxWidth: 900)
         .alert(
             risky.count == 1 ? "Are you sure you want to move “\(risky[0].title)” to the Trash?" : "Are you sure you want to move these to the Trash?",
             isPresented: $isAskingAgain
@@ -401,7 +395,7 @@ struct TrashReviewSheet: View {
 
     private func confirm() {
         let paths = review.items.map(\.path).filter(selection.contains)
-        dismiss()
+        back()
         onConfirm(paths)
     }
 
@@ -420,17 +414,16 @@ struct TrashReviewSheet: View {
 
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.path))
                 .resizable()
-                .frame(width: 20, height: 20)
+                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
-                    .font(.subheadline)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(item.detail)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let message = item.refusal?.message ?? item.warning {
@@ -441,7 +434,7 @@ struct TrashReviewSheet: View {
                 if item.refusal == nil, let note = item.note {
                     Text(note)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.78))
                 }
             }
             .help(item.path)
@@ -449,9 +442,7 @@ struct TrashReviewSheet: View {
             Spacer(minLength: 8)
 
             Text(item.size.map(FootprintFormat.size) ?? "No access")
-                .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
 
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])

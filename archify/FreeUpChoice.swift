@@ -10,6 +10,8 @@ struct FreeUpChoice<Part: Hashable> {
     private(set) var skipped: Set<Part> = []
     private(set) var left: [Part: Set<String>] = [:]
 
+    var isEverything: Bool { skipped.isEmpty && left.values.allSatisfy(\.isEmpty) }
+
     func includes(_ id: String, in part: Part) -> Bool {
         !skipped.contains(part) && left[part]?.contains(id) != true
     }

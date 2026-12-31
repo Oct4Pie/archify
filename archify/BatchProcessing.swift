@@ -311,6 +311,7 @@ class BatchProcessing: ObservableObject {
         var changed = 0
         var failed = 0
         var partial = 0
+        var stopped = false
     }
 
     /// Nil when there is nothing to do.
@@ -518,7 +519,7 @@ class BatchProcessing: ObservableObject {
         offerFullDiskAccessRetryIfNeeded(run)
         completion?(RunResult(
             saved: totalSavedSpace, changed: savedSpaces.values.filter { $0 > 0 }.count,
-            failed: failedApps.count, partial: partialApps.count
+            failed: failedApps.count, partial: partialApps.count, stopped: !notStartedApps.isEmpty
         ))
     }
 

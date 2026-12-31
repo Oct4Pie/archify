@@ -775,6 +775,9 @@ struct OverviewView: View {
                     .foregroundStyle(Color.primary.opacity(0.78))
                 if moved > 0 { ArchifyBigSize(moved) }
             }
+            if apps.stopped || model.merged?.wasCanceled == true || model.trash.contains(where: \.wasCanceled) {
+                text("You stopped before the end. Some items were left out.").padding(.top, 8)
+            }
             if moved > 0 {
                 text("\(FootprintFormat.size(moved)) is in the Trash. It still uses space until you empty the Trash.")
                     .padding(.top, 8)

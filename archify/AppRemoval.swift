@@ -275,7 +275,11 @@ struct ReviewedItem: Equatable {
 
     /// The same folder it was. Files such as settings change all the time, so
     /// for one of those, what it is now.
-    func updated(_ path: String) -> ReviewedItem? { isFolder ? self : ReviewedItem(path: path) }
+    func updated(_ path: String) -> ReviewedItem? {
+        if isFolder { return self }
+        guard let current = ReviewedItem(path: path), !current.isFolder else { return nil }
+        return current
+    }
 
     static func all(_ paths: [String]) -> [String: ReviewedItem] {
         Dictionary(paths.compactMap { path in ReviewedItem(path: path).map { (path, $0) } }, uniquingKeysWith: { first, _ in first })

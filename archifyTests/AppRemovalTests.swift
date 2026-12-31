@@ -185,6 +185,19 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertEqual(LaunchControl.isLoaded("test", query: { _ in 113 }), false)
     }
 
+    func testRefreshingASettingsFileNeverPicksAReplacementFolder() throws {
+        let url = caches.appendingPathComponent("com.example.Tool.plist")
+        try Data("old".utf8).write(to: url)
+        let file = try XCTUnwrap(ReviewedItem(path: url.path))
+        try Data("new settings".utf8).write(to: url, options: .atomic)
+        XCTAssertTrue(try XCTUnwrap(file.updated(url.path)).matches(url.path))
+
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        try Data("draft".utf8).write(to: url.appendingPathComponent("Draft.txt"))
+        XCTAssertNil(file.updated(url.path))
+    }
+
     func testOnlyTheItemThatWasReviewedMoves() throws {
         let manager = RecordingFileManager()
         var paths: [String: String] = [:]

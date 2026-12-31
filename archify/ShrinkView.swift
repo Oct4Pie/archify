@@ -721,6 +721,7 @@ private struct KeepOnlyOneScreen: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isPreparing)
             .help(choice.id)
             .accessibilityLabel("Keep \(choice.name), \(choice.detail)")
             .accessibilityValue(isChosen ? "Selected" : "Not selected")

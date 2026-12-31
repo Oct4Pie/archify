@@ -393,7 +393,7 @@ struct DuplicatesView: View {
                 title: "\(FootprintFormat.size(model.savings)) in identical files",
                 subtitle: "\(model.groups.count.formatted()) \(model.groups.count == 1 ? "file has" : "files have") copies. Your Library, apps, and folders Archify knows are synced aren't included."
             ) {
-                ArchifyRowList(data: model.groups, fills: true) { row($0) }
+                ArchifyRowList(data: model.groups, fills: true, isFixed: true) { row($0) }
             }
         }
     }
@@ -708,7 +708,7 @@ struct FoldersView: View {
                 title: "About \(FootprintFormat.size(model.savings)) to gain",
                 subtitle: "Based on a sample of files. Actual savings may differ. Your Library, apps, and folders Archify knows are synced aren't included."
             ) {
-                ArchifyRowList(data: model.folders, fills: true) { row($0) }
+                ArchifyRowList(data: model.folders, fills: true, isFixed: true) { row($0) }
             }
         }
     }

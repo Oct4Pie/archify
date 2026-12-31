@@ -205,7 +205,7 @@ struct LeftoversView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                    ArchifyRowList(data: viewModel.leftovers, fills: true) { group in
+                    ArchifyRowList(data: viewModel.leftovers, fills: true, isFixed: true) { group in
                         leftoverRow(group)
                     }
                 }
@@ -283,7 +283,7 @@ struct LeftoversView: View {
             } else if viewModel.installers.isEmpty {
                 ArchifyEmptyState(title: "No installers found", message: "Downloads and the Desktop have no disk images or installer packages.", systemImage: "checkmark.circle")
             } else {
-                ArchifyRowList(data: viewModel.installers, fills: true) { installer in
+                ArchifyRowList(data: viewModel.installers, fills: true, isFixed: true) { installer in
                     installerRow(installer)
                 }
             }
@@ -339,7 +339,7 @@ struct LeftoversView: View {
             if viewModel.developerFiles.isEmpty {
                 ArchifyEmptyState(title: "No developer files found", message: "Archify found no matches in the folders it could check.", systemImage: "checkmark.circle")
             } else {
-                ArchifyRowList(data: viewModel.developerFiles, fills: true) { file in
+                ArchifyRowList(data: viewModel.developerFiles, fills: true, isFixed: true) { file in
                     developerRow(file)
                 }
             }
@@ -395,7 +395,7 @@ struct LeftoversView: View {
             if viewModel.caches.isEmpty {
                 ArchifyEmptyState(title: "No caches found", message: "Archify found no matching groups of 1 MB or more.", systemImage: "checkmark.circle")
             } else {
-                ArchifyRowList(data: viewModel.caches, fills: true) { cacheRow($0) }
+                ArchifyRowList(data: viewModel.caches, fills: true, isFixed: true) { cacheRow($0) }
             }
         }
     }

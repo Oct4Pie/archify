@@ -295,7 +295,7 @@ struct LanguageCleanerView: View {
                             .buttonStyle(.bordered)
                             .disabled(filteredAffectedApps.allSatisfy { viewModel.excludedApps.contains($0.id) })
                         }
-                        ArchifyRowList(data: filteredAffectedApps, maxHeight: 320) { app in
+                        ArchifyRowList(data: filteredAffectedApps, maxHeight: 320, isFixed: true) { app in
                             AppRemovalRow(
                                 app: app,
                                 isIncluded: !viewModel.excludedApps.contains(app.id),

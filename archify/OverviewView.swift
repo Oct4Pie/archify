@@ -928,9 +928,25 @@ private struct FreeUpReview: View {
     let start: (OverviewModel.Plan, Set<Part>) -> Void
     @State private var opened: Part?
     @State private var search = ""
+    @State private var worked = Worked()
+
+    /// The parts as they were last worked out. Opening another part or
+    /// searching doesn't change them, and thousands of files take a moment.
+    private final class Worked {
+        var choice: FreeUpChoice<Part>?
+        var sections: [Section] = []
+    }
+
+    private var sections: [Section] {
+        if worked.choice != choice {
+            worked.sections = plan.sections(choice)
+            worked.choice = choice
+        }
+        return worked.sections
+    }
 
     var body: some View {
-        let sections = plan.sections(choice), chosen = sections.filter { !$0.picked.isEmpty }
+        let sections = sections, chosen = sections.filter { !$0.picked.isEmpty }
         ArchifyReviewScreen(
             title: "Choose what to free up",
             message: "Uncheck what you want to leave alone. Archify remembers your choices until the next scan.",
@@ -1023,9 +1039,9 @@ private struct FreeUpReview: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.primary.opacity(0.78))
             } else {
-                ArchifyRowList(data: shown, fills: true) { itemRow($0, in: section) }
+                ArchifyRowList(data: shown, fills: true, isFixed: true) { itemRow($0, in: section) }
                     // A short list ends below its last row.
-                    .frame(maxHeight: max(CGFloat(shown.count) * 60 + 12, 120))
+                    .frame(maxHeight: max(CGFloat(shown.count) * 52 + 8, 120))
                     // Another part starts at its top.
                     .id(section.part)
             }
@@ -1067,7 +1083,7 @@ private struct FreeUpReview: View {
             .help("Show in Finder")
             .accessibilityLabel("Show \(item.name) in Finder")
         }
-        .padding(.vertical, 6)
+        .frame(height: 52)
     }
 
     // MARK: The one button

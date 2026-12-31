@@ -314,7 +314,7 @@ struct TrashReviewScreen: View {
     private var listHeight: CGFloat {
         review.items.reduce(12) { height, item in
             let lines = (item.refusal != nil || item.warning != nil ? 1 : 0) + (item.refusal == nil && item.note != nil ? 1 : 0)
-            return height + 60 + CGFloat(lines) * 18
+            return height + 54 + CGFloat(lines) * 18
         }
     }
 
@@ -346,7 +346,7 @@ struct TrashReviewScreen: View {
                 }
 
                 // A short list ends below its last row.
-                ArchifyRowList(data: review.items, fills: true) { row(for: $0) }
+                ArchifyRowList(data: review.items, fills: true, isFixed: true) { row(for: $0) }
                     .frame(maxHeight: max(listHeight, 120))
             }
         } bar: {

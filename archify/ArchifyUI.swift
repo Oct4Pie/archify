@@ -684,6 +684,10 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
     var fills = false
     /// Roughly how tall each row is, to size a short list's box.
     var rowHeight: CGFloat = 46
+    /// The rows don't come and go by themselves, so only those in view are
+    /// made. A native list first prepares all of them, which takes half a
+    /// second for a few thousand.
+    var isFixed = false
     @ViewBuilder let row: (Data.Element) -> Row
     @Environment(\.archifyPageFills) private var pageFills
 
@@ -727,7 +731,28 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
 
     /// A native list, which keeps its scroll position steady while rows
     /// change.
+    @ViewBuilder
     private var scrollingList: some View {
+        if isFixed { fixedList } else { nativeList }
+    }
+
+    private var fixedList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(data) { element in
+                    row(element)
+                        .padding(.horizontal, 14)
+                        .overlay(alignment: .bottom) {
+                            if element.id != data.last?.id { Divider().padding(.horizontal, 14) }
+                        }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .background(Color.primary.opacity(0.03))
+    }
+
+    private var nativeList: some View {
         List {
             ForEach(data) { element in
                 if #available(macOS 13, *) {

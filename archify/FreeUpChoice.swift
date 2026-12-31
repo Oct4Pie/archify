@@ -6,7 +6,7 @@
 import Foundation
 
 /// What the person leaves out of Free Up: whole parts, and single things.
-struct FreeUpChoice<Part: Hashable> {
+struct FreeUpChoice<Part: Hashable>: Equatable {
     private(set) var skipped: Set<Part> = []
     private(set) var left: [Part: Set<String>] = [:]
 
@@ -25,15 +25,15 @@ struct FreeUpChoice<Part: Hashable> {
     ///   - shown: What the part lists now.
     ///   - all: Everything the part could list. What another part already
     ///     moves isn't shown, and must not come back picked.
-    mutating func set(_ id: String, _ isOn: Bool, in part: Part, shown: [String], all: [String]) {
+    mutating func set(_ id: String, _ isOn: Bool, in part: Part, shown: @autoclosure () -> [String], all: @autoclosure () -> [String]) {
         if isOn, skipped.contains(part) {
             skipped.remove(part)
-            left[part] = Set(all).subtracting([id])
+            left[part] = Set(all()).subtracting([id])
         } else if isOn {
             left[part]?.remove(id)
         } else {
             left[part, default: []].insert(id)
-            if !shown.contains(where: { includes($0, in: part) }) { set(part, false) }
+            if !shown().contains(where: { includes($0, in: part) }) { set(part, false) }
         }
     }
 }

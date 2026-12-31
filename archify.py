@@ -2239,7 +2239,7 @@ def report_dry_run(app_dirs, args):
             "before compression."
         )
     Log.append("Dry run: no app was copied or changed.")
-    if args.log_file:
+    if args.log_file and Log.log_file is not None:
         Log.append(f"Only the log was written: {args.log_file}")
     return exit_status
 

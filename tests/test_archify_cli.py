@@ -1085,6 +1085,14 @@ class ArchifyCLITests(unittest.TestCase):
             self.assertIsNone(archify.Log.log_file)
             output.assert_any_call("Next app")
 
+    def test_dry_run_does_not_claim_a_failed_log_was_saved(self):
+        log = mock.Mock()
+        log.flush.side_effect = OSError("disk full")
+        args = mock.Mock(log_file="test.log")
+        with mock.patch.object(archify.Log, "log_file", log), mock.patch("builtins.print") as output:
+            archify.report_dry_run([], args)
+            self.assertNotIn("Only the log was written", str(output.call_args_list))
+
     def test_reports_a_signature_that_was_not_valid_before(self):
         app = self.make_signed_app()
         output = self.make_output()

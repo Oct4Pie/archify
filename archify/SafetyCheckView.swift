@@ -16,8 +16,6 @@ final class SafetyCheckViewModel: ObservableObject {
     @Published private(set) var isRemoving = false
     @Published private(set) var lastSummary: TrashSummary?
     @Published var review: TrashReview?
-    /// The files as they were when they were checked.
-    private var reviewed: [String: ReviewedItem] = [:]
 
     func items(_ level: SafetyItem.Level) -> [SafetyItem] { items.filter { $0.level == level } }
 
@@ -27,12 +25,10 @@ final class SafetyCheckViewModel: ObservableObject {
         lastSummary = nil
         DispatchQueue.global(qos: .userInitiated).async {
             let items = SafetyScanner().items()
-            let reviewed = ReviewedItem.all(items.compactMap(\.file))
             let protections = MacProtection.all()
             let unread = SafetyScanner.unreadFolders(home: SpaceKind.home)
             DispatchQueue.main.async {
                 self.items = items
-                self.reviewed = reviewed
                 self.protections = protections
                 self.unread = unread
                 self.checked = Date()
@@ -59,7 +55,7 @@ final class SafetyCheckViewModel: ObservableObject {
             items: [row],
             appPaths: [],
             policy: policy,
-            reviewed: reviewed
+            reviewed: item.reviewed.map { [file: $0] } ?? [:]
         )
     }
 

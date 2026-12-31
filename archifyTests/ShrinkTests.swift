@@ -595,6 +595,21 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(data(path), Data("only".utf8))
     }
 
+    func testSafetyCheckUsesTheJobItReadBeforeCheckingSignatures() throws {
+        let plist = ["Program": "/Example/Tool", "Label": "org.example"]
+        let contents = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let path = try write("job.plist", contents)
+        let jobs = SafetyScanner.jobs(in: home, origin: .login)
+        let scanner = SafetyScanner(signature: { _ in
+            try? Data("new".utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+            return .unsigned
+        }, exists: { _ in true })
+        let items = scanner.items(jobs: jobs, running: [])
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(data(path), Data("new".utf8))
+        XCTAssertFalse(try XCTUnwrap(items.first?.reviewed).matches(path))
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

@@ -122,6 +122,7 @@ struct SafetyItem: Identifiable, Equatable {
     var isLeftover = false
     /// Archify couldn't look at it, so it may or may not be fine.
     var isUnread = false
+    var reviewed: ReviewedItem?
 }
 
 /// Looks at what starts by itself and what is running, and points out what
@@ -138,6 +139,7 @@ struct SafetyScanner {
         let commands: String?
         /// Archify couldn't read the launch file.
         var isUnread = false
+        var reviewed: ReviewedItem?
     }
 
     var home = SpaceKind.home
@@ -181,7 +183,7 @@ struct SafetyScanner {
             SafetyItem(
                 name: Self.name(of: job), origin: job.origin, file: job.file, program: job.script ?? job.program,
                 signature: job.script == nil && job.commands == nil ? signature : nil, level: level, reason: reason,
-                isLeftover: isLeftover, isUnread: isUnread
+                isLeftover: isLeftover, isUnread: isUnread, reviewed: job.reviewed
             )
         }
         if job.isUnread { return make(.notice, "Archify can't read the file that starts it, so it couldn't be checked.", isUnread: true) }
@@ -259,10 +261,13 @@ struct SafetyScanner {
     static func jobs(in folder: String, origin: SafetyItem.Origin) -> [Job] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
         return names.filter { $0.hasSuffix(".plist") }.map { name in
-            job(at: folder + "/" + name, origin: origin) ?? Job(
+            let reviewed = ReviewedItem(path: folder + "/" + name)
+            var result = job(at: folder + "/" + name, origin: origin) ?? Job(
                 file: folder + "/" + name, origin: origin, label: (name as NSString).deletingPathExtension,
                 program: nil, script: nil, commands: nil, isUnread: true
             )
+            result.reviewed = reviewed
+            return result
         }
     }
 

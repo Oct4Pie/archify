@@ -122,6 +122,7 @@ struct SpaceMapView: View {
         .archifyReview(item: $viewModel.review) { review in
             TrashReviewScreen(review: review, back: { viewModel.review = nil }) { viewModel.moveToTrash($0, review: review) }
         }
+        .onDisappear { viewModel.forgetReview() }
     }
 
     private var header: some View {
@@ -1732,6 +1733,12 @@ final class SpaceMapViewModel: ObservableObject {
 
     var isBusy: Bool { isRemoving || isChecking }
 
+    private var reviewRequest: UUID?
+
+    /// The page was left, so a question it was still preparing isn't asked
+    /// when the person comes back.
+    func forgetReview() { reviewRequest = nil }
+
     /// Reads what is in the items as they are now, then asks to confirm.
     func reviewTrash(_ nodes: [SpaceNode]) {
         guard !isBusy, let root else { return }
@@ -1739,6 +1746,8 @@ final class SpaceMapViewModel: ObservableObject {
         guard !entries.isEmpty else { return }
         lastSummary = nil
         isChecking = true
+        let request = UUID()
+        reviewRequest = request
         show("Checking what will be moved…") { $0.isChecking }
         DispatchQueue.global(qos: .userInitiated).async {
             var markers: [String: Bool] = [:]
@@ -1746,7 +1755,7 @@ final class SpaceMapViewModel: ObservableObject {
             DispatchQueue.main.async {
                 self.isChecking = false
                 self.activity = nil
-                guard self.root === root else { return }
+                guard self.root === root, self.reviewRequest == request else { return }
                 self.present(zip(entries, read).map { ($0.node, $0.path, $1) })
             }
         }

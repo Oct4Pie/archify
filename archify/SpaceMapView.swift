@@ -209,7 +209,7 @@ struct SpaceMapView: View {
 
     private func results(folder: SpaceNode, root: SpaceNode) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Picker("Storage view", selection: $viewModel.view) {
                     ForEach(SpaceMapViewModel.ViewKind.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
@@ -225,6 +225,7 @@ struct SpaceMapView: View {
                 Button("Change Location") { viewModel.close() }
                     .fixedSize()
             }
+            .controlSize(.small)
 
             if let summary = viewModel.lastSummary {
                 ArchifyNotice(

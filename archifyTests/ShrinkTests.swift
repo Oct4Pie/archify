@@ -993,6 +993,27 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(try leftInWorkFolders(), [])
     }
 
+    func testAFileThatCannotBeReadNowIsListedForUndoLater() throws {
+        let locked = try write("locked/a", Self.random(20_000)), other = try write("b", Self.random(20_000)), gone = try write("c", Self.random(20_000))
+        let finished = try [locked, other, gone].map {
+            FileSwap.Finished(path: $0, new: try XCTUnwrap(FileStamp(path: $0)), kind: .merge, freed: 1)
+        }
+        try FileManager.default.removeItem(atPath: gone)
+        let folder = home + "/locked", store = store()
+        chmod(folder, 0)
+        defer { chmod(folder, 0o755) }
+        func paths() -> [String] { store.records().flatMap { store.items(of: $0.id, as: ShrunkFile.self) ?? [] }.map(\.path).sorted() }
+
+        XCTAssertFalse(store.addUnlisted(finished))
+        XCTAssertEqual(paths(), [other])
+        chmod(folder, 0o755)
+        XCTAssertTrue(store.addUnlisted(finished))
+        XCTAssertEqual(paths(), [other, locked].sorted())
+        // One that is gone doesn't hold up the rest.
+        XCTAssertTrue(store.addUnlisted(finished))
+        XCTAssertEqual(paths().count, 2)
+    }
+
     func testRecoveryIgnoresOrdinaryFoldersNamedLikeTrash() throws {
         let store = store()
         for folder in [".Trashcan", ".Trash Backup", ".Trash/subfolder", ".Trashes/123/nested"] {

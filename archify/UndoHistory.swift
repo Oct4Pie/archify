@@ -261,16 +261,30 @@ struct UndoStore {
     }
 
     /// Files a run had finished when Archify stopped. It may have listed them.
+    /// - Returns: False when some of it isn't listed and should be tried again.
     func addUnlisted(_ files: [FileSwap.Finished]) -> Bool {
+        var isUnread = false
         for (kind, files) in Dictionary(grouping: files, by: \.kind) {
             let listed = Set(records().filter { $0.kind == kind }.flatMap { items(of: $0.id, as: ShrunkFile.self) ?? [] }.map(\.identity))
-            let missing = files.compactMap { file in ShrunkFile(path: file.path, stamp: file.new).map { (file: $0, freed: file.freed) } }
-                .filter { !listed.contains($0.file.identity) }
+            let missing = files.compactMap { file -> (file: ShrunkFile, freed: UInt64)? in
+                errno = 0
+                guard let now = FileStamp(path: file.path) else {
+                    // It is gone, or Archify can't look at it now.
+                    if errno != ENOENT, errno != ENOTDIR { isUnread = true }
+                    return nil
+                }
+                guard now.file == file.new.file else { return nil }
+                guard let shrunk = ShrunkFile(path: file.path, stamp: file.new) else {
+                    isUnread = true
+                    return nil
+                }
+                return (shrunk, file.freed)
+            }.filter { !listed.contains($0.file.identity) }
             let name = missing.count == 1 ? (missing[0].file.path as NSString).lastPathComponent : nil
             let record = UndoRecord(kind: kind, name: name, count: missing.count, size: missing.reduce(0) { $0 + $1.freed })
             guard add(record, items: missing.map(\.file)) else { return false }
         }
-        return true
+        return !isUnread
     }
 
     /// A move lands directly in this user’s Trash, never in a subfolder.

@@ -235,6 +235,18 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertNil(file.updated(url.path))
     }
 
+    func testHelperGetsTheIdentityThatWasReviewed() throws {
+        let item = caches.appendingPathComponent("example")
+        try Data("first".utf8).write(to: item)
+        let reviewed = try XCTUnwrap(ReviewedItem(path: item.path))
+        let expected = try XCTUnwrap(ItemToken.of(item.path))
+        XCTAssertTrue(reviewed.matches(item.path))
+        try Data("later".utf8).write(to: item, options: .atomic)
+        XCTAssertNotEqual(ItemToken.of(item.path), expected)
+        let submitted = reviewed.token
+        XCTAssertEqual(submitted, expected)
+    }
+
     func testOnlyTheItemThatWasReviewedMoves() throws {
         let manager = RecordingFileManager()
         var paths: [String: String] = [:]

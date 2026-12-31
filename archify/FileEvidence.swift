@@ -315,9 +315,12 @@ enum ItemToken {
     static func of(_ path: String) -> String? {
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }
-        let item = "\(UInt32(bitPattern: info.st_dev)):\(info.st_ino)"
-        guard info.st_mode & S_IFMT != S_IFDIR else { return item }
-        let stamp = FileStamp(info)
+        return of(FileStamp(info), isFolder: info.st_mode & S_IFMT == S_IFDIR)
+    }
+
+    static func of(_ stamp: FileStamp, isFolder: Bool) -> String {
+        let item = "\(UInt32(bitPattern: stamp.device)):\(stamp.file)"
+        guard !isFolder else { return item }
         return item + ":\(stamp.length):\(stamp.modifiedSeconds):\(stamp.modifiedNanoseconds)"
     }
 }

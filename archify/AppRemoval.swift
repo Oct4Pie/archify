@@ -270,6 +270,8 @@ struct ReviewedItem: Equatable {
         return isFolder ? now.stamp.file == stamp.file && now.stamp.device == stamp.device : now == self
     }
 
+    var token: String { ItemToken.of(stamp, isFolder: isFolder) }
+
     /// Where the item is now, even if it was moved or renamed.
     var currentPath: String? {
         let descriptor = open("/.vol/\(UInt32(bitPattern: stamp.device))/\(stamp.file)", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

@@ -242,7 +242,7 @@ enum TrashAction {
     /// Asks Archify Helper to move the item. The administrator password is
     /// asked once and reused for five minutes. Runs off the main thread.
     private static func moveWithHelper(_ path: String, _ reviewed: ReviewedItem?, _ pending: PendingMove?) -> TrashOutcome {
-        guard let reviewed, reviewed.matches(path), let token = ItemToken.of(path) else {
+        guard let reviewed, reviewed.matches(path) else {
             return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
         }
         let reply = TrashMoveReply(findMove: {
@@ -260,7 +260,7 @@ enum TrashAction {
         let wasLoaded = label.flatMap { LaunchControl.isLoaded($0, isDaemon: isDaemon) }
         let done = DispatchSemaphore(value: 0)
         var outcome = TrashOutcome(path: path, trashedPath: nil, error: nil)
-        HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: token, reply: reply)) { success, message in
+        HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: reviewed.token, reply: reply)) { success, message in
             outcome = success
                 ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
                 : TrashOutcome(path: path, trashedPath: nil, error: message ?? "Archify Helper couldn't move it.")

@@ -22,6 +22,7 @@ struct BatchProcessingView: View {
     @State private var asked: BatchProcessing.Run?
 
     var body: some View {
+        let shown = showsList ? filteredAndSortedApps : []
         ArchifyPage(fillsHeight: showsList) {
             header
 
@@ -88,7 +89,7 @@ struct BatchProcessingView: View {
                         )
                     }
                 } else if !batchProcessing.appSizes.isEmpty {
-                    appListCard
+                    appListCard(shown)
                 } else if batchProcessing.hasScanned {
                     ArchifyCard {
                         ArchifyEmptyState(
@@ -115,7 +116,7 @@ struct BatchProcessingView: View {
             }
         }
         .archifyActionBar(isShown: showsList) {
-            optimizeBar
+            optimizeBar(shown)
         }
         .confirmationDialog(
             openApps.isEmpty
@@ -242,7 +243,8 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var appListCard: some View {
+    private func appListCard(_ shown: [(String, UInt64, UInt64)]) -> some View {
+        let biggest = Double(max(batchProcessing.appSizes.map(\.1).max() ?? 1, 1))
         let count = batchProcessing.appSizes.count
         return ArchifyCard(
             title: count == 1 ? "1 app can be smaller" : "\(count) apps can be smaller",
@@ -268,16 +270,17 @@ struct BatchProcessingView: View {
                     .labelsHidden()
                     .frame(width: 190)
 
-                    Button(allSelected ? "Select None" : "Select All") {
-                        batchProcessing.select(!allSelected, apps: filteredAndSortedApps.map(\.0))
+                    Button(allSelected(shown) ? "Select None" : "Select All") {
+                        let current = filteredAndSortedApps
+                        batchProcessing.select(!allSelected(current), apps: current.map(\.0))
                     }
                     .help(searchText.isEmpty ? "" : "Applies to the apps your search shows.")
-                    .disabled(filteredAndSortedApps.isEmpty)
+                    .disabled(shown.isEmpty)
                     .buttonStyle(.bordered)
                     .frame(minWidth: 96)
                 }
 
-                if filteredAndSortedApps.isEmpty {
+                if shown.isEmpty {
                     ArchifyEmptyState(
                         title: "No matching apps",
                         message: "Try a different search.",
@@ -285,14 +288,14 @@ struct BatchProcessingView: View {
                     )
                 } else {
                     AppSizeLegend()
-                    ArchifyRowList(data: filteredAndSortedApps.map(ListedApp.init), fills: true) { listed in
+                    ArchifyRowList(data: shown.map(ListedApp.init), fills: true) { listed in
                         let app = listed.path
                         BatchAppRow(
                             app: app,
                             totalSize: listed.totalSize,
                             savableSize: listed.savableSize,
                             breakdown: breakdown(for: app),
-                            parts: parts(of: listed),
+                            parts: parts(of: listed, biggest: biggest),
                             update: batchProcessing.updatedApps.first { $0.path == app },
                             isSelected: batchProcessing.selectedApps.contains(app)
                         ) {
@@ -320,22 +323,15 @@ struct BatchProcessingView: View {
         }
     }
 
-    private func parts(of app: ListedApp) -> [Double] {
-        let biggest = Double(max(batchProcessing.appSizes.map(\.1).max() ?? 1, 1))
+    private func parts(of app: ListedApp, biggest: Double) -> [Double] {
         let scanned = batchProcessing.scanned(app.path)
         let code = batchProcessing.removesOtherArchitectures ? scanned?.thinSize ?? 0 : 0
         let compressing = app.savableSize - min(code, app.savableSize)
         return [app.totalSize - min(app.savableSize, app.totalSize), min(code, app.savableSize), compressing].map { Double($0) / biggest }
     }
 
-    private var allSelected: Bool {
-        let shown = filteredAndSortedApps
-        return !shown.isEmpty && shown.allSatisfy { batchProcessing.selectedApps.contains($0.0) }
-    }
-
-    /// Selected apps the search hides; they are optimized all the same.
-    private var hiddenSelectedCount: Int {
-        batchProcessing.selectedApps.subtracting(filteredAndSortedApps.map(\.0)).count
+    private func allSelected(_ shown: [(String, UInt64, UInt64)]) -> Bool {
+        !shown.isEmpty && shown.allSatisfy { batchProcessing.selectedApps.contains($0.0) }
     }
 
     private var finderSkipsNotice: some View {
@@ -374,17 +370,18 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var optimizeBar: some View {
-        HStack(spacing: 16) {
+    private func optimizeBar(_ shown: [(String, UInt64, UInt64)]) -> some View {
+        let detail = selectionDetail(shown)
+        return HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(selectionTitle)
                     .font(.headline)
                     .monospacedDigit()
-                Text(selectionDetail)
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .help(selectionDetail)
+                    .help(detail)
             }
 
             Spacer()
@@ -616,10 +613,10 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var selectedSystemAppCount: Int {
-        batchProcessing.selectedApps.filter {
+    private var hasSelectedSystemApp: Bool {
+        batchProcessing.selectedApps.contains {
             URL(fileURLWithPath: $0).path.hasPrefix("/Applications/")
-        }.count
+        }
     }
 
     private var selectionTitle: String {
@@ -629,16 +626,17 @@ struct BatchProcessingView: View {
         return "Saves about \(selectedPotentialSavings.humanReadableSize())"
     }
 
-    private var selectionDetail: String {
+    private func selectionDetail(_ shown: [(String, UInt64, UInt64)]) -> String {
         guard !batchProcessing.selectedApps.isEmpty else {
             return "Click apps in the list to select them."
         }
         let count = batchProcessing.selectedApps.count
         var detail = "\(count) \(count == 1 ? "app" : "apps") selected."
+        let hiddenSelectedCount = batchProcessing.selectedApps.subtracting(shown.map(\.0)).count
         if hiddenSelectedCount > 0 {
             detail += " \(hiddenSelectedCount) of them \(hiddenSelectedCount == 1 ? "isn't" : "aren't") shown now."
         }
-        if selectedSystemAppCount > 0 {
+        if hasSelectedSystemApp {
             detail += " Apps in /Applications need your password or Touch ID."
         }
         return detail

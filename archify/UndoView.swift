@@ -23,6 +23,13 @@ final class UndoViewModel: ObservableObject {
     @Published var isRequested = false
     let control = RunControl()
     private var loading: UUID?
+    private var questionRequest: UUID?
+
+    func forgetQuestion() {
+        questionRequest = nil
+        asked = nil
+        isAsking = false
+    }
 
     func load() {
         guard undoing == nil else { return }
@@ -44,10 +51,14 @@ final class UndoViewModel: ObservableObject {
 
     func ask(_ record: UndoRecord) {
         guard undoing == nil, !isAsking else { return }
+        let request = UUID()
+        questionRequest = request
         isAsking = true
         DispatchQueue.global(qos: .userInitiated).async {
             let space = UndoStore().neededSpace(for: record)
             DispatchQueue.main.async {
+                guard self.questionRequest == request else { return }
+                self.questionRequest = nil
                 self.isAsking = false
                 if self.records.contains(record) { self.asked = (record, space.used, space.free) }
             }
@@ -153,6 +164,7 @@ struct UndoView: View {
             Text("Archify can no longer undo these. Your files stay as they are, and items in the Trash stay there.")
         }
         .onAppear(perform: model.load)
+        .onDisappear(perform: model.forgetQuestion)
         .onReceive(NotificationCenter.default.publisher(for: .archifyUndoRecovered).receive(on: DispatchQueue.main)) { _ in
             model.load()
         }

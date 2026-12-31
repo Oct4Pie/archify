@@ -1841,9 +1841,11 @@ def end_processes(app_path, quit_time):
 def calculate_app_size(app_path):
     total_size = 0
     counted = set()
+    errors = []
     for dirpath, dirnames, filenames in os.walk(
         app_path,
         followlinks=False,
+        onerror=errors.append,
     ):
         dirnames[:] = [
             name
@@ -1859,7 +1861,7 @@ def calculate_app_size(app_path):
             try:
                 info = os.lstat(file_path)
             except OSError:
-                continue
+                return None
             # Hard links are one file under several names.
             if info.st_nlink > 1:
                 identity = (info.st_dev, info.st_ino)
@@ -1868,7 +1870,7 @@ def calculate_app_size(app_path):
                 counted.add(identity)
             # Space on disk, so compression is reflected.
             total_size += info.st_blocks * 512
-    return total_size
+    return None if errors else total_size
 
 
 def human_readable_size(size, decimal_places=2):
@@ -2075,7 +2077,8 @@ def process_app(source_app, output_dir, args):
         f"({os.path.basename(source_app)})"
     )
     initial_size = calculate_app_size(source_app)
-    Log.append(f"Initial App Size: {human_readable_size(initial_size)}")
+    if initial_size is not None:
+        Log.append(f"Initial App Size: {human_readable_size(initial_size)}")
     source_state = signature_state(source_app)
     if source_state != "valid":
         Log.append(f"Warning: {SOURCE_SIGNATURE_WARNINGS[source_state]}.")
@@ -2110,6 +2113,9 @@ def process_app(source_app, output_dir, args):
         )
 
     final_size = calculate_app_size(output_app)
+    if initial_size is None or final_size is None:
+        Log.append("The copy was made, but its size could not be compared with the original.")
+        return True
     saved_size = max(0, initial_size - final_size)
     saved_percent = (
         (saved_size / initial_size) * 100
@@ -2122,8 +2128,8 @@ def process_app(source_app, output_dir, args):
         f"{saved_percent:.2f}%"
     )
     Log.append(
-        "The original app is still there, so the space is only freed once "
-        "you replace it with the copy."
+        "This compares app sizes. The original is still there. "
+        "Shared files can make the actual space saved smaller."
     )
     return True
 

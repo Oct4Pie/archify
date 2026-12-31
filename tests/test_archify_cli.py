@@ -1073,6 +1073,9 @@ class ArchifyCLITests(unittest.TestCase):
                 mock.patch.object(archify, "get_architectures", return_value=[archify.machine_architecture()]):
             self.assertIsNone(archify.find_compatible_ldid(str(self.root / "missing")))
 
+    def test_a_missing_folder_does_not_count_as_an_empty_app(self):
+        self.assertIsNone(archify.calculate_app_size(self.root / "missing.app"))
+
     def test_reports_a_signature_that_was_not_valid_before(self):
         app = self.make_signed_app()
         output = self.make_output()

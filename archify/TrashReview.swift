@@ -298,6 +298,7 @@ enum TrashAction {
 
 /// Lists what would move to the Trash, to pick from.
 struct TrashReviewScreen: View {
+    @Environment(\.colorScheme) private var scheme
     let review: TrashReview
     let back: () -> Void
     let onConfirm: ([String]) -> Void
@@ -443,7 +444,7 @@ struct TrashReviewScreen: View {
                 if let message = item.refusal?.message ?? item.warning {
                     Text(message)
                         .font(.caption)
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(scheme == .dark ? Color.orange : Color(hex: 0x863600))
                 }
                 if item.refusal == nil, let note = item.note {
                     Text(note)
@@ -468,7 +469,6 @@ struct TrashReviewScreen: View {
             .accessibilityLabel("Show \(item.title) in Finder")
         }
         .padding(.vertical, 7)
-        .opacity(item.refusal == nil ? 1 : 0.6)
     }
 }
 

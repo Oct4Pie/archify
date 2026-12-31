@@ -43,6 +43,7 @@ struct SpaceSavedFooter: View {
 }
 
 private struct SpaceSavedDetails: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var spaceSaved: SpaceSaved
     @State private var isConfirmingReset = false
 
@@ -108,7 +109,7 @@ private struct SpaceSavedDetails: View {
             Text(FootprintFormat.size(bytes))
                 .font(emphasized ? .subheadline.weight(.semibold) : .subheadline)
                 .monospacedDigit()
-                .foregroundStyle(emphasized ? Color.green : Color.primary)
+                .foregroundStyle(emphasized ? (scheme == .dark ? Color.green : Color(hex: 0x006033)) : Color.primary)
         }
     }
 }

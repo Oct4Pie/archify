@@ -92,10 +92,10 @@ struct SafetyItem: Identifiable, Equatable {
 
         var title: String {
             switch self {
-            case .login: return "Starts when you log in"
-            case .everyLogin: return "Starts when anyone logs in"
-            case .startup: return "Starts with your Mac, with full access"
-            case .limitedStartup: return "Starts with your Mac"
+            case .login: return "Login item for this account"
+            case .everyLogin: return "Login item for all accounts"
+            case .startup: return "System service with administrator access"
+            case .limitedStartup: return "System service"
             case .running: return "Running now"
             }
         }
@@ -218,7 +218,7 @@ struct SafetyScanner {
         case .developer(let name): return (.fine, name == "Mac App Store" ? "From the Mac App Store." : "Made by \(name).")
         case .revoked(let name):
             return (.warning, "Apple withdrew its approval\(name.map { " of \($0)" } ?? ""), which it does for harmful software and stolen certificates.")
-        case .changed: return (.warning, "It isn't what its developer signed. Something changed it, or it is damaged.")
+        case .changed: return (.warning, "Its signature didn't pass the check. The file may have changed.")
         case .noDeveloper:
             return isOdd
                 ? (.warning, "It doesn't say who made it, and it is in a folder where apps don't belong.")

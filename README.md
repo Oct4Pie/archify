@@ -18,7 +18,7 @@
 
 Most cleaners free space by deleting files. Archify can also free it without deleting any of yours:
 
-- **Apps get smaller, and you keep using them.** Many apps contain two copies of their code, one for Apple silicon and one for Intel, and your Mac runs only one. Archify removes the other and compresses the app's files with macOS's own compression. The app's signature stays valid.
+- **Apps can get smaller.** Many apps contain code for both Apple silicon and Intel. Archify can remove code your Mac doesn't need and compress the app's files.
 - **Identical files share one place on the disk.** Every file stays where it is, and changing one doesn't change the others.
 - **Folders you rarely change take less room.** macOS keeps the files compressed and unpacks them as an app reads them.
 
@@ -34,7 +34,7 @@ It also shows what fills your disk and clears what you don't need: caches, lefto
 2. Unzip it and move **Archify** to your Applications folder.
 3. Open Archify.
 
-It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are signed and notarized by Apple, and Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
+Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The developer signs releases and Apple notarizes them. Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
 
 ## What it does
 
@@ -69,8 +69,8 @@ You can exclude apps from optimizing, or select apps in Finder and choose **Serv
 
 ## Is it safe?
 
-- **Each step finishes or is taken back.** Removing code and compressing are separate steps. New files are prepared and checked first, then swapped in. If a step fails, or your Mac turns off in the middle, Archify puts the app back, at the latest the next time it opens. If it can't, Optimize Apps tells you.
-- **Signatures are checked again.** If an app's signature was valid before a change and isn't after it, the change is undone. An app that was unsigned or damaged before stays that way.
+- **Archify checks each step.** Removing code and compressing are separate steps. Archify prepares and checks new files before swapping them in. If a change fails, it tries to restore the app. After an interruption, reopen Archify with the disk connected and check Optimize Apps for unfinished repairs.
+- **Archify checks signatures again.** If a change breaks a previously valid signature, Archify tries to undo that step. Optimizing an app does not fix an invalid signature.
 - **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon, or for another kind of Apple silicon code. Archify compresses those apps and removes no code.
 - **Open apps are left alone.** Archify offers to quit an app first, or skips it. It also skips an app with a program running in the background.
 - **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
@@ -159,7 +159,7 @@ Open `archify.xcodeproj` in Xcode, or build and test from Terminal:
     xcodebuild -project archify.xcodeproj -scheme archifyTests test
     python3 -m unittest discover -s tests -p 'test_*.py'
 
-Debug builds are ad-hoc signed and do everything except install the privileged helper, which only trusts apps signed by the release team. To test the helper with your own Apple team, use `ARCHIFY_DEBUG_TEAM_ID=<team id> scripts/build-privileged-debug.sh`. Release builds are produced with `scripts/build-release.sh`, each in its own new folder in `dist`. It never changes the published update feed: with `--generate-appcast`, the new feed is written next to the build, to copy in by hand once the release is uploaded.
+Debug builds use ad-hoc signing by default. The release helper only accepts apps signed by the release team. To test the helper with your own Apple team, use `ARCHIFY_DEBUG_TEAM_ID=<team id> scripts/build-privileged-debug.sh`. For release builds, run `scripts/build-release.sh`. Each build gets a new folder in `dist`. With `--generate-appcast`, the script puts the new feed next to the build. Copy it to the published feed after you upload the release.
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 

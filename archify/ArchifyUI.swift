@@ -81,7 +81,7 @@ struct ArchifyPageHeader: View {
                     .archifyWide()
                 Text(subtitle)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -129,7 +129,7 @@ struct ArchifyCard<Content: View>: View {
                         if let subtitle {
                             Text(subtitle)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.primary.opacity(0.84))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -196,7 +196,7 @@ struct ArchifyNotice: View {
                     .font(.subheadline.weight(.semibold))
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -243,7 +243,7 @@ struct ArchifyEmptyState: View {
                 .font(.headline)
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 430)
         }
@@ -295,7 +295,7 @@ struct ArchifyProgressCard: View {
                     if let progress {
                         Text(String(format: "%.0f%%", progress * 100))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.primary.opacity(0.84))
                     }
                     if let control {
                         RunControlButtons(control: control)
@@ -310,7 +310,7 @@ struct ArchifyProgressCard: View {
                 if !stateDetail.isEmpty {
                     Text(stateDetail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.84))
                         .lineLimit(2)
                         .truncationMode(.middle)
                 }
@@ -403,7 +403,7 @@ struct ArchifyMetric: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
             Text(value)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
@@ -505,7 +505,7 @@ struct ArchifyLabeledValue: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
                 .frame(width: 120, alignment: .leading)
             Text(value)
                 .textSelection(.enabled)
@@ -569,7 +569,7 @@ struct ArchifyPathSelector: View {
 
                 Text(path.isEmpty ? help : displayName)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -614,7 +614,7 @@ struct ArchifyInfoButton: View {
                     .font(.headline)
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
@@ -663,7 +663,7 @@ struct ArchifySpeedControl: View {
             Text(description(value))
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
                 .frame(minWidth: 84, alignment: .leading)
             ArchifyInfoButton(
                 title: "Speed",

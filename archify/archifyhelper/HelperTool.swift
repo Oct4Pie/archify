@@ -334,7 +334,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             AppRevision(path: app.path)?.includingLanguages(identities) == revision
         }
         reply(error == nil, error)
-        NSLog("Removing %ld language folders of an app: %@", targets.count, error ?? "done")
+        NSLog("Removing %ld language folders of an app: %@", targets.count, error == nil ? "done" : "failed")
     }
 
     func thinApplication(
@@ -360,7 +360,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
 
         guard let target = pathValidator.applicationTarget(path) else {
             reply(false, "Only application bundles under /Applications may be thinned.")
-            NSLog("Rejected application-thinning request: %@", path)
+            NSLog("Rejected application-thinning request.")
             return
         }
 
@@ -375,9 +375,9 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             defer { self.endActivity(connection: false) }
             reply(success, error)
             if success {
-                NSLog("Successfully thinned application: %@", target.path)
+                NSLog("Successfully thinned an application.")
             } else {
-                NSLog("Failed to thin application %@: %@", target.path, error ?? "unknown error")
+                NSLog("Failed to thin an application.")
             }
         }
     }
@@ -479,7 +479,7 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             NSLog("Moved an item to the Trash.")
             reply(true, trashedPath)
         case .failed(let message):
-            NSLog("Failed to move an item to the Trash: %@", message)
+            NSLog("Failed to move an item to the Trash.")
             reply(false, message)
         }
     }

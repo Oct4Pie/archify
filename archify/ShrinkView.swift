@@ -419,7 +419,7 @@ struct DuplicatesView: View {
     @State private var expanded: Set<String> = []
     @State private var isConfirming = false
 
-    private var showsActionBar: Bool { model.phase == .found && !model.groups.isEmpty }
+    private var showsActionBar: Bool { (model.phase == .found || model.phase == .removing) && !model.groups.isEmpty }
 
     var body: some View {
         ArchifyPage(fillsHeight: showsActionBar) {
@@ -452,14 +452,16 @@ struct DuplicatesView: View {
             case .scanning: scanning
             case .merging:
                 ShrinkProgress(title: "Merging identical files", summary: model.running, fraction: model.progress, control: model.control)
-            case .removing:
-                ArchifyProgressCard(title: "Moving to the Trash…", detail: "Archify compares each file with the one you keep first.", control: model.control)
-            case .found:
+            case .found, .removing:
+                // The list stays, so it doesn't jump back to its top.
+                if model.phase == .removing {
+                    ArchifyProgressCard(title: "Moving to the Trash…", detail: "Archify compares each file with the one you keep first.", control: model.control)
+                }
                 if !model.unread.isEmpty { UnreadNotice(folders: model.unread) }
-                found
+                found.disabled(model.phase == .removing)
             }
         }
-        .archifyActionBar(isShown: showsActionBar) { actionBar }
+        .archifyActionBar(isShown: showsActionBar) { actionBar.disabled(model.phase == .removing) }
         .confirmationDialog(
             "Merge \(copies.formatted()) \(copies == 1 ? "copy" : "copies")?",
             isPresented: $isConfirming,

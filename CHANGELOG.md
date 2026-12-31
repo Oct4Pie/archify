@@ -4,7 +4,7 @@
 
 ### Overview
 
-- Archify opens with an Overview. One scan checks your apps, identical files, caches, leftovers, and large files, and shows what each could free. You confirm each part before anything changes.
+- Archify opens with Overview. One scan checks apps, caches and possible leftovers. With Full Disk Access it also checks for identical and large files. You choose what to change.
 - Every page has a new look, and the app has a new icon.
 
 ### Free space without deleting

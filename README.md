@@ -38,7 +38,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 
 ## What it does
 
-**Overview** checks your apps, identical files, large files, caches, and leftovers in one scan, and shows what each can free. Nothing changes until you confirm.
+**Overview** estimates how much space you could free in apps, caches and possible leftovers. With Full Disk Access, it also looks for identical and large files. Review your choices before you confirm.
 
 ### Clean
 
@@ -89,11 +89,11 @@ Archify uses a helper for changes that need administrator access.
 - **Helper.** On macOS 13 and later, macOS may ask you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you. Optimizing and removing languages continue once you approve. To move an app to the Trash, try again after you approve.
 - **On macOS 12**, macOS asks for an administrator password to install the helper instead, and again when an update of Archify brings a new one.
 - **Administrator password.** The helper asks for approval before making changes. It can reuse that approval for five minutes.
-- **Full Disk Access (macOS 13 and later).** macOS protects apps that have been opened at least once. To change one of them, Archify needs Full Disk Access. Archify asks only when macOS actually blocks a change, and links straight to the right setting. App Management alone is not enough, because the helper acts for all users of the Mac.
+- **Full Disk Access (macOS 13 and later).** macOS may block changes to an app you've opened. Archify links to Full Disk Access in System Settings if you need it. This also lets Archify read more of your files.
 
 Apps in your own Applications folder usually need no helper.
 
-Looking through your files needs no permission of its own, but macOS may ask before Archify opens folders such as Documents. With Full Disk Access it doesn't ask and sees more. Some folders of macOS stay closed to every app, and Archify says when it couldn't read something. Without Full Disk Access, Overview skips identical and large files.
+macOS may ask before Archify reads folders such as Documents. Some folders can stay out of reach even with Full Disk Access.
 
 The helper can optimize apps in /Applications, remove languages inside them, and move selected apps and related files in /Library to your Trash. It also handles interrupted changes. Archify and the helper check each other's signatures.
 

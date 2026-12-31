@@ -339,6 +339,12 @@ struct AppRevision: Codable, Hashable {
         }
         text = parts.joined(separator: "/")
     }
+
+    /// The language folders can be replaced without updating the bundle.
+    /// Use the order of the paths in the removal request.
+    func includingLanguages(_ folders: [FileSystemIdentity]) -> String {
+        text + folders.map { "/\($0.device):\($0.inode)" }.joined()
+    }
 }
 
 /// The copy of Archify that is running. It never changes itself.

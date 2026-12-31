@@ -229,6 +229,21 @@ final class HelperPathValidatorTests: XCTestCase {
         try FileManager.default.contentsOfDirectory(atPath: app + "/Contents/Resources").sorted()
     }
 
+    func testAReplacementLanguageFolderChangesTheReview() throws {
+        let (app, targets) = try makeLanguages(["fr"])
+        let revision = try XCTUnwrap(AppRevision(path: app))
+        let original = try XCTUnwrap(targets.first)
+        let reviewed = revision.includingLanguages([original.identity])
+        try FileManager.default.moveItem(atPath: original.path, toPath: original.path + ".old")
+        try FileManager.default.createDirectory(atPath: original.path, withIntermediateDirectories: false)
+        let replacement = try XCTUnwrap(validator.languageResourceTarget(original.path))
+        XCTAssertNotEqual(replacement.identity, original.identity)
+        let current = try XCTUnwrap(AppRevision(path: app))
+        XCTAssertEqual(current, revision)
+        XCTAssertEqual(current.includingLanguages([original.identity]), reviewed)
+        XCTAssertNotEqual(current.includingLanguages([replacement.identity]), reviewed)
+    }
+
     func testALockedFileDoesNotStopALanguageHalfway() throws {
         let (app, targets) = try makeLanguages(["de", "fr"])
         let locked = app + "/Contents/Resources/fr.lproj/a.strings"

@@ -326,8 +326,12 @@ class HelperTool: NSObject, NSXPCListenerDelegate, HelperToolProtocol {
             reply(false, "Archify Helper couldn't prepare its folder.")
             return
         }
+        let identities = targets.map(\.identity)
+        guard AppRevision(path: app.path)?.includingLanguages(identities) == revision else {
+            return reply(false, SecureDirectoryRemover.appChangedMessage)
+        }
         let error = secureDirectoryRemover.remove(targets, fromApplication: app.path) {
-            AppRevision(path: app.path)?.text == revision
+            AppRevision(path: app.path)?.includingLanguages(identities) == revision
         }
         reply(error == nil, error)
         NSLog("Removing %ld language folders of an app: %@", targets.count, error ?? "done")

@@ -22,6 +22,7 @@ struct AppLanguage: Identifiable {
     var protectedLanguages: Set<String>
     /// What the app was when it was scanned.
     var revision: AppRevision?
+    var folderIdentities: [String: FileSystemIdentity] = [:]
 
     var languages: [String] { languagePaths.keys.sorted() }
 
@@ -45,6 +46,7 @@ final class LanguageCleaner: ObservableObject {
     private struct Removal {
         struct Folder {
             let language: String
+            let identity: FileSystemIdentity?
             let path: String
             let size: UInt64
         }
@@ -332,6 +334,7 @@ final class LanguageCleaner: ObservableObject {
         )
         var languagePaths: [String: [String]] = [:]
         var folderSizes: [String: UInt64] = [:]
+        var identities: [String: FileSystemIdentity] = [:]
         for (folderName, paths) in folders {
             let key = LanguageProtection.languageKey(folderName)
             // Folders only a part of the app needs aren't offered. A
@@ -340,8 +343,9 @@ final class LanguageCleaner: ObservableObject {
             let paths = isKept ? paths : paths.filter { !kept.contains($0) }
             guard !paths.isEmpty else { continue }
             languagePaths[key, default: []].append(contentsOf: paths)
-            for path in paths where measures {
-                folderSizes[path] = allocatedSize(ofDirectory: path)
+            for path in paths {
+                identities[path] = FileSystemUtilities.identity(atPath: path, requireDirectory: true)
+                if measures { folderSizes[path] = allocatedSize(ofDirectory: path) }
             }
         }
 
@@ -351,7 +355,8 @@ final class LanguageCleaner: ObservableObject {
             languagePaths: languagePaths.mapValues { $0.sorted() },
             folderSizes: folderSizes,
             protectedLanguages: protectedLanguages,
-            revision: revision
+            revision: revision,
+            folderIdentities: identities
         )
     }
 
@@ -415,7 +420,7 @@ final class LanguageCleaner: ObservableObject {
                     .flatMap { language in
                         // Only what the list and the question count.
                         (app.languagePaths[language] ?? []).map {
-                            Removal.Folder(language: language, path: $0, size: app.folderSizes[$0] ?? 0)
+                            Removal.Folder(language: language, identity: app.folderIdentities[$0], path: $0, size: app.folderSizes[$0] ?? 0)
                         }.filter { $0.size > 0 }
                     }
                 return folders.isEmpty ? nil : Removal(
@@ -433,7 +438,9 @@ final class LanguageCleaner: ObservableObject {
             return SecureDirectoryRemover.appChangedMessage
         }
         let removable = Set(app.languagePaths.filter { !isProtected($0.key, in: app) }.values.joined())
-        return removal.folders.allSatisfy { removable.contains($0.path) } ? nil : SecureDirectoryRemover.appChangedMessage
+        return removal.folders.allSatisfy {
+            $0.identity != nil && app.folderIdentities[$0.path] == $0.identity && removable.contains($0.path)
+        } ? nil : SecureDirectoryRemover.appChangedMessage
     }
 
     private func removeNext(
@@ -510,10 +517,13 @@ final class LanguageCleaner: ObservableObject {
 
     private func removeResources(_ removal: Removal, completion: @escaping (Bool, String?) -> Void) {
         let paths = removal.folders.map(\.path)
-        let revision = removal.revision
+        let identities = removal.folders.compactMap(\.identity)
+        guard identities.count == paths.count, let revision = removal.revision else {
+            return completion(false, SecureDirectoryRemover.appChangedMessage)
+        }
         if applicationDiscovery.isWithinRoot(removal.appPath, rootPath: "/Applications") {
             HelperToolManager.shared.interactWithHelperTool(
-                command: .removeLanguageResources(paths: paths, application: removal.appPath, revision: revision?.text ?? ""),
+                command: .removeLanguageResources(paths: paths, application: removal.appPath, revision: revision.includingLanguages(identities)),
                 completion: completion
             )
             return
@@ -530,6 +540,9 @@ final class LanguageCleaner: ObservableObject {
         else {
             completion(false, "Language resource is outside a supported application bundle.")
             return
+        }
+        guard targets.map(\.identity) == identities else {
+            return completion(false, SecureDirectoryRemover.appChangedMessage)
         }
         let folder = (removal.appPath as NSString).deletingLastPathComponent
         let error = SecureDirectoryRemover(staging: URL(fileURLWithPath: folder, isDirectory: true), registry: .shared)

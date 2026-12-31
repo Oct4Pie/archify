@@ -86,12 +86,12 @@ struct ShrinkRules {
     }
 
     /// Apps, photo libraries, and projects some app keeps as one file.
-    private static func isPackage(_ name: String) -> Bool {
+    private static func isPackage(_ name: String, rechecking: Bool = false) -> Bool {
         let type = (name as NSString).pathExtension.lowercased()
         guard !type.isEmpty, type.count < 24, !type.contains(" ") else { return false }
         packagesLock.lock()
         defer { packagesLock.unlock() }
-        if let known = packages[type] { return known }
+        if let known = packages[type], known || !rechecking { return known }
         let isPackage = UTType(filenameExtension: type, conformingTo: .package).map { !$0.isDynamic } ?? false
         packages[type] = isPackage
         return isPackage
@@ -117,7 +117,7 @@ struct ShrinkRules {
             if isCloudFolder(name, in: parent) || holdsSyncMarker(parent + "/" + name) {
                 return "It syncs with a cloud service, which would send every changed file again."
             }
-            if Self.isPackage(name) { return "This is an app or a library, not a folder. To make apps smaller, use Optimize Apps." }
+            if Self.isPackage(name, rechecking: true) { return "This is an app or a library, not a folder. To make apps smaller, use Optimize Apps." }
             parent += "/" + name
         }
         return nil
@@ -125,49 +125,17 @@ struct ShrinkRules {
 }
 
 /// Asks again, right before files change, whether their folders may be used.
-/// A folder can start to sync after a scan or halfway through a run. An
-/// answer counts for a moment, and only while nothing was added to the folder
-/// or one it is in.
+/// Cloud status can change without a change to the folder's dates.
 final class ShrinkRecheck {
-    private struct Answer {
-        let allows: Bool
-        let folders: [FileStamp?]
-        let date: Date
-    }
-
     private let rules: ShrinkRules
-    private let maximumAge: TimeInterval
-    private let lock = NSLock()
-    private var known: [String: Answer] = [:]
 
-    init(_ rules: ShrinkRules, maximumAge: TimeInterval = 5) {
+    init(_ rules: ShrinkRules) {
         self.rules = rules
-        self.maximumAge = maximumAge
     }
 
     func allows(_ file: String) -> Bool {
         let folder = (file as NSString).deletingLastPathComponent
-        // Before the check, so nothing added during it is missed.
-        let folders = stamps(folder)
-        lock.lock()
-        let answer = known[folder]
-        lock.unlock()
-        if let answer, answer.folders == folders, -answer.date.timeIntervalSinceNow < maximumAge { return answer.allows }
-        let allows = folder == rules.home || rules.refusal(for: folder) == nil
-        lock.lock()
-        known[folder] = Answer(allows: allows, folders: folders, date: Date())
-        lock.unlock()
-        return allows
-    }
-
-    /// Of the folder and those it is in. Adding something changes the date.
-    private func stamps(_ folder: String) -> [FileStamp?] {
-        var stamps: [FileStamp?] = [], path = folder
-        while path.count > 1, path != rules.home {
-            stamps.append(FileStamp(path: path))
-            path = (path as NSString).deletingLastPathComponent
-        }
-        return stamps
+        return folder == rules.home || rules.refusal(for: folder) == nil
     }
 }
 

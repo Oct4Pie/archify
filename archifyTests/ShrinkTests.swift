@@ -610,6 +610,17 @@ final class ShrinkTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(items.first?.reviewed).matches(path))
     }
 
+    func testCloudStatusIsCheckedEvenWhenDirectoryDatesStayTheSame() throws {
+        let path = try write("Cloud/file", Data("data".utf8))
+        var status = false
+        var rules = self.rules
+        rules.isInCloud = { _ in status }
+        let check = ShrinkRecheck(rules)
+        XCTAssertTrue(check.allows(path))
+        status = true
+        XCTAssertFalse(check.allows(path))
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

@@ -57,7 +57,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 
 - **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
 - **Applications** shows the space each app takes, including its data and caches, and helps you uninstall or reset it.
-- **Languages** removes languages you don't read. Yours are always kept, along with any the app needs.
+- **Languages** removes translations you select. Archify skips your preferred languages. Check for languages you use in individual apps before you confirm.
 - **Optimize a Copy** makes a smaller copy of one app and never changes the original.
 
 ### Safety

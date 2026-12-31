@@ -254,6 +254,9 @@ enum TrashAction {
         guard let reviewed, reviewed.matches(path) else {
             return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
         }
+        if reviewed.protectsFolder(path) {
+            return TrashOutcome(path: path, trashedPath: nil, error: TrashPolicy.Refusal.importantFolder.message)
+        }
         let reply = TrashMoveReply(findMove: {
             guard let place = reviewed.currentPath, place != path, UndoStore.isTrashItem(place) else { return nil }
             return place

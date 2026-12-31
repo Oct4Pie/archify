@@ -273,6 +273,10 @@ struct ReviewedItem: Equatable {
 
     var token: String { ItemToken.of(stamp, isFolder: isFolder) }
 
+    func protectsFolder(_ path: String) -> Bool {
+        isFolder && ImportantFolders(home: ArchifySupport.home).contains(path)
+    }
+
     /// Where the item is now, even if it was moved or renamed.
     var currentPath: String? {
         let descriptor = open("/.vol/\(UInt32(bitPattern: stamp.device))/\(stamp.file)", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -321,6 +325,9 @@ struct Trasher {
             }
             if let reviewed, reviewed[path]?.matches(path) != true {
                 return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+            }
+            if reviewed?[path]?.protectsFolder(path) == true {
+                return TrashOutcome(path: path, trashedPath: nil, error: TrashPolicy.Refusal.importantFolder.message)
             }
             if path.lowercased().hasSuffix(".app"), OpenFiles.isRunning(in: path, patience: 0) {
                 return TrashOutcome(path: path, trashedPath: nil, error: ApplicationThinner.runningMessage)

@@ -97,6 +97,24 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertEqual(answers, 1)
     }
 
+    func testDocumentsMovedToAnotherDiskSinceReviewStayThere() throws {
+        let previous = ArchifySupport.home
+        ArchifySupport.home = root.path
+        defer { ArchifySupport.home = previous }
+        let target = caches.appendingPathComponent("New Location")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let policy = TrashPolicy(allowedDirectories: [caches.path])
+        XCTAssertNil(policy.refusal(for: target.path))
+        let reviewed = ReviewedItem.all([target.path])
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Documents"), withDestinationURL: target
+        )
+        let recorder = RecordingFileManager()
+        let mover = Trasher(policy: policy, fileManager: recorder, reviewed: reviewed)
+        XCTAssertEqual(mover.moveToTrash([target.path]).first?.error, TrashPolicy.Refusal.importantFolder.message)
+        XCTAssertTrue(recorder.trashed.isEmpty)
+    }
+
     func testImportantFoldersNeverMove() throws {
         let home = root.appendingPathComponent("home")
         let elsewhere = root.appendingPathComponent("disk/My Documents")

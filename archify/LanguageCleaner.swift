@@ -324,6 +324,7 @@ final class LanguageCleaner: ObservableObject {
         let folders = languageDiscovery.languageResources(inApplication: appPath)
         guard !folders.isEmpty else { return nil }
 
+        let preferredLanguageCodes = LanguageProtection.preferredLanguageCodes()
         let kept = LanguageProtection.protectedFolders(
             folders.values.flatMap { $0 }, inApplication: appPath, preferredLanguageCodes: preferredLanguageCodes
         )

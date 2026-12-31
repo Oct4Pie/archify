@@ -671,7 +671,7 @@ struct OverviewView: View {
                         .keyboardShortcut(.cancelAction)
                 } else {
                     if !sections.isEmpty {
-                        Button("Review and Free Up") { plan = current }
+                        Button("Review and Free Up") { plan = model.plan(batch, leftovers, duplicates) }
                             .buttonStyle(ArchifyMainButtonStyle())
                             .keyboardShortcut(.defaultAction)
                             .disabled(batch.isBusy || leftovers.isBusy || duplicates.isBusy)
@@ -1107,7 +1107,10 @@ private struct FreeUpReview: View {
             Spacer(minLength: 0)
             // Not the default button: Return in the search field would press it.
             Button(chosen.isEmpty ? "Free Up Space" : "Free Up \(FootprintFormat.size(size))") {
-                start(plan.without(choice.left), Set(chosen.map(\.part)))
+                let current = choice
+                let parts = Set(plan.sections(current).filter { !$0.picked.isEmpty }.map(\.part))
+                guard !parts.isEmpty else { return }
+                start(plan.without(current.left), parts)
             }
             .buttonStyle(ArchifyMainButtonStyle())
             .fixedSize()

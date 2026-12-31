@@ -66,7 +66,8 @@ final class SafetyCheckViewModel: ObservableObject {
     func moveToTrash(_ paths: [String], review: TrashReview) {
         guard !isRemoving, !paths.isEmpty else { return }
         isRemoving = true
-        TrashAction.run(paths, reviewed: review.reviewed, sizes: [:], policy: review.policy, quitting: []) { summary in
+        let sizes = Dictionary(review.items.map { ($0.path, $0.size ?? 0) }, uniquingKeysWith: { first, _ in first })
+        TrashAction.run(paths, reviewed: review.reviewed, sizes: sizes, policy: review.policy, quitting: []) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.items.removeAll { $0.file.map(moved.contains) == true }
             self.lastSummary = summary

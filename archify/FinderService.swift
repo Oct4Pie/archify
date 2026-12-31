@@ -55,6 +55,10 @@ final class FinderService: NSObject, ObservableObject {
     }
 }
 
+extension Notification.Name {
+    static let archifyUndoRecovered = Notification.Name("ArchifyUndoRecovered")
+}
+
 final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
     /// One disk after another.
     private let recovery = DispatchQueue(label: "archify.recovery", qos: .utility)
@@ -77,6 +81,7 @@ final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
         recovery.async {
             FileSwap.recover()
             UndoStore().recoverMoves()
+            NotificationCenter.default.post(name: .archifyUndoRecovered, object: nil)
             let left = Set(TransactionRegistry.shared.paths)
             let paths = unfinished.filter(left.contains)
             guard !paths.isEmpty else { return }

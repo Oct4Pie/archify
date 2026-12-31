@@ -153,6 +153,9 @@ struct UndoView: View {
             Text("Archify can no longer undo these. Your files stay as they are, and items in the Trash stay there.")
         }
         .onAppear(perform: model.load)
+        .onReceive(NotificationCenter.default.publisher(for: .archifyUndoRecovered).receive(on: DispatchQueue.main)) { _ in
+            model.load()
+        }
         .confirmationDialog(
             model.asked.map { question($0.record) } ?? "",
             isPresented: Binding(get: { model.asked != nil }, set: { if !$0 { model.asked = nil } }),

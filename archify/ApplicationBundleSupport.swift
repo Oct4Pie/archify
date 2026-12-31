@@ -2675,7 +2675,10 @@ final class ApplicationThinner {
             }
             // A change made since then is worth more than the old file.
             guard current == replacement, backup == original,
-                  entry.replacementContents.map({ FileFingerprint(name: parent.leaf, in: parent.fd) == $0 }) ?? true,
+                  // Older records can't distinguish an in-place edit from
+                  // the file we installed. Keep both versions for repair.
+                  let expected = entry.replacementContents,
+                  FileFingerprint(name: parent.leaf, in: parent.fd) == expected,
                   swapEntries(transactionFD, entry.backupName, parent.fd, parent.leaf) == 0
             else {
                 failures += 1

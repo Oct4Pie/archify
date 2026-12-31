@@ -1902,6 +1902,26 @@ final class TransactionRecoveryTests: XCTestCase {
         try String(contentsOf: app.appendingPathComponent("Contents/MacOS/\(name)"), encoding: .utf8)
     }
 
+    func testOldTransactionWithoutFingerprintsKeepsBothVersions() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let url = transaction.appendingPathComponent("transaction.plist")
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        var manifest = try XCTUnwrap(plist as? [String: Any])
+        var entries = try XCTUnwrap(manifest["entries"] as? [[String: Any]])
+        entries[0].removeValue(forKey: "originalContents")
+        entries[0].removeValue(forKey: "replacementContents")
+        manifest["entries"] = entries
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .binary, options: 0).write(to: url)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: Data("changed".utf8))
+        try handle.close()
+
+        XCTAssertFalse(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+        XCTAssertEqual(try contents("one"), "changed one")
+        XCTAssertEqual(try String(contentsOf: transaction.appendingPathComponent("prepared-one"), encoding: .utf8), "original one")
+    }
+
     func testPutsBackEverySwappedFileOfAnInterruptedCommit() throws {
         let transaction = try interruptedTransaction(["one", "two", "three"], swapped: 2)
         XCTAssertEqual(try contents("one"), "thinned one")

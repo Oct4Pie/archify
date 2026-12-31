@@ -728,7 +728,7 @@ private struct KeepOnlyOneScreen: View {
             }
             .buttonStyle(.borderless)
             .help("Show in Finder")
-            .accessibilityLabel("Show \(choice.name) in Finder")
+            .accessibilityLabel("Show \(choice.name), \(choice.detail) in Finder")
         }
         .frame(height: 52)
     }

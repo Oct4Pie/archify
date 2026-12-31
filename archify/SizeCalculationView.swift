@@ -230,6 +230,8 @@ struct SizeCalculationView: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("Files measured at once")
+            .accessibilityValue("\(sizeCalculation.maxConcurrentProcesses)")
             .help("How many files are measured at once. More is faster but uses more of your Mac.")
             .disabled(sizeCalculation.isCalculating)
 

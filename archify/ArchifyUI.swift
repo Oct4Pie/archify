@@ -587,6 +587,7 @@ struct ArchifyPathSelector: View {
 
             Button(path.isEmpty ? "Choose…" : "Change…", action: choose)
                 .buttonStyle(.bordered)
+                .accessibilityLabel(path.isEmpty ? "Choose \(title)" : "Change \(title)")
         }
     }
 }

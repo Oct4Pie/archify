@@ -1085,7 +1085,7 @@ private struct FreeUpReview: View {
             }
             .buttonStyle(.borderless)
             .help("Show in Finder")
-            .accessibilityLabel("Show \(item.name) in Finder")
+            .accessibilityLabel("Show \(item.name), \(item.detail) in Finder")
         }
         .frame(height: 52)
     }

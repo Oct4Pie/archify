@@ -466,7 +466,7 @@ struct TrashReviewScreen: View {
             }
             .buttonStyle(.borderless)
             .help("Show in Finder")
-            .accessibilityLabel("Show \(item.title) in Finder")
+            .accessibilityLabel("Show \(item.title), \(item.detail) in Finder")
         }
         .padding(.vertical, 7)
     }

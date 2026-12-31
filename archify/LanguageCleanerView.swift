@@ -451,6 +451,7 @@ private func formatSize(_ bytes: UInt64) -> String {
 }
 
 private struct LanguageRow: View {
+    @Environment(\.colorScheme) private var scheme
     let summary: LanguageSummary
     let isSelected: Bool
     let sizeText: String
@@ -476,7 +477,7 @@ private struct LanguageRow: View {
                 Text(sizeText)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? Color.green : Color.secondary)
+                    .foregroundStyle(isSelected ? (scheme == .dark ? Color.green : Color(hex: 0x006033)) : Color.primary.opacity(0.84))
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())

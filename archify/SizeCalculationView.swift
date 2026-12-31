@@ -8,6 +8,8 @@
 import SwiftUI
 
 struct SizeCalculationView: View {
+    @Environment(\.colorScheme) private var scheme
+    private var savingsColor: Color { scheme == .dark ? .green : Color(hex: 0x006033) }
     @EnvironmentObject var sizeCalculation: SizeCalculation
     let goBack: () -> Void
 
@@ -123,7 +125,7 @@ struct SizeCalculationView: View {
                     ArchifyMetric(
                         title: "Total",
                         value: sizeCalculation.humanReadableSize(totalThin + totalCompress),
-                        emphasis: .green
+                        emphasis: savingsColor
                     )
                     ArchifyMetric(title: "Code for other Macs", value: sizeCalculation.humanReadableSize(totalThin))
                     ArchifyMetric(title: "Compressing", value: sizeCalculation.humanReadableSize(totalCompress))
@@ -173,7 +175,7 @@ struct SizeCalculationView: View {
                          ? "Nothing"
                          : sizeCalculation.humanReadableSize(result.thinSize + result.compressSize))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(result.thinSize + result.compressSize == 0 ? Color.secondary : Color.green)
+                        .foregroundStyle(result.thinSize + result.compressSize == 0 ? Color.primary.opacity(0.84) : savingsColor)
                         .monospacedDigit()
                     Text("of \(sizeCalculation.humanReadableSize(result.totalSize))")
                         .font(.caption)

@@ -582,7 +582,8 @@ final class UndoJournal {
     /// - Parameters:
     ///   - size: What all of the record frees, so far.
     ///   - name: Shown when it is the only item.
-    ///   - isRetried: The same items are added again if this doesn't work.
+    ///   - isRetried: Nothing is missing if this doesn't work, as the files
+    ///     go back or are added again.
     @discardableResult
     func add<Item: Encodable>(_ items: [Item], size: UInt64, name: String, isRetried: Bool = false) -> Bool {
         guard !items.isEmpty else { return true }

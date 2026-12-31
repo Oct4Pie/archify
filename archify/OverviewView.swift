@@ -689,8 +689,8 @@ struct OverviewView: View {
                 text("A background item may still be running. Restart your Mac if needed.").padding(.top, 8)
             }
             if !kept.isEmpty { text(kept.joined(separator: " ")).padding(.top, 8) }
-            if model.merged?.isMissingFromUndo == true || model.trash.contains(where: \.isMissingFromUndo) {
-                text("The Undo page doesn’t list all of this." + (model.trash.contains(where: \.isMissingFromUndo) ? " Use Put Back in Finder’s Trash for the files it leaves out." : ""))
+            if model.trash.contains(where: \.isMissingFromUndo) {
+                text("The Undo page doesn’t list all of this. Use Put Back in Finder’s Trash for the files it leaves out.")
                     .padding(.top, 8)
             }
             if let reason = model.skippedApps { text(reason).padding(.top, 8) }

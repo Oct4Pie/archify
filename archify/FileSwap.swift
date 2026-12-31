@@ -287,14 +287,16 @@ final class FileSwap {
         var original: String { place.path(waiting) }
     }
 
+    static let unlistedMessage = "Archify couldn't save it for Undo, so it put the original back."
     private static let largestBatch = 64
     private static let largestBatchSize: Int64 = 512 << 20
 
     private let openFiles: OpenFiles
     private let recheck: ShrinkRecheck?
-    /// Puts the files on the Undo list. The originals are still there, so if
+    /// Puts the files on the Undo list, and tells whether that worked. The
+    /// originals are still there, so if it didn't, they go back, and if
     /// Archify stops before or during this, `recover` does it.
-    var remember: (([Finished]) -> Void)?
+    var remember: (([Finished]) -> Bool)?
     /// Tests replace these two.
     var writers: () -> Set<OpenFiles.Identity> = OpenFiles.writers
     /// Where a version goes whose own folder can't be used anymore.
@@ -456,13 +458,14 @@ final class FileSwap {
         let listed = zip(batch, finished).compactMap { file, isFinished in
             isFinished ? file.kind.map { Finished(path: file.path, new: file.new, kind: $0, freed: file.freed) } : nil
         }
-        if !listed.isEmpty { remember?(listed) }
+        // Nothing changes that can't be undone.
+        let isListed = listed.isEmpty || remember?(listed) != false
         // If the store is still unavailable after a restart, leave the
         // interrupted exchange and its note together for the next retry.
         let retry = !listed.isEmpty && undo?.addUnlisted(listed) == false
         var returned: [Swapped] = []
         for (file, isFinished) in zip(batch, finished) {
-            if isFinished {
+            if isFinished, isListed || file.kind == nil {
                 if retry, file.kind != nil {
                     close(file.folder)
                     continue
@@ -487,10 +490,11 @@ final class FileSwap {
         guard !returned.isEmpty else { return }
         // The same for the new files, in case one was changed meanwhile.
         let later = self.writers()
-        for file in returned {
+        for (file, isUnlisted) in returned.map({ file in (file, listed.contains { $0.path == file.path }) }) {
             if !later.contains(OpenFiles.Identity(file.new)), holdsTheSame(file.original, at: AT_FDCWD, file, as: file.new) {
                 file.place.remove(file.waiting)
-                file.done(.unchanged(writers.contains(OpenFiles.Identity(file.stamp)) ? .open : .changed), nil)
+                file.done(isUnlisted ? .failed(Self.unlistedMessage)
+                    : .unchanged(writers.contains(OpenFiles.Identity(file.stamp)) ? .open : .changed), nil)
             } else {
                 file.done(.kept(keep(file)), nil)
             }

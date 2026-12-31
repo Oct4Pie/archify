@@ -918,6 +918,7 @@ final class ShrinkTests: XCTestCase {
         swap.remember = { files in
             listed += files
             XCTAssertEqual(try? self.waiting(), original)
+            return true
         }
         guard case .replaced(let freed) = swap.merge(second, expecting: original, with: first, expecting: try stamp(first)) else { return XCTFail("not merged") }
         XCTAssertEqual(listed.map(\.path), [second])
@@ -926,6 +927,23 @@ final class ShrinkTests: XCTestCase {
         // Taking it back isn't something to undo.
         guard case .replaced = swap.restore(second, .merge) else { return XCTFail("not restored") }
         XCTAssertEqual(listed.count, 1)
+    }
+
+    func testAFileThatCannotBeListedGoesBack() throws {
+        let contents = Self.random(1_500_000), text = Self.text(1_500_000)
+        let first = try write("a", contents), second = try write("b", contents), third = try write("c", text)
+        let merged = try stamp(second), compressed = try stamp(third)
+        swap.remember = { _ in false }
+        XCTAssertEqual(swap.merge(second, expecting: merged, with: first, expecting: try stamp(first)), .failed(FileSwap.unlistedMessage))
+        XCTAssertEqual(swap.compress(third, expecting: compressed), .failed(FileSwap.unlistedMessage))
+        XCTAssertEqual(try stamp(second), merged)
+        XCTAssertEqual(try stamp(third), compressed)
+        XCTAssertEqual(data(second), contents)
+        XCTAssertEqual(data(third), text)
+        // Neither version waits anywhere.
+        let changes = ArchifySupport.folder.appendingPathComponent("Changes").path
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: changes).filter { $0.contains("/") && !$0.hasSuffix("/lock") }, [])
+        XCTAssertEqual(KeptVersions().all(), [])
     }
 
     func testAMergeCutShortBeforeItWasListedCanBeUndone() throws {

@@ -16,8 +16,6 @@ struct ShrinkSummary: Equatable {
     /// For each file that has two versions now, where the other one is.
     var kept: [String] = []
     var wasCanceled = false
-    /// The Undo page doesn't list some of it.
-    var isMissingFromUndo = false
 
     mutating func add(_ outcome: FileSwap.Outcome) {
         switch outcome {
@@ -46,9 +44,6 @@ struct ShrinkSummary: Equatable {
             let message = "\(files(failed)) couldn't be changed and \(failed == 1 ? "is" : "are") as before\(firstError.map { ": \($0)" } ?? ".")"
             text = [text, message].compactMap { $0 }.joined(separator: " ")
         }
-        if isMissingFromUndo {
-            text = [text, "The Undo page doesn't list all of it."].compactMap { $0 }.joined(separator: " ")
-        }
         return text
     }
 }
@@ -59,9 +54,7 @@ private final class ShrinkRun {
     private let lock = NSLock()
     private var summary = ShrinkSummary()
     private var finished: UInt64 = 0
-    /// Changed, and not in the journal yet.
-    private var changed: [ShrunkFile] = []
-    /// What those and the ones in the journal freed.
+    /// What the files in the journal freed.
     private var freed: UInt64 = 0
     private let journal: UndoJournal
     private var lastReport = Date.distantPast
@@ -75,14 +68,16 @@ private final class ShrinkRun {
     }
 
     /// So they can be undone, also if Archify or the Mac stops right after.
-    func remember(_ files: [FileSwap.Finished]) {
+    /// If this isn't true, `FileSwap` puts the originals back.
+    func remember(_ files: [FileSwap.Finished]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        for file in files {
-            freed += file.freed
-            if let file = ShrunkFile(path: file.path, stamp: file.new) { changed.append(file) } else { journal.noteMissing() }
-        }
-        save()
+        let items = files.compactMap { ShrunkFile(path: $0.path, stamp: $0.new) }
+        let size = files.reduce(freed) { $0 + $1.freed }
+        guard items.count == files.count,
+              journal.add(items, size: size, name: ((items.first?.path ?? "") as NSString).lastPathComponent, isRetried: true) else { return false }
+        freed = size
+        return true
     }
 
     func add(_ outcome: FileSwap.Outcome, size: UInt64) {
@@ -100,14 +95,7 @@ private final class ShrinkRun {
     func finish() {
         lock.lock()
         defer { lock.unlock() }
-        save()
         journal.finish(size: freed)
-    }
-
-    private func save() {
-        // What couldn't be written is tried again the next time.
-        if journal.add(changed, size: freed, name: ((changed.first?.path ?? "") as NSString).lastPathComponent, isRetried: true) { changed = [] }
-        summary.isMissingFromUndo = journal.isMissingItems || !changed.isEmpty
     }
 
     var result: ShrinkSummary {
@@ -857,7 +845,7 @@ private struct ShrinkResult: View {
                 summary.leftAlone,
                 summary.done > 0 ? "If you use Time Machine, macOS can hold on to the space for up to a day." : nil
             ].compactMap { $0 }.joined(separator: " "),
-            kind: summary.failed == 0 && summary.kept.isEmpty && !summary.isMissingFromUndo ? .success : .warning,
+            kind: summary.failed == 0 && summary.kept.isEmpty ? .success : .warning,
             onDismiss: onDismiss,
             canUndo: summary.done > 0
         )

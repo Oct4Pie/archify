@@ -371,7 +371,9 @@ struct TrashReviewScreen: View {
             }
         }
         .alert(
-            risky.count == 1 ? "Are you sure you want to move “\(risky[0].title)” to the Trash?" : "Are you sure you want to move these to the Trash?",
+            selection.count == 1 && risky.count == 1
+                ? "Move “\(risky[0].title)” to the Trash?"
+                : "Move all \(selection.count.formatted()) selected items to the Trash?",
             isPresented: $isAskingAgain
         ) {
             Button("Move to Trash", role: .destructive, action: confirm)
@@ -387,8 +389,7 @@ struct TrashReviewScreen: View {
     }
 
     private var reasons: String {
-        if risky.count == 1 { return risky[0].warning ?? "" }
-        var lines = risky.prefix(5).map { "“\($0.title)”: \($0.warning ?? "")" }
+        var lines = risky.prefix(5).map { "“\($0.title)” in \(SpaceFormat.location($0.path))\n\($0.warning ?? "")" }
         if risky.count > 5 { lines.append("And \(risky.count - 5) more, marked in the list.") }
         return lines.joined(separator: "\n\n")
     }

@@ -18,7 +18,7 @@
 
 Most cleaners free space by deleting files. Archify can also free it without deleting any of yours:
 
-- **Apps can get smaller.** Many apps contain code for both Apple silicon and Intel. Archify can remove code your Mac doesn't need and compress the app's files.
+- **Apps can get smaller.** Many apps contain code for both Apple silicon and Intel. Archify can remove the code your Mac doesn't need and compress the app's files, and the app's signature stays valid.
 - **Identical files share one place on the disk.** Every file stays where it is, and changing one doesn't change the others.
 - **Folders you rarely change take less room.** macOS keeps the files compressed and unpacks them as an app reads them.
 
@@ -57,7 +57,7 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 
 - **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
 - **Applications** shows the space each app takes, including its data and caches, and helps you uninstall or reset it.
-- **Languages** removes translations you select. Archify skips your preferred languages. Check for languages you use in individual apps before you confirm.
+- **Languages** removes translations you select. Your preferred languages and each app's main language are kept. If you chose another language for a single app, check for it before you confirm.
 - **Optimize a Copy** makes a smaller copy of one app and never changes the original.
 
 ### Safety

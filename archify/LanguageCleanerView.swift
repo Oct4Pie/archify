@@ -99,7 +99,7 @@ struct LanguageCleanerView: View {
                 openAppsMessage
                     + "Languages: \(Self.list(selectedLanguageNames)).\nApps: \(Self.list(viewModel.selectedAppNames)).\n\n"
                     + "This frees about \(formatSize(viewModel.selectedSize)). "
-                    + "Check for languages you use in individual apps. "
+                    + "Your languages and each app's main language are kept, but not a language you chose for a single app. "
                     + "Apps in /Applications require an administrator password. "
                     + "To get a language back, reinstall the app."
             )
@@ -257,7 +257,7 @@ struct LanguageCleanerView: View {
                         ArchifyInfoButton(
                             title: "Removing languages",
                             message: "Archify keeps your preferred languages and each app's main language. "
-                                + "Check for languages you use in individual apps. An update may bring back languages you remove. "
+                                + "It doesn't know about a language you chose for a single app, so check for those. An update may bring back languages you remove. "
                                 + "To get a language back sooner, reinstall the app."
                         )
                     }

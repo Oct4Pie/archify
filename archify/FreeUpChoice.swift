@@ -38,6 +38,22 @@ struct FreeUpChoice<Part: Hashable> {
     }
 }
 
+/// Whether the path, or a folder it is in, meets the test. It runs for every
+/// file of thousands of duplicates each time the person picks something, so
+/// it cuts the path itself rather than asking Foundation for each folder.
+func pathOrFolder(of path: String, meets test: (String) -> Bool) -> Bool {
+    var path = path
+    path.makeContiguousUTF8()
+    guard path.utf8.count > 1 else { return false }
+    if test(path) { return true }
+    var end = path.utf8.endIndex
+    while let slash = path.utf8[..<end].lastIndex(of: UInt8(ascii: "/")), slash > path.utf8.startIndex {
+        if test(String(path[..<slash])) { return true }
+        end = slash
+    }
+    return false
+}
+
 /// Files and folders that stay where they are.
 struct KeptPaths {
     private let paths: Set<String>
@@ -46,20 +62,19 @@ struct KeptPaths {
 
     init(_ paths: [String]) {
         self.paths = Set(paths)
-        parents = Set(paths.flatMap(Self.folders))
+        var parents: Set<String> = []
+        for path in paths {
+            _ = pathOrFolder(of: path) { folder in
+                if folder != path { parents.insert(folder) }
+                return false
+            }
+        }
+        self.parents = parents
     }
 
     /// Whether changing the path would change one of these.
     func touches(_ path: String) -> Bool {
-        paths.contains(path) || parents.contains(path) || Self.folders(path).contains(where: paths.contains)
-    }
-
-    private static func folders(_ path: String) -> [String] {
-        var folders: [String] = [], path = (path as NSString).deletingLastPathComponent as NSString
-        while path.length > 1 {
-            folders.append(path as String)
-            path = path.deletingLastPathComponent as NSString
-        }
-        return folders
+        guard !paths.isEmpty else { return false }
+        return parents.contains(path) || pathOrFolder(of: path, meets: paths.contains)
     }
 }

@@ -165,12 +165,7 @@ final class OverviewModel: ObservableObject {
 
     /// Whether one of the folders is, or holds, the path.
     static func holds(_ folders: Set<String>, _ path: String) -> Bool {
-        var path = path as NSString
-        while path.length > 1 {
-            if folders.contains(path as String) { return true }
-            path = path.deletingLastPathComponent as NSString
-        }
-        return false
+        pathOrFolder(of: path, meets: folders.contains)
     }
 
     /// The groups without files that go to the Trash anyway.
@@ -508,7 +503,9 @@ struct OverviewView: View {
                     Spacer(minLength: 0)
                     switch phase {
                     case .idle: idle
-                    case .scanning, .found: results
+                    case .scanning: results
+                    // Not worked out again for each click while the review covers it.
+                    case .found: if plan == nil { results }
                     case .freeing: freeing
                     case .done: done
                     }

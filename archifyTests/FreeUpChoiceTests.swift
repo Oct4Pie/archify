@@ -13,6 +13,31 @@ final class FreeUpChoiceTests: XCTestCase {
         (ids ?? all).filter { choice.includes($0, in: 1) }
     }
 
+    func testFindsAFolderAPathIsIn() {
+        func holds(_ folders: Set<String>, _ path: String) -> Bool { pathOrFolder(of: path, meets: folders.contains) }
+        XCTAssertTrue(holds(["/A/B"], "/A/B"))
+        XCTAssertTrue(holds(["/A/B"], "/A/B/c/d.txt"))
+        XCTAssertTrue(holds(["/A"], "/A/B/c"))
+        XCTAssertFalse(holds(["/A/B"], "/A/Bc/d"))
+        XCTAssertFalse(holds(["/A/B/c"], "/A/B"))
+        XCTAssertFalse(holds(["/"], "/A"))
+        XCTAssertFalse(holds([""], "/A"))
+        XCTAssertFalse(holds([], "/A/B"))
+        // The same name can be stored in two ways.
+        XCTAssertTrue(holds(["/A/Caf\u{E9}"], "/A/Cafe\u{301}/d"))
+        // As Foundation cuts them.
+        for path in ["/A/B/c.d/e f", "/Users/x/Library/Caches/org.é/🙂/a", "/A", "/"] {
+            var folders: [String] = [], left = path as NSString
+            while left.length > 1 {
+                folders.append(left as String)
+                left = left.deletingLastPathComponent as NSString
+            }
+            var cut: [String] = []
+            _ = pathOrFolder(of: path) { cut.append($0); return false }
+            XCTAssertEqual(cut, folders)
+        }
+    }
+
     func testKnowsWhetherAnythingIsLeftOut() {
         var choice = FreeUpChoice<String>()
         XCTAssertTrue(choice.isEverything)

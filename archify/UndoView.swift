@@ -126,7 +126,7 @@ struct UndoView: View {
                 ArchifyCard {
                     ArchifyEmptyState(
                         title: model.isLoaded ? "Nothing to undo" : "One moment",
-                        message: model.isLoaded ? "What you move to the Trash, merge, or compress with Archify shows up here." : "Reading what Archify did.",
+                        message: model.isLoaded ? "Archify lists saved Trash moves, merges and compressions here." : "Reading what Archify did.",
                         systemImage: "arrow.uturn.backward"
                     )
                 }
@@ -136,7 +136,7 @@ struct UndoView: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text("The list holds the last \(UndoStore.maximumCount) things Archify did, with the names of the files, and stays on this Mac. Optimized apps and removed languages aren't listed. To get those back, reinstall the app.")
+                Text("Archify keeps up to \(UndoStore.maximumCount) entries on this Mac, including file names. If a move is missing, check the Trash in Finder. To restore an optimized app or a language, reinstall the app.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

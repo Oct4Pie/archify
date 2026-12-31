@@ -63,7 +63,7 @@ It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are sig
 ### Safety
 
 - **Safety Check** lists startup items, running apps, their signatures and the status of macOS protections. It doesn't scan for malware.
-- **Undo** puts back what you moved to the Trash, and makes merged or compressed files full size again.
+- **Undo** can put files back from the Trash and make merged or compressed files full size again.
 
 You can exclude apps from optimizing, or select apps in Finder and choose **Services → Optimize with Archify**.
 
@@ -76,7 +76,7 @@ You can exclude apps from optimizing, or select apps in Finder and choose **Serv
 - **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
 - **Removing means moving to the Trash**, so you can put things back until you empty it. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
 
-Undo remembers your last 60 changes, and can only put back what is still in the Trash. The disk has to be connected. What Optimize Apps and Languages change can't be undone there: to get back a language, the code for other Macs, or uncompressed app files, reinstall the app.
+Undo keeps up to 60 entries. Connect the disk first. You may need free space to undo a merge or compression. If Archify couldn't save a move, look in the Trash in Finder before you empty it. To restore an optimized app or a removed language, reinstall the app.
 
 Some apps check their own files, use copy protection, or have their own updaters, and may object to being changed even though macOS accepts them. If you're unsure, try **Optimize a Copy** first, which works on a copy.
 

@@ -28,6 +28,7 @@
 - Space Savings is now part of Optimize Apps, under Measure Other Apps.
 - Archify no longer removes code from an app whose parts need different kinds, such as an Intel helper in an app for Apple silicon, or an arm64 library beside an arm64e one. It could break them. Those apps are still compressed.
 - Optimize Apps warns you if Archify detects an unfinished repair. It names the app when it can read the record.
+- The Optimize Apps list stays in place while apps are optimized, and updates when the run ends.
 - Languages checks the app again before removal. After an interruption, Archify tries to put back moved languages and keeps the original folder if another has taken its place.
 - An app with a program running in the background is left alone, not only one you can see.
 - Compressing skips files that share their storage with a copy, as that would use more space.
@@ -42,6 +43,7 @@
 
 ### Everywhere
 
+- Long lists respond faster when you open them, search or select items.
 - Moving folders with synced or cloud-only files to the Trash asks again, because it can remove them from your other devices too.
 - Large scans say when some folders couldn't be read, instead of leaving them out silently.
 - What Grew compares only scans of the same disk, and leaves out folders that one of the scans couldn't read.

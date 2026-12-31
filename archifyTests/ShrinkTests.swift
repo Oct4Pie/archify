@@ -549,6 +549,18 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNotNil(keep.reasonToStay(other))
     }
 
+    func testKeepLeavesFilesWithAResourceForkAlone() throws {
+        for index in 0...1 {
+            let pair = try group(["a-\(index)", "b-\(index)"], Data("same".utf8))
+            let path = pair.files[index].path
+            XCTAssertEqual(setxattr(path, "com.apple.ResourceFork", "extra", 5, 0, 0), 0)
+            let files = try pair.files.map { DuplicateGroup.File(path: $0.path, stamp: try stamp($0.path), own: $0.own) }
+            let current = DuplicateGroup(source: files[0], copies: [files[1]])
+            let keep = try XCTUnwrap(KeepOnlyOne(current, keeping: current.source.path))
+            XCTAssertNotNil(keep.reasonToStay(files[1].path))
+        }
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

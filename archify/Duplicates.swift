@@ -73,6 +73,13 @@ final class KeepOnlyOne {
         guard other.stamp.file != kept.stamp.file || other.stamp.device != kept.stamp.device else {
             return "It is the file you keep, under another name."
         }
+        // The data fork alone cannot tell us whether a Mac document is a duplicate.
+        for descriptor in [first, second] {
+            let size = fgetxattr(descriptor, "com.apple.ResourceFork", nil, 0, 0, 0)
+            guard size == 0 || (size < 0 && errno == ENOATTR) else {
+                return "Archify couldn't rule out extra data in a resource fork, so it kept both files."
+            }
+        }
         guard FileSwap.haveSameContents(first, second, length: off_t(kept.stamp.length)) else {
             return "It isn't the same as the file you keep, or can't be read now, so it was left alone."
         }

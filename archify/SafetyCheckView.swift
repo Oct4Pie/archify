@@ -53,7 +53,7 @@ final class SafetyCheckViewModel: ObservableObject {
         review = TrashReview(
             title: "Stop “\(item.name)” from starting by itself?",
             message: item.isLeftover
-                ? "The app it belongs to is gone. The file goes to the Trash, and you can put it back from there."
+                ? "Archify couldn't find what this file starts. Check that its disk is connected. The file goes to the Trash, and you can put it back from there."
                 : "The file that starts it goes to the Trash. The app itself stays, and may stop updating or working in the background. You can put the file back from the Trash.",
             actionTitle: "Move to Trash",
             items: [row],

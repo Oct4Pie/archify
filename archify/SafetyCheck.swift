@@ -191,13 +191,13 @@ struct SafetyScanner {
                 : make(.notice, "It runs commands instead of an app, so there is no developer to check.")
         }
         if let script = job.script {
-            guard exists(script) else { return make(.notice, "The script it starts is gone, so it does nothing.", isLeftover: true) }
+            guard exists(script) else { return make(.notice, "Archify couldn't find the script it starts.", isLeftover: true) }
             if Self.isUnusualPlace(script) { return make(.warning, "It runs a script from a folder where apps don't keep theirs.") }
             return make(.notice, "It runs a script, which can't show who made it.")
         }
         // Such as a name macOS looks up when it starts.
         guard let program = job.program, program.hasPrefix("/") else { return make(.notice, "It doesn't say where the app it starts is.") }
-        guard exists(program) else { return make(.notice, "The app it starts is gone, so it does nothing.", isLeftover: true) }
+        guard exists(program) else { return make(.notice, "Archify couldn't find the program it starts.", isLeftover: true) }
         let (level, reason) = Self.judge(program, signature ?? .unreadable)
         return make(level, reason, isUnread: (signature ?? .unreadable) == .unreadable)
     }

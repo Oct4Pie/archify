@@ -941,6 +941,14 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNil(job([:]).program)
     }
 
+    func testMissingStartupProgramMayBeOnADisconnectedDisk() throws {
+        let job = SafetyScanner.job(["Program": "/Volumes/Example/Tool"], file: "/Example.plist", origin: .login)
+        let scanner = SafetyScanner(exists: { _ in false })
+        let item = try XCTUnwrap(scanner.items(jobs: [job], running: []).first)
+        XCTAssertTrue(item.isLeftover)
+        XCTAssertFalse(item.reason.contains("gone"))
+    }
+
     func testAProgramIsGoneOnlyWhenThatIsCertain() throws {
         let path = try write("private/program", Data("x".utf8))
         XCTAssertTrue(SafetyScanner.mayExist(path))

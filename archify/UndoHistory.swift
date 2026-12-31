@@ -75,8 +75,25 @@ struct TrashedItem: Codable, Equatable {
         case .inTrash: break
         }
         let folder = (original as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        guard renamex_np(trashed, original, UInt32(RENAME_EXCL)) != 0 else { return nil }
+        // A folder on the way back may now be a link. Even creating a
+        // missing subfolder through that link would change the wrong place.
+        let unavailable = "Check the original folder for “\(name)”. The item is still in the Trash."
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var parent = open("/", flags)
+        guard parent >= 0 else { return unavailable }
+        defer { close(parent) }
+        for component in folder.split(separator: "/") {
+            let part = String(component)
+            guard part != ".", part != ".." else { return unavailable }
+            var child = openat(parent, part, flags)
+            if child < 0, errno == ENOENT, mkdirat(parent, part, 0o700) == 0 {
+                child = openat(parent, part, flags)
+            }
+            guard child >= 0 else { return unavailable }
+            close(parent)
+            parent = child
+        }
+        guard renameatx_np(AT_FDCWD, trashed, parent, name, UInt32(RENAME_EXCL)) != 0 else { return nil }
         switch errno {
         case EEXIST: return "There is a new “\(name)” where it was."
         case EACCES, EPERM:

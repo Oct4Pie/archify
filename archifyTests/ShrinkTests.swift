@@ -1583,6 +1583,16 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(store.records(), [])
     }
 
+    func testUndoDoesNotFollowAReplacementFolderLink() throws {
+        let path = try write("trash/file", Data("mine".utf8))
+        let item = try XCTUnwrap(TrashedItem(original: home + "/Docs/Sub/file", trashed: path))
+        try FileManager.default.createDirectory(atPath: home + "/Elsewhere", withIntermediateDirectories: true)
+        XCTAssertEqual(symlink(home + "/Elsewhere", home + "/Docs"), 0)
+        XCTAssertNotNil(item.putBack())
+        XCTAssertEqual(data(path), Data("mine".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/Elsewhere/Sub"))
+    }
+
     func testUndoListKeepsTheNewestAndIsPrivate() throws {
         let store = store()
         for index in 0..<(UndoStore.maximumCount + 5) {

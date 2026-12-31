@@ -202,7 +202,7 @@ struct ApplicationsView: View {
                             viewModel.selectOlderCopies()
                         }
                         .disabled(viewModel.isRemoving)
-                        .help("Select every copy listed here that is an older version or build than another one. Only the apps are selected. Their data stays.")
+                        .help("Adds the older copies shown here. Anything already checked stays checked.")
                     }
                 }
 

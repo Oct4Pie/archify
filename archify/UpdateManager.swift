@@ -157,7 +157,7 @@ struct UpdateSettingsView: View {
                             "Tell me when optimized apps have updated",
                             isOn: $checksOptimizedApps
                         )
-                        Text("Archify checks the apps you optimized each time it opens. It doesn't go online or run in the background.")
+                        Text("When Archify opens, it checks the apps you optimized on this Mac.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

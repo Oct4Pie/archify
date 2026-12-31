@@ -976,7 +976,9 @@ private struct DiskSpaceBar: View {
                 let scale = geometry.size.width / Double(space.total)
                 let shown = parts.filter { $0.1 > 0 }
                 let used = Double(space.total - min(space.free, space.total))
-                let found = min(Double(shown.reduce(0) { $0 + $1.1 }), used)
+                let estimate = shown.reduce(0.0) { $0 + Double($1.1) }
+                let found = min(estimate, used)
+                let partScale = scale * found / max(estimate, 1)
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.primary.opacity(0.1))
                     HStack(spacing: 2) {
@@ -986,9 +988,11 @@ private struct DiskSpaceBar: View {
                         ForEach(shown.indices, id: \.self) { index in
                             Rectangle()
                                 .fill(shown[index].0.left)
-                                .frame(width: max(Double(shown[index].1) * scale - 2, 3))
+                                .frame(width: max(Double(shown[index].1) * partScale - 2, 3))
                         }
                     }
+                    .frame(width: used * scale, alignment: .leading)
+                    .clipped()
                 }
                 .clipShape(Capsule())
             }

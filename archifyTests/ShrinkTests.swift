@@ -499,6 +499,77 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(data(path), contents + Data("more".utf8))
     }
 
+    // MARK: Keeping only one
+
+    private func group(_ names: [String], _ contents: Data) throws -> DuplicateGroup {
+        let files = try names.map { name -> DuplicateGroup.File in
+            let path = try write(name, contents)
+            return DuplicateGroup.File(path: path, stamp: try stamp(path), own: UInt64(contents.count))
+        }
+        return DuplicateGroup(source: files[0], copies: Array(files.dropFirst()))
+    }
+
+    func testOnlyUnchangedCopiesOfTheKeptFileMayGo() throws {
+        let contents = Self.random(300_000)
+        let group = try group(["a", "b", "c", "d", "e"], contents)
+        let keep = try XCTUnwrap(KeepOnlyOne(group, keeping: home + "/c"))
+        XCTAssertEqual(keep.others.map(\.path), ["a", "b", "d", "e"].map { home + "/" + $0 })
+        XCTAssertNil(keep.reasonToStay(home + "/a"))
+        XCTAssertNil(keep.reasonToStay(home + "/a"))
+        // Never the kept file, or one that wasn't listed.
+        XCTAssertNotNil(keep.reasonToStay(home + "/c"))
+        XCTAssertNotNil(keep.reasonToStay(home + "/f"))
+        // Changed since the scan, before and after it was compared.
+        try write("b", Self.random(300_000))
+        XCTAssertEqual(keep.reasonToStay(home + "/b"), ReviewedItem.changedMessage)
+        try write("a", Self.random(300_000))
+        XCTAssertEqual(keep.reasonToStay(home + "/a"), ReviewedItem.changedMessage)
+        // Without the kept file, everything stays.
+        XCTAssertNil(keep.reasonToStay(home + "/d"))
+        try FileManager.default.moveItem(atPath: home + "/c", toPath: home + "/moved")
+        for name in ["d", "e"] { XCTAssertEqual(keep.reasonToStay(home + "/" + name), KeepOnlyOne.keptChangedMessage) }
+        try FileManager.default.createSymbolicLink(atPath: home + "/c", withDestinationPath: home + "/e")
+        XCTAssertEqual(keep.reasonToStay(home + "/e"), KeepOnlyOne.keptChangedMessage)
+        XCTAssertNil(KeepOnlyOne(group, keeping: home + "/f"))
+    }
+
+    func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
+        let contents = Self.random(300_000)
+        let kept = try write("a", contents)
+        var other = contents
+        other[150_000] ^= 1
+        let different = try write("b", other)
+        try FileManager.default.linkItem(atPath: kept, toPath: home + "/link")
+        let files = try [kept, different, home + "/link"].map { DuplicateGroup.File(path: $0, stamp: try stamp($0), own: 1) }
+        let keep = try XCTUnwrap(KeepOnlyOne(DuplicateGroup(source: files[0], copies: Array(files.dropFirst())), keeping: kept))
+        XCTAssertNotNil(keep.reasonToStay(different))
+        XCTAssertNotNil(keep.reasonToStay(home + "/link"))
+    }
+
+    func testAGroupKeepsItsPlaceWhenItsSourceGoes() throws {
+        let group = try group(["a", "b", "c"], Self.random(20_000))
+        let kept = group.copies[1]
+        XCTAssertNil(group.removing([home + "/a", home + "/b"], keeping: kept))
+        let left = try XCTUnwrap(group.removing([home + "/a"], keeping: kept))
+        XCTAssertEqual(left.id, group.id)
+        XCTAssertEqual(left.source, kept)
+        XCTAssertEqual(left.copies, [group.copies[0]])
+        // What someone wrongly says moved can't take the kept file along.
+        XCTAssertEqual(group.removing([kept.path], keeping: kept)?.files.count, 3)
+    }
+
+    func testFindsTheProjectAFileIsIn() throws {
+        try write("Sites/shop/package.json", Data("{}".utf8))
+        try write("Sites/shop/packages/ui/package.json", Data("{}".utf8))
+        let image = try write("Sites/shop/packages/ui/images/a.png", Self.random(10))
+        let photo = try write("Pictures/a.png", Self.random(10))
+        try write("package.json", Data("{}".utf8))
+        var known: [String: Bool] = [:]
+        XCTAssertEqual(KeepOnlyOne.project(of: image, home: home, known: &known), home + "/Sites/shop")
+        XCTAssertNil(KeepOnlyOne.project(of: photo, home: home, known: &known))
+        XCTAssertNil(KeepOnlyOne.project(of: home + "/package.json", home: home, known: &known))
+    }
+
     func testRandomDataIsNotCompressed() throws {
         let contents = Self.random(500_000)
         let path = try write("a.bin", contents)

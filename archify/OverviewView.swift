@@ -209,7 +209,7 @@ final class OverviewModel: ObservableObject {
     /// What the page lists is from the home folder, not another one that
     /// was scanned there.
     fileprivate func isComplete(_ duplicates: DuplicatesViewModel) -> Bool {
-        duplicates.root == SpaceKind.home && (duplicates.phase == .found || duplicates.phase == .merging)
+        duplicates.root == SpaceKind.home && [.found, .merging, .removing].contains(duplicates.phase)
     }
 
     private func finish(

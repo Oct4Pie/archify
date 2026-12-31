@@ -12,6 +12,7 @@
 ### Free space without deleting
 
 - Merge Duplicates lets identical files share one place on the disk. Every file stays where it is, and changing one doesn't change the others.
+- Keep Only One is there if you'd rather have a single file. You choose which one stays, and review the others before they go to the Trash. Files in projects or websites aren't selected for you.
 - Compress Folders has macOS keep files you haven't changed for 30 days compressed. Apps open them as usual, though very large ones open a little slower.
 - Files are compared byte by byte before they are replaced. Files that are open, or that changed since the scan, are left alone, and so are folders Archify can tell are synced.
 

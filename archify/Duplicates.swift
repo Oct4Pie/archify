@@ -17,16 +17,108 @@ struct DuplicateGroup: Identifiable, Equatable {
         let own: UInt64
     }
 
-    var id: String { source.path }
+    /// Stays the same when the source goes to the Trash and others remain.
+    let id: String
     /// The file whose storage the others will share.
     let source: File
     /// The others, which can free space.
     let copies: [File]
 
+    init(source: File, copies: [File], id: String? = nil) {
+        self.id = id ?? source.path
+        self.source = source
+        self.copies = copies
+    }
+
     var name: String { (source.path as NSString).lastPathComponent }
     var files: [File] { [source] + copies }
     var length: UInt64 { UInt64(source.stamp.length) }
     var savings: UInt64 { copies.reduce(0) { $0 + $1.own } }
+
+    /// The group without files that moved away, led by `kept`. Nil when only
+    /// that one is left.
+    func removing(_ moved: Set<String>, keeping kept: File) -> DuplicateGroup? {
+        let left = files.filter { $0.path != kept.path && !moved.contains($0.path) }
+        return left.isEmpty ? nil : DuplicateGroup(source: kept, copies: left, id: id)
+    }
+}
+
+/// Keeps one file of a group while the others go to the Trash. Right before
+/// each one moves, it has to be the same as the kept file, byte by byte, and
+/// that file has to be where it was. Used by one thread at a time.
+final class KeepOnlyOne {
+    let kept: DuplicateGroup.File
+    let others: [DuplicateGroup.File]
+    private var compared: Set<String> = []
+
+    static let keptChangedMessage = "The file you keep changed or can't be read now, so this one was left alone. Scan again to see them as they are now."
+
+    init?(_ group: DuplicateGroup, keeping path: String) {
+        guard let kept = group.files.first(where: { $0.path == path }) else { return nil }
+        self.kept = kept
+        others = group.files.filter { $0.path != path }
+    }
+
+    /// Why the file stays after all, or nil. Reads both files once.
+    func reasonToStay(_ path: String) -> String? {
+        guard let other = others.first(where: { $0.path == path }) else { return ReviewedItem.changedMessage }
+        let first = open(kept.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard first >= 0 else { return Self.keptChangedMessage }
+        defer { close(first) }
+        guard Self.stamp(first) == kept.stamp else { return Self.keptChangedMessage }
+        let second = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard second >= 0 else { return "Archify can't read it now, so it was left alone." }
+        defer { close(second) }
+        guard Self.stamp(second) == other.stamp else { return ReviewedItem.changedMessage }
+        // Two names of one file, not two files.
+        guard other.stamp.file != kept.stamp.file || other.stamp.device != kept.stamp.device else {
+            return "It is the file you keep, under another name."
+        }
+        if !compared.contains(path) {
+            guard FileSwap.haveSameContents(first, second, length: off_t(kept.stamp.length)) else {
+                return "It isn't the same as the file you keep, or can't be read now, so it was left alone."
+            }
+            compared.insert(path)
+        }
+        // Reading takes a while for a large file.
+        guard FileStamp(path: kept.path) == kept.stamp else { return Self.keptChangedMessage }
+        return FileStamp(path: path) == other.stamp ? nil : ReviewedItem.changedMessage
+    }
+
+    private static func stamp(_ descriptor: Int32) -> FileStamp? {
+        var info = stat()
+        return fstat(descriptor, &info) == 0 ? FileStamp(info) : nil
+    }
+
+    /// What shows that a folder is a project or website, whose files are
+    /// used from the place they are in.
+    private static let projectFiles = [
+        ".git", "package.json", "Package.swift", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt", "Gemfile",
+        "composer.json", "pom.xml", "build.gradle", "build.gradle.kts", "CMakeLists.txt", "Makefile", "index.html"
+    ]
+
+    /// The outermost project folder the file is in, or nil. The home folder
+    /// and the top of a disk can hold such files without being a project.
+    ///
+    /// - Parameter known: Answers for folders already looked at.
+    static func project(of path: String, home: String = SpaceKind.home, known: inout [String: Bool]) -> String? {
+        var found: String?
+        var folder = (path as NSString).deletingLastPathComponent
+        while folder.count > 1, folder != home, folder != "/Users/Shared", !["/Volumes", "/Users"].contains((folder as NSString).deletingLastPathComponent) {
+            let isProject = known[folder] ?? projectFiles.contains { name in
+                var info = stat()
+                return lstat(folder + "/" + name, &info) == 0
+            }
+            known[folder] = isProject
+            if isProject { found = folder }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
+        return found
+    }
+
+    static func projectWarning(_ folder: String) -> String {
+        "It is in the project or website “\((folder as NSString).lastPathComponent)”, which may stop working without it."
+    }
 }
 
 struct DuplicateScanner {

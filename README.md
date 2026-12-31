@@ -50,7 +50,7 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 
 ### Shrink
 
-- **Merge Duplicates** lets identical files share their storage. No file is deleted.
+- **Merge Duplicates** lets identical files share their storage. No file is deleted. To keep a single file instead, choose which one stays and move the others to the Trash.
 - **Compress Folders** compresses files you haven't changed for 30 days. They open as usual, though very large ones open a little slower.
 
 ### Apps

@@ -142,10 +142,27 @@ private enum ShrinkDisk {
 // MARK: - Duplicates
 
 final class DuplicatesViewModel: ObservableObject {
-    enum Phase { case idle, scanning, found, merging }
+    enum Phase { case idle, scanning, found, merging, removing }
+
+    /// Keep Only One, a page at a time: the file to keep, then the others.
+    enum KeepStep: Identifiable {
+        case choose(DuplicateGroup, chosen: String?)
+        case review(TrashReview, of: DuplicateGroup, KeepOnlyOne)
+
+        var id: String {
+            switch self {
+            case .choose(let group, _): return group.id
+            case .review(let review, _, _): return review.id.uuidString
+            }
+        }
+    }
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var groups: [DuplicateGroup] = []
+    @Published var keepStep: KeepStep?
+    @Published private(set) var isPreparing = false
+    @Published private(set) var trashed: TrashSummary?
+    private var keepRequest: UUID?
     /// Folders the scan couldn't read.
     @Published private(set) var unread: [String] = []
     @Published private(set) var selection: Set<String> = []
@@ -158,7 +175,7 @@ final class DuplicatesViewModel: ObservableObject {
     let control = RunControl()
     private let rules = ShrinkRules()
 
-    var isBusy: Bool { phase == .scanning || phase == .merging }
+    var isBusy: Bool { phase == .scanning || phase == .merging || phase == .removing }
     var savings: UInt64 { groups.reduce(0) { $0 + $1.savings } }
     var selected: [DuplicateGroup] { groups.filter { selection.contains($0.id) } }
 
@@ -183,6 +200,7 @@ final class DuplicatesViewModel: ObservableObject {
         let previous = phase
         problem = nil
         summary = nil
+        trashed = nil
         step = .listing(files: 0)
         phase = .scanning
         control.begin()
@@ -219,6 +237,101 @@ final class DuplicatesViewModel: ObservableObject {
     func selectAll() { selection = Set(groups.map(\.id)) }
     func selectNone() { selection = [] }
     func dismissSummary() { summary = nil }
+    func dismissTrashed() { trashed = nil }
+
+    // MARK: Keep Only One
+
+    func startKeeping(_ group: DuplicateGroup) {
+        guard phase == .found else { return }
+        keepStep = .choose(group, chosen: nil)
+    }
+
+    /// Lists the files other than `path`, with why each may be needed.
+    func reviewOthers(of group: DuplicateGroup, keeping path: String) {
+        guard phase == .found, !isPreparing, let keep = KeepOnlyOne(group, keeping: path) else { return }
+        isPreparing = true
+        let request = UUID()
+        keepRequest = request
+        DispatchQueue.global(qos: .userInitiated).async {
+            let review = Self.review(keep, name: group.name)
+            DispatchQueue.main.async {
+                self.isPreparing = false
+                // Back was pressed, or the page was left.
+                guard self.keepRequest == request, self.phase == .found else { return }
+                self.keepStep = .review(review, of: group, keep)
+            }
+        }
+    }
+
+    func forgetKeeping() {
+        keepRequest = nil
+        keepStep = nil
+    }
+
+    private static func review(_ keep: KeepOnlyOne, name: String) -> TrashReview {
+        let policy = TrashPolicy(allowedDirectories: Array(Set(keep.others.map { ($0.path as NSString).deletingLastPathComponent })))
+        var markers: [String: Bool] = [:], projects: [String: Bool] = [:]
+        let items = keep.others.map { file -> TrashReviewItem in
+            let contents = SpaceContents.read(file.path, markers: &markers)
+            let warning = [
+                KeepOnlyOne.project(of: file.path, known: &projects).map(KeepOnlyOne.projectWarning),
+                contents.flatMap { SpaceTrashRules.warning(path: file.path, isDirectory: false, contents: $0, isInCloud: $0.isInCloud, isSynced: $0.isSynced) }
+            ].compactMap { $0 }.joined(separator: " ")
+            return TrashReviewItem(
+                path: file.path,
+                title: (file.path as NSString).lastPathComponent,
+                detail: SpaceFormat.location(file.path),
+                size: contents == nil ? nil : FileStorage(path: file.path)?.own,
+                note: contents.flatMap { $0.shared > 0 ? "Another copy uses the same storage, so this frees little or no space." : nil },
+                refusal: contents == nil ? .missing
+                    : policy.refusal(for: file.path) ?? SpaceTrashRules.refusal(path: file.path, kind: .yours).map(TrashPolicy.Refusal.contents),
+                isPreselected: warning.isEmpty,
+                warning: warning.isEmpty ? nil : warning
+            )
+        }
+        let kept = (keep.kept.path as NSString).lastPathComponent
+        let isRisky = items.contains { $0.refusal == nil && $0.warning != nil }
+        return TrashReview(
+            title: "Move the other \(items.count == 1 ? "file" : "\(items.count.formatted()) files") to the Trash?",
+            message: "“\(kept)” in \(SpaceFormat.location(keep.kept.path)) stays."
+                + (isRisky ? " Files that something may still need aren't selected." : "")
+                + " You can put files back until you empty the Trash. The space is free after that.",
+            actionTitle: "Move to Trash",
+            items: items,
+            appPaths: [],
+            policy: policy,
+            reviewed: ReviewedItem.all(items.map(\.path))
+        )
+    }
+
+    func moveOthers(_ paths: [String], review: TrashReview, of group: DuplicateGroup, _ keep: KeepOnlyOne) {
+        forgetKeeping()
+        guard phase == .found, !paths.isEmpty else { return }
+        phase = .removing
+        summary = nil
+        trashed = nil
+        control.begin()
+        TrashAction.run(
+            paths, reviewed: review.reviewed,
+            sizes: Dictionary(review.items.map { ($0.path, $0.size ?? 0) }, uniquingKeysWith: { first, _ in first }),
+            policy: review.policy, quitting: [], control: control,
+            // Asked about all of them first, then about each right before it
+            // moves. That is when it is compared, so Cancel works in between.
+            check: { asked in
+                guard asked.count == 1, let reason = keep.reasonToStay(asked[0]) else { return [:] }
+                return [asked[0]: reason]
+            }
+        ) { result in
+            self.control.finish()
+            let left = group.removing(Set(result.moved.map(\.path)), keeping: keep.kept)
+            self.groups = self.groups.compactMap { $0.id == group.id ? left : $0 }
+            if left == nil { self.selection.remove(group.id) }
+            self.trashed = result
+            self.phase = .found
+        }
+    }
+
+    // MARK: Merging
 
     /// - Parameter only: The files to merge instead of those selected now.
     func merge(only: [DuplicateGroup]? = nil, completion: (() -> Void)? = nil) {
@@ -229,6 +342,7 @@ final class DuplicatesViewModel: ObservableObject {
         }
         phase = .merging
         summary = nil
+        trashed = nil
         progress = 0
         running = ShrinkSummary()
         control.begin()
@@ -249,7 +363,7 @@ final class DuplicatesViewModel: ObservableObject {
                     guard control.checkpoint() else {
                         // Only the unprocessed copies can still save space.
                         if index > 0 {
-                            let left = DuplicateGroup(source: group.source, copies: Array(group.copies[index...]))
+                            let left = DuplicateGroup(source: group.source, copies: Array(group.copies[index...]), id: group.id)
                             lock.lock()
                             partial[group.id] = left
                             lock.unlock()
@@ -324,11 +438,22 @@ struct DuplicatesView: View {
                 ArchifyNotice(title: problem.title, message: problem.message, kind: .warning)
             }
             if let summary = model.summary { ShrinkResult(summary: summary, verb: "Merged", onDismiss: model.dismissSummary) }
+            if let trashed = model.trashed {
+                ArchifyNotice(
+                    title: trashed.title,
+                    message: (trashed.wasCanceled ? "You stopped before the end. " : "") + trashed.message,
+                    kind: trashed.failed.isEmpty ? .success : .warning,
+                    onDismiss: model.dismissTrashed,
+                    canUndo: trashed.isUndoable
+                )
+            }
             switch model.phase {
             case .idle: intro
             case .scanning: scanning
             case .merging:
                 ShrinkProgress(title: "Merging identical files", summary: model.running, fraction: model.progress, control: model.control)
+            case .removing:
+                ArchifyProgressCard(title: "Moving to the Trash…", detail: "Archify compares each file with the one you keep first.", control: model.control)
             case .found:
                 if !model.unread.isEmpty { UnreadNotice(folders: model.unread) }
                 found
@@ -345,6 +470,19 @@ struct DuplicatesView: View {
         } message: {
             Text("Every file stays where it is and opens as before. Archify compares each pair byte by byte first. If you change one later, the others stay the same. You can undo this on the Undo page.")
         }
+        .archifyReview(item: $model.keepStep) { step in
+            switch step {
+            case .choose(let group, let chosen):
+                KeepOnlyOneScreen(group: group, chosen: chosen, isPreparing: model.isPreparing, back: model.forgetKeeping) {
+                    model.reviewOthers(of: group, keeping: $0)
+                }
+            case .review(let review, let group, let keep):
+                TrashReviewScreen(review: review, back: { model.keepStep = .choose(group, chosen: keep.kept.path) }) {
+                    model.moveOthers($0, review: review, of: group, keep)
+                }
+            }
+        }
+        .onDisappear { model.forgetKeeping() }
     }
 
     private var copies: Int { model.selected.reduce(0) { $0 + $1.copies.count } }
@@ -411,6 +549,15 @@ struct DuplicatesView: View {
                 set: { if $0 { expanded.insert(group.id) } else { expanded.remove(group.id) } }
             )) {
                 VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Button("Keep Only One…") { model.startKeeping(group) }
+                            .controlSize(.small)
+                            .accessibilityLabel("Keep only one \(group.name)")
+                        Text("Move the others to the Trash instead of merging.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.bottom, 4)
                     ForEach(group.files.prefix(50), id: \.path) { file in
                         HStack(spacing: 8) {
                             Text(SpaceFormat.location(file.path) + "/" + (file.path as NSString).lastPathComponent)
@@ -481,6 +628,111 @@ struct DuplicatesView: View {
                 .controlSize(.large)
                 .disabled(selected.isEmpty)
         }
+    }
+}
+
+/// Where someone picks the file that stays. Nothing is picked for them.
+private struct KeepOnlyOneScreen: View {
+    private struct Choice: Identifiable {
+        var id: String { file.path }
+        let file: DuplicateGroup.File
+        let name: String
+        let detail: String
+    }
+
+    let group: DuplicateGroup
+    let isPreparing: Bool
+    let back: () -> Void
+    let onContinue: (String) -> Void
+    private let choices: [Choice]
+    @State private var chosen: String?
+    @State private var search = ""
+
+    init(group: DuplicateGroup, chosen: String?, isPreparing: Bool, back: @escaping () -> Void, onContinue: @escaping (String) -> Void) {
+        self.group = group
+        self.isPreparing = isPreparing
+        self.back = back
+        self.onContinue = onContinue
+        choices = group.files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }.map { file in
+            let changed = Date(timeIntervalSince1970: TimeInterval(file.stamp.modifiedSeconds)).formatted(date: .abbreviated, time: .omitted)
+            return Choice(file: file, name: (file.path as NSString).lastPathComponent, detail: "\(SpaceFormat.location(file.path)) · Changed \(changed)")
+        }
+        _chosen = State(initialValue: chosen)
+    }
+
+    var body: some View {
+        let shown = search.isEmpty ? choices : choices.filter { $0.id.abbreviatedPath.localizedCaseInsensitiveContains(search) }
+        ArchifyReviewScreen(
+            title: "Which “\(group.name)” do you want to keep?",
+            message: "These \(choices.count.formatted()) files are identical. Next, you choose which of the others go to the Trash. If an app, project or website uses a file from its folder, merge them instead.",
+            back: back
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                if choices.count > 8 { ArchifySearchField(placeholder: "Search names and folders", text: $search) }
+                if shown.isEmpty {
+                    ArchifyEmptyState(title: "No matching files", message: "Try a different search.", systemImage: "magnifyingglass")
+                } else {
+                    ArchifyRowList(data: shown, fills: true, isFixed: true) { row($0) }
+                        .frame(maxHeight: max(CGFloat(shown.count) * 52 + 12, 120))
+                }
+            }
+        } bar: {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chosen.map { "Keeps “\(($0 as NSString).lastPathComponent)”" } ?? "Nothing is chosen yet")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(chosen.map { SpaceFormat.location($0) } ?? "Choose the file that stays where it is.")
+                        .font(.caption)
+                        .foregroundStyle(Color.primary.opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                Button(isPreparing ? "Checking…" : "Review the Others") { if let chosen { onContinue(chosen) } }
+                    .buttonStyle(ArchifyMainButtonStyle())
+                    .disabled(chosen == nil || isPreparing)
+            }
+        }
+    }
+
+    private func row(_ choice: Choice) -> some View {
+        let isChosen = chosen == choice.id
+        return HStack(spacing: 10) {
+            Button { chosen = choice.id } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: isChosen ? "largecircle.fill.circle" : "circle")
+                        .foregroundStyle(isChosen ? Color.accentColor : Color.secondary)
+                        .font(.title3)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(choice.name).lineLimit(1).truncationMode(.middle)
+                        Text(choice.detail)
+                            .font(.caption)
+                            .foregroundStyle(Color.primary.opacity(0.78))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(choice.id)
+            .accessibilityLabel("Keep \(choice.name), \(choice.detail)")
+            .accessibilityValue(isChosen ? "Selected" : "Not selected")
+
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: choice.id)])
+            } label: {
+                Image(systemName: "arrow.right.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Show in Finder")
+            .accessibilityLabel("Show \(choice.name) in Finder")
+        }
+        .frame(height: 52)
     }
 }
 

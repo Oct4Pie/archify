@@ -47,7 +47,7 @@ enum UtilityType: String, CaseIterable {
         case .batchProcessor:
             return "Make installed apps smaller in place"
         case .applications:
-            return "Review apps and the files Archify could match to them"
+            return "Uninstall or reset apps, and see the files Archify could match to them"
         case .leftovers:
             return "Remove leftovers, old installers, caches, and logs"
         case .storage:
@@ -75,15 +75,15 @@ enum UtilityType: String, CaseIterable {
         }
     }
 
-    static let cleanTools: [UtilityType] = [.leftovers, .storage, .systemData]
+    static let cleanTools: [UtilityType] = [.storage, .leftovers, .systemData]
 
     static let shrinkTools: [UtilityType] = [.duplicates, .folders]
 
     static let appTools: [UtilityType] = [
-        .batchProcessor,
         .applications,
-        .langCleaner,
-        .appProcessor
+        .batchProcessor,
+        .appProcessor,
+        .langCleaner
     ]
 }
 
@@ -156,13 +156,14 @@ struct ContentView: View {
                 sidebarSection("Clean", UtilityType.cleanTools)
                 sidebarSection("Shrink", UtilityType.shrinkTools)
                 sidebarSection("Apps", UtilityType.appTools)
-                sidebarSection("Safety", [.safetyCheck, .undo])
+                sidebarSection("Safety", [.safetyCheck])
             }
             .listStyle(.sidebar)
             .archifyClearList()
 
             Divider()
 
+            undoRow
             SpaceSavedFooter()
         }
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
@@ -183,6 +184,30 @@ struct ContentView: View {
         Section(title) {
             ForEach(utilities, id: \.self) { sidebarRow($0) }
         }
+    }
+
+    /// Below the list, where it stays in view whatever page is open.
+    private var undoRow: some View {
+        let isOpen = selectedUtility == .undo
+        return Button { selectedUtility = .undo } label: {
+            HStack(spacing: 10) {
+                Image(systemName: UtilityType.undo.icon)
+                    .foregroundStyle(.tint)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(UtilityType.undo.rawValue)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(isOpen ? 0.12 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .padding(.top, 8)
+        .help(UtilityType.undo.summary)
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 
     private func sidebarRow(_ utility: UtilityType) -> some View {

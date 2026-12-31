@@ -46,12 +46,16 @@ struct archifyApp: App {
                 Button("About Archify") {
                     NSApp.orderFrontStandardAboutPanel(options: [
                         .credits: NSAttributedString(
-                            string: "Free and open source. The licenses of Archify and the software in it are in the Help menu.",
+                            string: "Finds space on your Mac, clears what you choose, and makes apps smaller. Free and open source. The licenses of Archify and the software in it are in the Help menu.",
                             attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor]
                         )
                     ])
                     NSApp.activate(ignoringOtherApps: true)
                 }
+            }
+            CommandGroup(after: .undoRedo) {
+                Button("Show Archify Undo") { UndoViewModel.shared.isRequested = true }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
             }
             CommandGroup(replacing: .help) {
                 Button("Archify on GitHub") {

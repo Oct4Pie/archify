@@ -451,14 +451,15 @@ struct AboutSettingsView: View {
         VStack(spacing: 18) {
             Spacer()
 
-            Image(systemName: "shippingbox.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.tint)
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+                .accessibilityHidden(true)
 
             VStack(spacing: 5) {
                 Text("Archify")
                     .font(.title.weight(.semibold))
-                Text("Simple macOS app optimization")
+                Text("Finds space on your Mac, clears what you choose, and makes apps smaller.")
                     .foregroundStyle(.secondary)
             }
 
@@ -473,13 +474,9 @@ struct AboutSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text(
-                "Inspect first, change only what you choose, and keep the original untouched when using Optimize a Copy."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 430)
+            Text("Free and open source, with no account, ads or analytics.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
 
             Spacer()
         }

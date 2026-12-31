@@ -91,6 +91,10 @@ final class KeepOnlyOne {
         guard FileSwap.haveSameContents(first, second, length: off_t(kept.stamp.length)) else {
             return "It isn't the same as the file you keep, or can't be read now, so it was left alone."
         }
+        let openFiles = OpenFiles()
+        guard !openFiles.contains(kept.stamp), !openFiles.contains(other.stamp) else {
+            return "Another app has one of these files open. Close it and try again."
+        }
         // Reading takes a while for a large file.
         guard FileStamp(path: kept.path) == kept.stamp else { return Self.keptChangedMessage }
         return FileStamp(path: path) == other.stamp ? nil : ReviewedItem.changedMessage

@@ -132,6 +132,12 @@ final class ShrinkTests: XCTestCase {
         defer { tail.terminate() }
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(FileSwap().merge(second, expecting: try stamp(second), with: first, expecting: try stamp(first)), .unchanged(.open))
+        let pair = DuplicateGroup(
+            source: .init(path: first, stamp: try stamp(first), own: 0),
+            copies: [.init(path: second, stamp: try stamp(second), own: 0)]
+        )
+        XCTAssertNotNil(try XCTUnwrap(KeepOnlyOne(pair, keeping: first)).reasonToStay(second))
+        XCTAssertNotNil(try XCTUnwrap(KeepOnlyOne(pair, keeping: second)).reasonToStay(first))
     }
 
     func testAFolderThatStartsSyncingDuringPreparationStaysAsItWas() throws {

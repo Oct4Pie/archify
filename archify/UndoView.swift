@@ -138,7 +138,7 @@ struct UndoView: View {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text("Archify keeps up to \(UndoStore.maximumCount) entries on this Mac, including file names. If a move is missing, check the Trash in Finder. To restore an optimized app or a language, reinstall the app.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if !model.records.isEmpty {
@@ -233,14 +233,14 @@ struct UndoView: View {
                 Text(record.date.formatted(date: .abbreviated, time: .shortened)
                     + (record.wasInterrupted ? ". Archify stopped before it was done, so the last items may be missing." : ""))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
             }
             Spacer(minLength: 8)
             if record.size > 0 {
                 Text(FootprintFormat.size(record.size))
                     .font(.subheadline)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
             }
             Button(action(record) + (record.kind == .trash ? "" : "…")) {
                 if record.kind == .trash { model.undo(record) } else { model.ask(record) }

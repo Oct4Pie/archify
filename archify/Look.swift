@@ -246,7 +246,7 @@ struct ArchifyBigSize: View, Animatable {
     }
 
     var body: some View {
-        let parts = FootprintFormat.size(UInt64(max(bytes, 0))).split(separator: " ", maxSplits: 1).map(String.init)
+        let parts = FootprintFormat.size(UInt64(min(max(bytes, 0), Double(Int64.max)))).split(separator: " ", maxSplits: 1).map(String.init)
         HStack(alignment: .firstTextBaseline, spacing: size * 0.14) {
             Text(parts.first ?? "0")
                 .font(.system(size: size, weight: .bold))

@@ -447,7 +447,7 @@ struct LanguageCleanerView: View {
 
 /// Language folders are often only a few kilobytes, so sizes include KB.
 private func formatSize(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
 }
 
 private struct LanguageRow: View {

@@ -143,6 +143,6 @@ final class SizeCalculation: ObservableObject {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(size))
+        return formatter.string(fromByteCount: Int64(clamping: size))
     }
 }

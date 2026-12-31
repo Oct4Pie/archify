@@ -707,7 +707,7 @@ extension UInt64 {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(self))
+        return formatter.string(fromByteCount: Int64(clamping: self))
     }
 }
 

@@ -651,20 +651,22 @@ class ArchifyCLITests(unittest.TestCase):
         script = (
             "import os, signal, sys, threading, archify\n"
             "archify.OPEN = sys.argv.pop()\n"
+            "wait = float(sys.argv.pop())\n"
             "end = archify.end_processes\n"
-            "archify.end_processes = lambda app, _: end(app, 1)\n"
+            "archify.end_processes = lambda app, _: end(app, wait)\n"
             "threading.Timer(\n"
             "    3, os.kill, (os.getpid(), signal.SIGTERM)\n"
             ").start()\n"
             "raise SystemExit(archify.run())\n"
         )
         # One that quits when asked, one that doesn't, and one that hasn't
-        # opened yet.
+        # opened yet. The first gets longer, for a busy Mac: the wait is over
+        # as soon as it quits.
         run = '"$2/Contents/MacOS/Runner" 60 >/dev/null 2>&1 &\n'
-        for name, body, is_kept in (
-            ("quits", run, False),
-            ("stays", "trap '' TERM\n" + run, True),
-            ("unseen", "", True),
+        for name, body, wait, is_kept in (
+            ("quits", run, 30, False),
+            ("stays", "trap '' TERM\n" + run, 1, True),
+            ("unseen", "", 1, True),
         ):
             with self.subTest(name):
                 opener.write_text("#!/bin/sh\n" + body, encoding="utf-8")
@@ -674,7 +676,8 @@ class ArchifyCLITests(unittest.TestCase):
                 result = subprocess.run(
                     [
                         sys.executable, "-c", script, "-app", str(app),
-                        "-Ns", "--launch", "-o", str(output), str(opener),
+                        "-Ns", "--launch", "-o", str(output),
+                        str(wait), str(opener),
                     ],
                     cwd=Path(archify.__file__).parent,
                     capture_output=True,

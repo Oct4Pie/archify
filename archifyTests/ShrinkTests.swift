@@ -533,6 +533,22 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNil(KeepOnlyOne(group, keeping: home + "/f"))
     }
 
+    func testKeepChecksBytesAgainAfterAPause() throws {
+        let pair = try group(["kept", "other"], Data("first".utf8))
+        let kept = pair.source.path, other = pair.copies[0].path
+        let keep = try XCTUnwrap(KeepOnlyOne(pair, keeping: kept))
+        XCTAssertNil(keep.reasonToStay(other))
+
+        let before = info(kept)
+        let descriptor = open(kept, O_WRONLY)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        defer { close(descriptor) }
+        XCTAssertEqual(pwrite(descriptor, "later", 5, 0), 5)
+        XCTAssertEqual(futimens(descriptor, [before.st_atimespec, before.st_mtimespec]), 0)
+        XCTAssertEqual(try stamp(kept), pair.source.stamp)
+        XCTAssertNotNil(keep.reasonToStay(other))
+    }
+
     func testFilesThatOnlyLookIdenticalOrAreOneFileStay() throws {
         let contents = Self.random(300_000)
         let kept = try write("a", contents)

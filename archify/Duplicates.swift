@@ -49,7 +49,6 @@ struct DuplicateGroup: Identifiable, Equatable {
 final class KeepOnlyOne {
     let kept: DuplicateGroup.File
     let others: [DuplicateGroup.File]
-    private var compared: Set<String> = []
 
     static let keptChangedMessage = "The file you keep changed or can't be read now, so this one was left alone. Scan again to see them as they are now."
 
@@ -74,11 +73,8 @@ final class KeepOnlyOne {
         guard other.stamp.file != kept.stamp.file || other.stamp.device != kept.stamp.device else {
             return "It is the file you keep, under another name."
         }
-        if !compared.contains(path) {
-            guard FileSwap.haveSameContents(first, second, length: off_t(kept.stamp.length)) else {
-                return "It isn't the same as the file you keep, or can't be read now, so it was left alone."
-            }
-            compared.insert(path)
+        guard FileSwap.haveSameContents(first, second, length: off_t(kept.stamp.length)) else {
+            return "It isn't the same as the file you keep, or can't be read now, so it was left alone."
         }
         // Reading takes a while for a large file.
         guard FileStamp(path: kept.path) == kept.stamp else { return Self.keptChangedMessage }

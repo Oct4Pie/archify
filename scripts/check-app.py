@@ -83,6 +83,8 @@ def problems(app, version, build):
     for path in binaries:
         name = path.relative_to(app)
         contents = path.read_bytes()
+        if b"/Build/Intermediates.noindex/" in contents or b"/Objects-normal/" in contents:
+            yield f"{name} contains a local build path"
         slices = archify.get_mach_slice_ranges(path) or []
         missing = ARCHITECTURES - {architecture for architecture, _, _ in slices}
         if missing:

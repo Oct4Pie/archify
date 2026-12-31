@@ -519,6 +519,8 @@ class ReleaseScriptTests(unittest.TestCase):
                 self.macho(processor, **options).ljust(4096, b"\0")
                 for processor in processors
             ]
+            if built.get("debug_paths") and name == self.HELPER:
+                slices[0] = slices[0][:-64] + b"/Build/Intermediates.noindex/Objects-normal/tool.o".ljust(64, b"\0")
             data = struct.pack(">II", 0xCAFEBABE, len(slices))
             for index, processor in enumerate(processors):
                 data += struct.pack(
@@ -546,6 +548,11 @@ class ReleaseScriptTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_release_rejects_local_build_paths(self):
+        result = self.check_app(debug_paths=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("local build path", result.stderr)
 
     def test_release_requires_the_main_program_and_macos_12(self):
         for change, problem in (

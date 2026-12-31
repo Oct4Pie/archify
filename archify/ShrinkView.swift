@@ -255,9 +255,19 @@ final class DuplicatesViewModel: ObservableObject {
             swap.remember = run.remember
             let lock = NSLock()
             var finished: Set<String> = []
+            var partial: [String: DuplicateGroup] = [:]
             FileWalk.each(chosen, cores: 3, control: control) { group in
-                for copy in group.copies {
-                    guard control.checkpoint() else { return }
+                for (index, copy) in group.copies.enumerated() {
+                    guard control.checkpoint() else {
+                        // Only the unprocessed copies can still save space.
+                        if index > 0 {
+                            let left = DuplicateGroup(source: group.source, copies: Array(group.copies[index...]))
+                            lock.lock()
+                            partial[group.id] = left
+                            lock.unlock()
+                        }
+                        return
+                    }
                     guard recheck.allows(copy.path), recheck.allows(group.source.path) else {
                         run.add(.unchanged(.changed), size: group.length)
                         continue
@@ -277,6 +287,7 @@ final class DuplicatesViewModel: ObservableObject {
                 result.wasCanceled = control.isCanceled
                 control.finish()
                 self.groups.removeAll { finished.contains($0.id) }
+                if !partial.isEmpty { self.groups = self.groups.map { partial[$0.id] ?? $0 } }
                 self.selection.subtract(finished)
                 self.summary = result
                 SpaceSaved.shared.record(result.freed, as: .mergedDuplicates)

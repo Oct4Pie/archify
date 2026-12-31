@@ -120,6 +120,8 @@ final class SpaceNode: Identifiable {
     /// The full path for the folder a scan starts at, else the item's name.
     let name: String
     let isDirectory: Bool
+    /// The item on the map, before anyone asks to move it.
+    let reviewed: ReviewedItem?
     fileprivate(set) weak var parent: SpaceNode?
     fileprivate(set) var kind: SpaceKind
     fileprivate(set) var size: UInt64
@@ -146,10 +148,12 @@ final class SpaceNode: Identifiable {
         size: UInt64 = 0,
         modified: Date? = nil,
         added: Date? = nil,
-        parent: SpaceNode? = nil
+        parent: SpaceNode? = nil,
+        stamp: FileStamp? = nil
     ) {
         self.name = name
         self.isDirectory = isDirectory
+        reviewed = stamp.flatMap { $0.file == 0 ? nil : ReviewedItem(stamp: $0, isFolder: isDirectory) }
         self.kind = kind
         self.size = size
         self.modified = modified
@@ -359,7 +363,8 @@ final class SpaceScanner {
             progressNow.files += 1
             copies.folder.node.children.append(SpaceNode(
                 name: entry.name, isDirectory: false, kind: copies.kind, size: entry.size,
-                modified: entry.modified, added: entry.added, parent: copies.folder.node
+                modified: entry.modified, added: entry.added, parent: copies.folder.node,
+                stamp: FileStamp(entry, device: copies.device)
             ))
             var current: Folder? = copies.folder
             while let folder = current {
@@ -499,7 +504,8 @@ final class SpaceScanner {
                             isDirectory: true,
                             kind: SpaceKind.of(entry.name, in: folder.path, parentKind: node.kind),
                             added: entry.added,
-                            parent: node
+                            parent: node,
+                            stamp: FileStamp(entry, device: info.st_dev)
                         )
                         subfolders.append(Folder(node: child, path: path, parent: folder))
                     } else {
@@ -531,7 +537,8 @@ final class SpaceScanner {
                                 size: entry.size,
                                 modified: entry.modified,
                                 added: entry.added,
-                                parent: node
+                                parent: node,
+                                stamp: FileStamp(entry, device: info.st_dev)
                             ))
                         }
                     }

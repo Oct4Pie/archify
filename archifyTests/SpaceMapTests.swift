@@ -36,6 +36,24 @@ final class SpaceMapTests: XCTestCase {
         return try XCTUnwrap(UInt64(text.prefix { $0.isNumber })) * 1024
     }
 
+    func testTrashReviewKeepsTheItemFromTheMap() throws {
+        let file = try write("report", 100_000)
+        let other = try write("another", 100_000)
+        let dir = try write("folder/file", 100_000).deletingLastPathComponent()
+        let map = try XCTUnwrap(SpaceScanner().scan(root.path))
+        for url in [file, other, dir] {
+            let expected = try XCTUnwrap(map.children.first { $0.name == url.lastPathComponent }?.reviewed)
+            XCTAssertTrue(expected.matches(url.path))
+            try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("old"))
+            if url == other {
+                try write("another", 100_000)
+            } else {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            }
+            XCTAssertFalse(expected.matches(url.path))
+        }
+    }
+
     func testAddsUpFoldersAndSortsThem() throws {
         try write("small/a.bin", 40_000)
         try write("big/deep/b.bin", 400_000)

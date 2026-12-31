@@ -1751,7 +1751,10 @@ final class SpaceMapViewModel: ObservableObject {
         show("Checking what will be moved…") { $0.isChecking }
         DispatchQueue.global(qos: .userInitiated).async {
             var markers: [String: Bool] = [:]
-            let read = entries.map { SpaceContents.read($0.path, markers: &markers) }
+            let read = entries.map { entry -> SpaceContents? in
+                guard entry.node.reviewed?.matches(entry.path) == true else { return nil }
+                return SpaceContents.read(entry.path, markers: &markers)
+            }
             DispatchQueue.main.async {
                 self.isChecking = false
                 self.activity = nil
@@ -1775,7 +1778,7 @@ final class SpaceMapViewModel: ObservableObject {
                 note: entry.contents.flatMap { SpaceTrashRules.note(for: $0, format: FootprintFormat.size) },
                 refusal: policy.refusal(for: entry.path)
                     ?? entry.contents.flatMap { SpaceTrashRules.refusal(for: $0) }.map(TrashPolicy.Refusal.contents)
-                    ?? (entry.contents == nil ? .missing : nil),
+                    ?? (entry.contents == nil ? .contents(ReviewedItem.changedMessage) : nil),
                 isPreselected: true,
                 appPaths: (entry.contents?.applications ?? []).sorted(),
                 warning: entry.contents.flatMap {
@@ -1797,7 +1800,9 @@ final class SpaceMapViewModel: ObservableObject {
             items: items,
             appPaths: Array(Set(items.flatMap(\.appPaths))).sorted(),
             policy: policy,
-            reviewed: ReviewedItem.all(entries.map(\.path))
+            reviewed: Dictionary(entries.compactMap { entry in
+                entry.node.reviewed.map { (entry.path, $0) }
+            }, uniquingKeysWith: { first, _ in first })
         )
         reviewed = [:]
         for entry in entries { if let contents = entry.contents { reviewed[entry.path] = (entry.node, contents) } }

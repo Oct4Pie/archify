@@ -251,6 +251,11 @@ struct ReviewedItem: Equatable {
     private let stamp: FileStamp
     private let isFolder: Bool
 
+    init(stamp: FileStamp, isFolder: Bool) {
+        self.stamp = stamp
+        self.isFolder = isFolder
+    }
+
     init?(path: String) {
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }

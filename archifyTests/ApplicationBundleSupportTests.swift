@@ -828,6 +828,18 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
     }
 
+    func testThinningLeavesAClonedBinaryWithItsSharedStorage() throws {
+        let binary = macOSURL.appendingPathComponent("Runner")
+        try Data(contentsOf: URL(fileURLWithPath: "/usr/bin/true")).write(to: binary)
+        let twin = sandboxURL.appendingPathComponent("Twin")
+        XCTAssertEqual(clonefile(binary.path, twin.path, 0), 0)
+        let storage = try XCTUnwrap(FileStorage(path: binary.path))
+        XCTAssertLessThan(storage.own, storage.allocated)
+        let result = try thin()
+        XCTAssertEqual(result.changedPaths, [], result.error ?? "")
+        XCTAssertEqual(try Data(contentsOf: binary), try Data(contentsOf: twin))
+    }
+
     func testThinningKeepsHardLinkedFilesTogether() throws {
         for name in ["Runner", "Linked"] {
             try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: macOSURL.appendingPathComponent(name).path)

@@ -340,7 +340,8 @@ class UniversalApps {
                 if file.thinnable,
                    let architectureSizes,
                    architectureSizes.count > 1,
-                   MachOInspector.holdsOnlyCode(atPath: file.path) {
+                   MachOInspector.holdsOnlyCode(atPath: file.path),
+                   let storage = FileStorage(path: file.path), storage.own == storage.allocated {
                     if let keptArchitecture {
                         removable = ArchitectureUtilities.removableSize(
                             architectureSizes: architectureSizes,

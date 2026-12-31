@@ -1628,6 +1628,14 @@ final class ApplicationThinner {
             return (nil, "A binary changed before it could be prepared.")
         }
 
+        // A new slice would use extra blocks while the other copy
+        // keeps the old ones. Only Optimize a Copy asks for this.
+        if !compressesSharedFiles {
+            guard let storage = FileStorage(descriptor: originalFD), storage.own == storage.allocated else {
+                return (nil, nil)
+            }
+        }
+
         let preparedName = "prepared-\(UUID().uuidString)"
         let preparedPath = transactionDirectory
             .appendingPathComponent(preparedName).path

@@ -517,7 +517,15 @@ final class PendingMove {
             close(descriptor)
             return nil
         }
-        guard let note = FileManager.default.contents(atPath: file).flatMap({ try? JSONDecoder().decode(Note.self, from: $0) }) else {
+        // A read error is temporary. Keep the note for the next try.
+        let data: Data
+        do {
+            data = try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data()
+        } catch {
+            close(descriptor)
+            return nil
+        }
+        guard let note = try? JSONDecoder().decode(Note.self, from: data) else {
             // Cut off while it was written, so nothing had moved yet.
             unlink(file)
             close(descriptor)
@@ -531,9 +539,10 @@ final class PendingMove {
     deinit { if descriptor >= 0 { close(descriptor) } }
 
     /// Those no running Archify uses.
-    fileprivate static func abandoned(in folder: URL) -> [PendingMove] {
+    /// Open one at a time so large runs leave room to write Undo.
+    static func abandoned(in folder: URL) -> some Sequence<PendingMove> {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix("." + type) }.sorted()
-            .compactMap { PendingMove(abandoned: folder.appendingPathComponent($0).path) }
+            .lazy.compactMap { PendingMove(abandoned: folder.appendingPathComponent($0).path) }
     }
 
     /// The item is on the list, or it stayed where it was.

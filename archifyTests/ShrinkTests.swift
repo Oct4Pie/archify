@@ -998,6 +998,19 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(store().records(), [])
     }
 
+    func testRecoveringOneMoveLeavesOtherNotesClosed() throws {
+        let store = store()
+        for name in ["first", "second"] {
+            let path = try write(name, Data())
+            _ = try XCTUnwrap(PendingMove(path, size: 0, store: store))
+        }
+        var notes = PendingMove.abandoned(in: store.folder).makeIterator()
+        let one = try XCTUnwrap(notes.next())
+        // A second reader can still open the note we haven't reached.
+        let other = try XCTUnwrap(PendingMove.abandoned(in: store.folder).first { _ in true })
+        XCTAssertNotEqual(one.original, other.original)
+    }
+
     func testAMoveCutShortBeforeItWasListedCanBeUndone() throws {
         let store = store(), trash = home + "/.Trash"
         try FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)

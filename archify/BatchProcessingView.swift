@@ -289,7 +289,7 @@ struct BatchProcessingView: View {
                     )
                 } else {
                     AppSizeLegend()
-                    ArchifyRowList(data: shown.map(ListedApp.init), fills: true) { listed in
+                    ArchifyRowList(data: shown.map(ListedApp.init), fills: true, isFixed: true) { listed in
                         let app = listed.path
                         BatchAppRow(
                             app: app,
@@ -769,7 +769,7 @@ private struct BatchAppRow: View {
                 .frame(width: 84, alignment: .trailing)
             }
             .contentShape(Rectangle())
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(spokenLabel)

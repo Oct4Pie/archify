@@ -52,6 +52,8 @@ class BatchProcessing: ObservableObject {
     /// Every app the latest scan could make smaller, whichever options are
     /// on. `appSizes` lists those the current options apply to.
     private var scannedApps: [ScannedApp] = []
+    /// Apps the current run changed, with what is left to do in them.
+    private var changedApps: [String: ScannedApp?] = [:]
     
     private let universalApps = UniversalApps()
     private let applicationDiscovery = ApplicationDiscovery()
@@ -508,6 +510,7 @@ class BatchProcessing: ObservableObject {
     }
 
     private func finishRun(_ run: Run, completion: ((RunResult?) -> Void)?) {
+        listChangedApps()
         isProcessing = false
         processStartTime = nil
         currentApp = ""
@@ -573,16 +576,23 @@ class BatchProcessing: ObservableObject {
             logMessages += notes.joined(separator: "\n") + "\n"
         }
 
-        scannedApps.removeAll { $0.path == app }
-        if outcome.isUnfinished {
-            // It stays on the list for what is left to do.
-            scannedApps.append(ScannedApp(
-                path: app, totalSize: finalSize, thinSize: 0, compressSize: scanned.compressSavings(thinning: outcome.sizeAfterThinning != nil), revision: scanned.revision
-            ))
-        }
-        refreshList()
+        // An unfinished app stays on the list for what is left to do.
+        changedApps[app] = .some(outcome.isUnfinished ? ScannedApp(
+            path: app, totalSize: finalSize, thinSize: 0, compressSize: scanned.compressSavings(thinning: outcome.sizeAfterThinning != nil), revision: scanned.revision
+        ) : nil)
         history.record(app)
-        updatedApps.removeAll { $0.path == app }
+    }
+
+    /// Takes what a run changed off the list. That happens once, at its end,
+    /// so the list holds still for whoever is reading it.
+    private func listChangedApps() {
+        scannedApps = scannedApps.compactMap { app in
+            if let now = changedApps[app.path] { return now }
+            return app
+        }
+        updatedApps.removeAll { changedApps[$0.path] != nil }
+        changedApps = [:]
+        refreshList()
     }
 
     /// If macOS app protection refused any app, explain how to allow it and

@@ -744,6 +744,7 @@ struct SecureTrashMover {
         case failed(String)
     }
 
+    static let recoveryWarning = "Check the Trash before you empty it."
     static let otherVolumeMessage =
         "This item is on another disk. Move it to the Trash in Finder."
 
@@ -802,10 +803,13 @@ struct SecureTrashMover {
                 // Something swapped the item in after it was checked: put
                 // it back where it was.
                 guard FileSystemUtilities.identity(atDirectoryFD: trashFD, name: candidate) == target.identity else {
-                    _ = candidate.withCString { from in
+                    let restored = candidate.withCString { from in
                         parent.leaf.withCString { to in
                             renameatx_np(trashFD, from, parent.fd, to, UInt32(RENAME_EXCL))
                         }
+                    }
+                    if restored != 0 {
+                        return .failed(Self.recoveryWarning + " Look for “\(candidate)” in Finder. Archify couldn't put it back.")
                     }
                     return .failed("The item changed before it could be moved.")
                 }

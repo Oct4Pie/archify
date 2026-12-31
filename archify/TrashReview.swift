@@ -275,7 +275,8 @@ enum TrashAction {
         HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: reviewed.token, reply: reply)) { success, message in
             outcome = success
                 ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
-                : TrashOutcome(path: path, trashedPath: nil, error: message ?? "Archify Helper couldn't move it.")
+                : TrashOutcome(path: path, trashedPath: nil, error: message ?? "Archify Helper couldn't move it.",
+                               needsRecovery: message?.hasPrefix(SecureTrashMover.recoveryWarning) == true)
             done.signal()
         }
         // The helper has a deadline of its own, once the password is in.

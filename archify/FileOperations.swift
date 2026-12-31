@@ -113,7 +113,7 @@ struct CopyOptimizer {
         let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path])[0]
         guard let trashed = outcome.trashedPath else {
             pending?.finish()
-            throw Failure(message: "The app that is there now couldn't be moved to the Trash, so it was kept. \(outcome.error ?? "")")
+            throw Failure(message: "Archify didn't replace the app that is there now. \(outcome.error ?? "")")
         }
         let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: size)
         // Replace doesn't add to the Trash counter, so Undo mustn't subtract from it.

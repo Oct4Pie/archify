@@ -286,6 +286,11 @@ struct ReviewedItem: Equatable {
     }
 
     static let changedMessage = "It changed after it was listed, so it was left alone. Scan again to see it as it is now."
+
+    /// Something else had its name by the time it moved, and couldn't go back.
+    static func replacedMessage(in place: String) -> String {
+        "It was replaced at the last moment, and what replaced it is now in the Trash as “\((place as NSString).lastPathComponent)”. Archify couldn't put it back. If you need it, move it out of the Trash in Finder."
+    }
 }
 
 /// Moves items to the Trash, so every removal can be undone from Finder.
@@ -315,9 +320,15 @@ struct Trasher {
                 var trashed: NSURL?
                 try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
                 // Something may have taken its place in the last moment.
-                if let expected = reviewed?[path], let place = trashed?.path, !expected.matches(place),
-                   renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
-                    return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+                if let expected = reviewed?[path], let place = trashed?.path, !expected.matches(place) {
+                    if renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                        return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+                    }
+                    // macOS may not let Archify look in the Trash. Only when
+                    // it can see something else there is it the wrong item.
+                    if ReviewedItem(path: place) != nil {
+                        return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.replacedMessage(in: place))
+                    }
                 }
                 // Stopped only once it has moved, so a failed move never
                 // leaves a job stopped that loads again at the next login.

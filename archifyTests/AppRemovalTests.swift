@@ -11,6 +11,22 @@ private final class RecordingFileManager: FileManager {
     }
 }
 
+/// Something else takes the item's name right before it moves, and its name
+/// again right after.
+private final class ReplacingFileManager: FileManager {
+    var trash = ""
+    var fillsAgain = false
+
+    override func trashItem(at url: URL, resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+        let place = trash + "/" + url.lastPathComponent
+        rename(url.path, trash + "/first")
+        try Data("someone else's".utf8).write(to: url)
+        rename(url.path, place)
+        if fillsAgain { try Data("newer".utf8).write(to: url) }
+        outResultingURL?.pointee = NSURL(fileURLWithPath: place)
+    }
+}
+
 final class TrashPolicyTests: XCTestCase {
     private var root: URL!
     private var caches: URL!
@@ -33,6 +49,27 @@ final class TrashPolicyTests: XCTestCase {
             }
         }
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testAReplacementThatCannotGoBackIsNotReportedAsMoved() throws {
+        for fillsAgain in [false, true] {
+            let folder = caches.appendingPathComponent("run-\(fillsAgain)"), trash = root.appendingPathComponent("trash-\(fillsAgain)")
+            for url in [folder, trash] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+            let path = folder.appendingPathComponent("data").path
+            try Data("reviewed".utf8).write(to: URL(fileURLWithPath: path))
+            let manager = ReplacingFileManager()
+            manager.trash = trash.path
+            manager.fillsAgain = fillsAgain
+            var trasher = Trasher(policy: TrashPolicy(allowedDirectories: [folder.path]), fileManager: manager)
+            trasher.reviewed = ReviewedItem.all([path])
+            let outcome = trasher.moveToTrash([path])[0]
+            XCTAssertFalse(outcome.succeeded)
+            XCTAssertNil(outcome.job)
+            let place = trash.appendingPathComponent("data").path
+            XCTAssertEqual(outcome.error, fillsAgain ? ReviewedItem.replacedMessage(in: place) : ReviewedItem.changedMessage)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), fillsAgain ? "newer" : "someone else's")
+            XCTAssertEqual(FileManager.default.fileExists(atPath: place), fillsAgain)
+        }
     }
 
     func testALateReplyRecordsTheMoveOnlyOnce() {

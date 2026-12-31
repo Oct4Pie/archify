@@ -1068,6 +1068,11 @@ class ArchifyCLITests(unittest.TestCase):
             self.assertIn(warning, messages)
             self.assertLess(messages.index(warning), messages.index("launch failed"))
 
+    def test_explicit_ldid_is_never_replaced_by_another_program(self):
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/true"), \
+                mock.patch.object(archify, "get_architectures", return_value=[archify.machine_architecture()]):
+            self.assertIsNone(archify.find_compatible_ldid(str(self.root / "missing")))
+
     def test_reports_a_signature_that_was_not_valid_before(self):
         app = self.make_signed_app()
         output = self.make_output()

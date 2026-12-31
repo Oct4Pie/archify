@@ -1420,20 +1420,14 @@ def duplicate_app(app_dir, output_dir, finish=None):
 
 
 def find_compatible_ldid(explicit_path=None):
-    candidates = []
-    if explicit_path:
-        candidates.append(explicit_path)
-
-    path_candidate = shutil.which("ldid")
-    if path_candidate:
-        candidates.append(path_candidate)
-
-    candidates.extend(
-        [
+    if explicit_path is not None:
+        candidates = [explicit_path]
+    else:
+        candidates = [
+            shutil.which("ldid") or "",
             "/opt/homebrew/bin/ldid",
             "/usr/local/bin/ldid",
         ]
-    )
 
     host_arch = machine_architecture()
     seen = set()

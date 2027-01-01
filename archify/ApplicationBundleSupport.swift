@@ -2683,10 +2683,7 @@ final class ApplicationThinner {
             }
             // A change made since then is worth more than the old file.
             guard current == replacement, backup == original,
-                  // Older records can't distinguish an in-place edit from
-                  // the file we installed. Keep both versions for repair.
-                  let expected = entry.replacementContents,
-                  FileFingerprint(name: parent.leaf, in: parent.fd) == expected,
+                  Self.isAsInstalled(entry, name: parent.leaf, in: parent.fd, transactionFD: transactionFD),
                   swapEntries(transactionFD, entry.backupName, parent.fd, parent.leaf) == 0
             else {
                 failures += 1
@@ -2711,6 +2708,17 @@ final class ApplicationThinner {
         NSLog("Put back an interrupted Archify change to %@", manifest.applicationPath)
         cleanupTransactionDirectory(directory)
         return true
+    }
+
+    /// Archify 1.7 noted no contents. It gave the new file the date of the
+    /// original, which an edit changes. If the dates differ, both files stay.
+    private static func isAsInstalled(_ entry: Manifest.Entry, name: String, in directoryFD: Int32, transactionFD: Int32) -> Bool {
+        if let expected = entry.replacementContents { return FileFingerprint(name: name, in: directoryFD) == expected }
+        var installed = stat(), original = stat()
+        return fstatat(directoryFD, name, &installed, AT_SYMLINK_NOFOLLOW) == 0
+            && fstatat(transactionFD, entry.backupName, &original, AT_SYMLINK_NOFOLLOW) == 0
+            && installed.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec
+            && installed.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
     }
 
     /// Recovers every interrupted transaction in the staging directory.

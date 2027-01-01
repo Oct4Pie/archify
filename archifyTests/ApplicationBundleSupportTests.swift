@@ -1934,6 +1934,30 @@ final class TransactionRecoveryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: transaction.appendingPathComponent("prepared-one"), encoding: .utf8), "original one")
     }
 
+    func testOldTransactionWithoutFingerprintsIsPutBackWhenNothingWasEdited() throws {
+        let transaction = try interruptedTransaction(["one", "two"], swapped: 2)
+        let url = transaction.appendingPathComponent("transaction.plist")
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        var manifest = try XCTUnwrap(plist as? [String: Any])
+        manifest["entries"] = try XCTUnwrap(manifest["entries"] as? [[String: Any]]).map { entry in
+            entry.filter { !["originalContents", "replacementContents"].contains($0.key) }
+        }
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .binary, options: 0).write(to: url)
+        // Archify 1.7 gave the new file the date of the original.
+        for name in ["one", "two"] {
+            let original = open(transaction.appendingPathComponent("prepared-\(name)").path, O_RDONLY)
+            let installed = open(app.appendingPathComponent("Contents/MacOS/\(name)").path, O_RDWR)
+            XCTAssertEqual(fcopyfile(original, installed, nil, copyfile_flags_t(COPYFILE_METADATA)), 0)
+            close(original)
+            close(installed)
+        }
+
+        XCTAssertTrue(ApplicationThinner(registry: registry).recoverTransaction(at: transaction))
+        XCTAssertEqual(try contents("one"), "original one")
+        XCTAssertEqual(try contents("two"), "original two")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+    }
+
     func testPutsBackEverySwappedFileOfAnInterruptedCommit() throws {
         let transaction = try interruptedTransaction(["one", "two", "three"], swapped: 2)
         XCTAssertEqual(try contents("one"), "thinned one")

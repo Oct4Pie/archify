@@ -359,6 +359,9 @@ final class SpaceScanner {
                     on: copies.device, kind: copies.kind, in: copies.folder, \.clonedFiles
                 )
             } else {
+                // When all names are here, an edited clone may still share
+                // blocks outside. Missing names are counted in scannedContents.
+                if copies.found == copies.total { contents.shared += copies.entry.sharedPart }
                 placed.append(copies)
             }
         }

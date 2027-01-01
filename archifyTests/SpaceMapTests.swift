@@ -54,6 +54,24 @@ final class SpaceMapTests: XCTestCase {
         }
     }
 
+    func testEditedCopyWithBothHardLinksInsideTheFolder() throws {
+        let file = try write("outside.bin", 4_000_000)
+        let folder = root.appendingPathComponent("copies")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let copy = folder.appendingPathComponent("copy.bin")
+        XCTAssertEqual(clonefile(file.path, copy.path, 0), 0)
+        let handle = try FileHandle(forWritingTo: copy)
+        try handle.write(contentsOf: Data([1]))
+        try handle.synchronize()
+        try handle.close()
+        let before = try XCTUnwrap(SpaceContents.read(folder.path))
+        XCTAssertLessThan(before.freed, 1_000_000)
+        try FileManager.default.linkItem(at: copy, to: folder.appendingPathComponent("another.bin"))
+        let after = try XCTUnwrap(SpaceContents.read(folder.path))
+        XCTAssertEqual(after.size, before.size)
+        XCTAssertEqual(after.freed, before.freed)
+    }
+
     func testACopyEditedSinceCountsWhatItStillShares() throws {
         let file = try write("one/file.bin", 4_000_000)
         let copy = root.appendingPathComponent("copies/copy.bin")

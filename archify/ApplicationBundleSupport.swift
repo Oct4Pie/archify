@@ -2649,8 +2649,9 @@ final class ApplicationThinner {
         case .found(let fd):
             appFD = fd
         case .gone:
-            // The app was deleted or replaced, for example by an update, so
-            // its old files have nothing to go back to.
+            // A reinstall can proceed, but 1.7 may have left the only
+            // copy of an edit here while putting the original back.
+            if manifest.entries.contains(where: { $0.replacementContents == nil }) { return true }
             cleanupTransactionDirectory(directory)
             return true
         case .unreachable:

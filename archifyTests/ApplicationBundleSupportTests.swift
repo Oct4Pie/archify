@@ -1987,6 +1987,35 @@ final class TransactionRecoveryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: transaction.appendingPathComponent("prepared-one"), encoding: .utf8), "changed one")
     }
 
+    func testReinstallKeepsAnEditLeftInAnOldTransaction() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let url = transaction.appendingPathComponent("transaction.plist")
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        var manifest = try XCTUnwrap(plist as? [String: Any])
+        var entries = try XCTUnwrap(manifest["entries"] as? [[String: Any]])
+        entries[0].removeValue(forKey: "originalContents")
+        entries[0].removeValue(forKey: "replacementContents")
+        manifest["entries"] = entries
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .binary, options: 0).write(to: url)
+
+        // 1.7 stopped while putting back the original. Only staging has the edit.
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        let saved = transaction.appendingPathComponent("prepared-one")
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: Data("changed".utf8))
+        try handle.close()
+        XCTAssertEqual(renamex_np(file.path, saved.path, UInt32(RENAME_SWAP)), 0)
+        try FileManager.default.removeItem(at: app)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("updated one".utf8).write(to: file)
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(try contents("one"), "updated one")
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "changed one")
+        XCTAssertNotEqual(compress(ApplicationThinner(registry: registry)).error, ApplicationThinner.interruptedChangeMessage)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "changed one")
+    }
+
     func testPutsBackEverySwappedFileOfAnInterruptedCommit() throws {
         let transaction = try interruptedTransaction(["one", "two", "three"], swapped: 2)
         XCTAssertEqual(try contents("one"), "thinned one")

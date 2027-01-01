@@ -73,6 +73,7 @@ struct TrashPolicy {
 
     enum Refusal: Equatable {
         case outsideScannedFolders
+        case behindLink
         case partOfMacOS
         case missing
         case needsAdministrator
@@ -85,6 +86,7 @@ struct TrashPolicy {
         var message: String {
             switch self {
             case .outsideScannedFolders: return "Not in a folder Archify manages."
+            case .behindLink: return "Its folder is a link to another place, so Archify left it alone. You can move it to the Trash in Finder."
             case .partOfMacOS: return "Part of macOS."
             case .missing: return "No longer exists."
             case .needsAdministrator: return "Needs an administrator. You can move it to the Trash in Finder."
@@ -118,13 +120,16 @@ struct TrashPolicy {
         guard let parent = Self.realPath(url.deletingLastPathComponent().path) else {
             return .missing
         }
-        guard parent == url.deletingLastPathComponent().path else { return .outsideScannedFolders }
         if ImportantFolders.current.contains(parent == "/" ? "/" + name : parent + "/" + name) { return .importantFolder }
         let isApplication = applicationDirectories.contains(parent)
             && url.pathExtension.lowercased() == "app"
         guard allowedDirectories.contains(parent) || isApplication else {
             return .outsideScannedFolders
         }
+        // Someone may keep Downloads on another disk, behind a link. In
+        // Library, one can lead from an app's caches to documents.
+        let folder = url.deletingLastPathComponent().path
+        guard parent == folder || parent == Self.resolvingHome(folder) || !folder.contains("/Library/") else { return .behindLink }
         var info = stat()
         guard lstat(path, &info) == 0 else {
             return .missing
@@ -150,6 +155,12 @@ struct TrashPolicy {
     }
 
     private static let ownApplication = realPath(Bundle.main.bundlePath)
+
+    /// The path when only the home folder itself is behind a link.
+    static func resolvingHome(_ path: String, home: String = NSHomeDirectory()) -> String {
+        guard path == home || path.hasPrefix(home + "/"), let real = realPath(home) else { return path }
+        return real + path.dropFirst(home.count)
+    }
 
     static func realPath(_ path: String) -> String? {
         guard let resolved = Darwin.realpath(path, nil) else { return nil }
@@ -358,7 +369,7 @@ struct Trasher {
                     }
                     let name = trashed?.lastPathComponent ?? (path as NSString).lastPathComponent
                     return TrashOutcome(path: path, trashedPath: confirmed, error:
-                        "The file you chose to keep changed or disappeared. Check for “\(name)” in Finder’s Trash before you empty it. Archify couldn't put it back.",
+                        "The file you chose to keep changed or disappeared. Check for “\(name)” in Finder's Trash before you empty it. Archify couldn't put it back.",
                         needsRecovery: true)
                 }
                 // Stopped only once it has moved, so a failed move never

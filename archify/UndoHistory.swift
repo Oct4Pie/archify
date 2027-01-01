@@ -46,7 +46,9 @@ struct TrashedItem: Codable, Equatable {
 
     init?(original: String, trashed: String, size: UInt64 = 0) {
         guard let identity = FileIdentity(path: trashed) else { return nil }
-        self.original = original
+        // Where it really was: putting it back doesn't follow links.
+        let folder = TrashPolicy.realPath((original as NSString).deletingLastPathComponent)
+        self.original = folder.map { ($0 == "/" ? "" : $0) + "/" + (original as NSString).lastPathComponent } ?? original
         self.trashed = trashed
         self.size = size
         self.identity = identity

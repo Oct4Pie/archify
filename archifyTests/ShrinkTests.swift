@@ -648,7 +648,7 @@ final class ShrinkTests: XCTestCase {
         var status = false
         var rules = self.rules
         rules.isInCloud = { _ in status }
-        let check = ShrinkRecheck(rules)
+        let check = ShrinkRecheck(rules, maximumAge: 0)
         XCTAssertTrue(check.allows(path))
         status = true
         XCTAssertFalse(check.allows(path))
@@ -1674,6 +1674,25 @@ final class ShrinkTests: XCTestCase {
         try FileManager.default.removeItem(atPath: taken.trashed)
         store.removeEmptied()
         XCTAssertEqual(store.records(), [])
+    }
+
+    func testFilesInDownloadsKeptOnAnotherDiskCanGoAndComeBack() throws {
+        let path = try write("Disk/Downloads/app.dmg", Data("installer".utf8))
+        XCTAssertEqual(symlink(home + "/Disk/Downloads", home + "/Downloads"), 0)
+        let listed = home + "/Downloads/app.dmg"
+        XCTAssertNil(TrashPolicy(allowedDirectories: [home + "/Downloads"]).refusal(for: listed))
+        try FileManager.default.createDirectory(atPath: home + "/trash", withIntermediateDirectories: true)
+        try FileManager.default.moveItem(atPath: path, toPath: home + "/trash/app.dmg")
+        let item = try XCTUnwrap(TrashedItem(original: listed, trashed: home + "/trash/app.dmg"))
+        XCTAssertNil(item.putBack())
+        XCTAssertEqual(data(listed), Data("installer".utf8))
+    }
+
+    func testAHomeFolderBehindALinkStillWorks() throws {
+        try FileManager.default.createDirectory(atPath: home + "/Real/Library/Caches", withIntermediateDirectories: true)
+        XCTAssertEqual(symlink(home + "/Real", home + "/Link"), 0)
+        XCTAssertEqual(TrashPolicy.resolvingHome(home + "/Link/Library/Caches", home: home + "/Link"), home + "/Real/Library/Caches")
+        XCTAssertEqual(TrashPolicy.resolvingHome(home + "/Linked/a", home: home + "/Link"), home + "/Linked/a")
     }
 
     func testUndoDoesNotFollowAReplacementFolderLink() throws {

@@ -190,7 +190,8 @@ struct AppCacheScanner {
 
     /// Without what is Apple's, Archify's own, hidden, or a link.
     private func names(in folder: String) -> [String] {
-        guard TrashPolicy.realPath(folder) == folder else { return [] }
+        // A link in Library can lead to documents.
+        guard TrashPolicy.realPath(folder) == TrashPolicy.resolvingHome(folder, home: home) else { return [] }
         return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { name in
             let lowered = name.lowercased()
             guard !name.hasPrefix("."), !lowered.hasPrefix("com.apple."), !lowered.hasPrefix("group.com.apple."),

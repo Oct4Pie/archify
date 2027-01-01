@@ -643,6 +643,17 @@ final class ShrinkTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(items.first?.reviewed).matches(path))
     }
 
+    func testCloudChangeInAnAncestorDuringTheSameBatch() throws {
+        let file = try write("Work/Docs/file", Data())
+        var rules = self.rules
+        var synced = false
+        rules.isInCloud = { synced && $0 == self.home + "/Work" }
+        let check = ShrinkRecheck(rules)
+        XCTAssertTrue(check.allows(file))
+        synced = true
+        XCTAssertFalse(check.allows(file))
+    }
+
     func testCloudStatusIsCheckedEvenWhenDirectoryDatesStayTheSame() throws {
         let path = try write("Cloud/file", Data("data".utf8))
         var status = false

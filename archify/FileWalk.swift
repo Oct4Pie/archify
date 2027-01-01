@@ -73,7 +73,7 @@ struct ShrinkRules {
         return false
     }
 
-    private func holdsSyncMarker(_ folder: String) -> Bool {
+    fileprivate func holdsSyncMarker(_ folder: String) -> Bool {
         guard folder != home, let directory = opendir(folder) else { return false }
         defer { closedir(directory) }
         while let entry = readdir(directory) {
@@ -101,7 +101,7 @@ struct ShrinkRules {
     private static var packages: [String: Bool] = ["app": true]
 
     /// Why a folder someone chose can't be used, or nil.
-    func refusal(for path: String) -> String? {
+    func refusal(for path: String, markerCheck: ((String) -> Bool)? = nil) -> String? {
         let isInHome = path == home || path.hasPrefix(home + "/")
         guard isInHome || (path.hasPrefix("/Volumes/") && path.split(separator: "/").count > 1) || path == "/Users/Shared" || path.hasPrefix("/Users/Shared/") else {
             return "Choose a folder in your home folder or on another disk."
@@ -114,7 +114,7 @@ struct ShrinkRules {
             if Self.neverOpened.contains(name) || (parent == home && Self.appFolders.contains(name)) {
                 return "Its files belong to macOS, Git, or your apps, so Archify leaves it alone."
             }
-            if isCloudFolder(name, in: parent) || holdsSyncMarker(parent + "/" + name) {
+            if isCloudFolder(name, in: parent) || (markerCheck ?? holdsSyncMarker)(parent + "/" + name) {
                 return "It syncs with a cloud service, which would send every changed file again."
             }
             if Self.isPackage(name, rechecking: true) { return "This is an app or a library, not a folder. To make apps smaller, use Optimize Apps." }
@@ -125,15 +125,14 @@ struct ShrinkRules {
 }
 
 /// Asks again, right before files change, whether their folders may be used.
-/// A folder can start to sync after a scan or halfway through a run. An
-/// answer counts for a second, and only while nothing was added to the folder
-/// or one it is in. Asking for each file would read the whole folder each
-/// time, as the files next to it can mark it as synced.
+/// Only the directory listing can be reused. Cloud and package status
+/// can change without a change to the folder's dates.
 final class ShrinkRecheck {
     private struct Answer {
-        let allows: Bool
-        let folders: [FileStamp?]
-        let date: Date
+        let hasMarker: Bool
+        let stamp: FileStamp
+        let changed: timespec
+        let time: TimeInterval
     }
 
     private let rules: ShrinkRules
@@ -148,27 +147,27 @@ final class ShrinkRecheck {
 
     func allows(_ file: String) -> Bool {
         let folder = (file as NSString).deletingLastPathComponent
-        // Before the check, so nothing added during it is missed.
-        let folders = stamps(folder)
+        return folder == rules.home || rules.refusal(for: folder, markerCheck: hasMarker) == nil
+    }
+
+    private func hasMarker(_ folder: String) -> Bool {
+        var info = stat()
+        guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              info.st_ctimespec.tv_nsec != 0 else { return rules.holdsSyncMarker(folder) }
+        let stamp = FileStamp(info)
         lock.lock()
         let answer = known[folder]
         lock.unlock()
-        if let answer, answer.folders == folders, -answer.date.timeIntervalSinceNow < maximumAge { return answer.allows }
-        let allows = folder == rules.home || rules.refusal(for: folder) == nil
-        lock.lock()
-        known[folder] = Answer(allows: allows, folders: folders, date: Date())
-        lock.unlock()
-        return allows
-    }
-
-    /// Of the folder and those it is in. Adding something changes the date.
-    private func stamps(_ folder: String) -> [FileStamp?] {
-        var stamps: [FileStamp?] = [], path = folder
-        while path.count > 1, path != rules.home {
-            stamps.append(FileStamp(path: path))
-            path = (path as NSString).deletingLastPathComponent
+        let time = ProcessInfo.processInfo.systemUptime
+        if let answer, answer.stamp == stamp, answer.changed.tv_sec == info.st_ctimespec.tv_sec,
+           answer.changed.tv_nsec == info.st_ctimespec.tv_nsec, time - answer.time < maximumAge {
+            return answer.hasMarker
         }
-        return stamps
+        let found = rules.holdsSyncMarker(folder)
+        lock.lock()
+        known[folder] = Answer(hasMarker: found, stamp: stamp, changed: info.st_ctimespec, time: time)
+        lock.unlock()
+        return found
     }
 }
 

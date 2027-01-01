@@ -44,11 +44,10 @@ struct TrashedItem: Codable, Equatable {
     /// For the file that starts a job: it was running, so it starts again.
     var wasLoaded: Bool?
 
-    init?(original: String, trashed: String, size: UInt64 = 0) {
+    init?(original: String, trashed: String, size: UInt64 = 0, resolved: Bool = false) {
         guard let identity = FileIdentity(path: trashed) else { return nil }
-        // Where it really was: putting it back doesn't follow links.
-        let folder = TrashPolicy.realPath((original as NSString).deletingLastPathComponent)
-        self.original = folder.map { ($0 == "/" ? "" : $0) + "/" + (original as NSString).lastPathComponent } ?? original
+        // Never follow a new link while reading a pre-move location.
+        self.original = resolved ? original : (TrashPolicy.location(of: original) ?? original)
         self.trashed = trashed
         self.size = size
         self.identity = identity
@@ -323,7 +322,7 @@ struct UndoStore {
             switch note.identity.place(from: note.original) {
             case .unknown: continue
             case .at(let place) where place != note.original && Self.isTrashItem(place):
-                guard let item = TrashedItem(original: note.original, trashed: place), item.identity == note.identity else { continue }
+                guard let item = TrashedItem(original: note.original, trashed: place, resolved: true), item.identity == note.identity else { continue }
                 let isListed = records().contains { record in
                     record.kind == .trash && items(of: record.id, as: TrashedItem.self)?.contains {
                         $0.identity == item.identity && $0.original == item.original && $0.trashed == item.trashed
@@ -531,8 +530,9 @@ final class PendingMove {
     /// Nil when it can't be saved. The item can move anyway, as the Trash is
     /// how someone makes space on a full disk.
     init?(_ path: String, size: UInt64, store: UndoStore = UndoStore()) {
-        guard let identity = FileIdentity(path: path), (try? store.prepare()) != nil else { return nil }
-        note = Note(original: path, identity: identity, size: size, date: Date())
+        guard let location = TrashPolicy.location(of: path), let identity = FileIdentity(path: location),
+              (try? store.prepare()) != nil else { return nil }
+        note = Note(original: location, identity: identity, size: size, date: Date())
         file = store.folder.appendingPathComponent(UUID().uuidString + "." + Self.type).path
         guard let data = try? JSONEncoder().encode(note) else { return nil }
         descriptor = open(file, O_RDWR | O_CREAT | O_EXCL | O_EXLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)

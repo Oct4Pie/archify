@@ -169,6 +169,13 @@ struct TrashPolicy {
         return real + path.dropFirst(home.count)
     }
 
+    /// Resolve the folder before the move. The last component can itself be a link.
+    static func location(of path: String) -> String? {
+        let item = path as NSString
+        guard let folder = realPath(item.deletingLastPathComponent) else { return nil }
+        return (folder == "/" ? "" : folder) + "/" + item.lastPathComponent
+    }
+
     static func realPath(_ path: String) -> String? {
         guard let resolved = Darwin.realpath(path, nil) else { return nil }
         defer { free(resolved) }
@@ -336,31 +343,36 @@ struct Trasher {
 
     var keeping: KeepOnlyOne?
 
-    func moveToTrash(_ paths: [String]) -> [TrashOutcome] {
+    func moveToTrash(_ paths: [String], originals: [String: String] = [:]) -> [TrashOutcome] {
         paths.map { path in
             if let refusal = policy.refusal(for: path) {
                 return TrashOutcome(path: path, trashedPath: nil, error: refusal.message)
             }
-            if let reviewed, reviewed[path]?.matches(path) != true {
+            guard let source = TrashPolicy.location(of: path),
+                  source.utf8.elementsEqual((originals[path] ?? source).utf8),
+                  policy.refusal(for: source) == nil else {
                 return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
             }
-            if reviewed?[path]?.protectsFolder(path) == true {
+            if let reviewed, reviewed[path]?.matches(source) != true {
+                return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+            }
+            if reviewed?[path]?.protectsFolder(path) == true || (source != path && reviewed?[path]?.protectsFolder(source) == true) {
                 return TrashOutcome(path: path, trashedPath: nil, error: TrashPolicy.Refusal.importantFolder.message)
             }
-            if path.lowercased().hasSuffix(".app"), OpenFiles.isRunning(in: path, patience: 0) {
+            if path.lowercased().hasSuffix(".app"), OpenFiles.isRunning(in: source, patience: 0) {
                 return TrashOutcome(path: path, trashedPath: nil, error: ApplicationThinner.runningMessage)
             }
             // Read first: the Trash may be closed to launchctl and Archify.
-            let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
+            let label = Self.isUserLaunchAgent(path) ? NSDictionary(contentsOfFile: source)?["Label"] as? String : nil
             do {
                 if let reason = keeping?.reasonToStay(path) {
                     return TrashOutcome(path: path, trashedPath: nil, error: reason)
                 }
                 var trashed: NSURL?
-                try fileManager.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &trashed)
+                try fileManager.trashItem(at: URL(fileURLWithPath: source), resultingItemURL: &trashed)
                 // Something may have taken its place in the last moment.
                 if let expected = reviewed?[path], let place = trashed?.path, !expected.matches(place) {
-                    if renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                    if renamex_np(place, source, UInt32(RENAME_EXCL)) == 0 {
                         return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
                     }
                     // macOS may not let Archify look in the Trash. Only when
@@ -371,7 +383,7 @@ struct Trasher {
                 }
                 if let keeping, !keeping.stillKept {
                     let confirmed = trashed?.path.flatMap { reviewed?[path]?.matches($0) == true ? $0 : nil }
-                    if let place = confirmed, renamex_np(place, path, UInt32(RENAME_EXCL)) == 0 {
+                    if let place = confirmed, renamex_np(place, source, UInt32(RENAME_EXCL)) == 0 {
                         return TrashOutcome(path: path, trashedPath: nil, error: KeepOnlyOne.keptChangedMessage)
                     }
                     let name = trashed?.lastPathComponent ?? (path as NSString).lastPathComponent

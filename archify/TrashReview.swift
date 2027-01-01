@@ -194,9 +194,10 @@ enum TrashAction {
                             leave([path], "Left alone, because \((app as NSString).lastPathComponent) couldn't be moved.")
                         } else {
                             let pending = PendingMove(path, size: sizes[path] ?? 0)
+                            let original = pending?.original ?? TrashPolicy.location(of: path) ?? path
                             let outcome = privileged.contains(path)
                                 ? moveWithHelper(path, reviewed[path], pending)
-                                : trasher.moveToTrash([path])[0]
+                                : trasher.moveToTrash([path], originals: [path: original])[0]
                             outcomes.append(outcome)
                             if !outcome.succeeded {
                                 stuckApps.insert(path)
@@ -208,7 +209,7 @@ enum TrashAction {
                                 }
                             } else if let place = outcome.trashedPath {
                                 freed += sizes[path] ?? 0
-                                if var item = TrashedItem(original: path, trashed: place, size: sizes[path] ?? 0) {
+                                if var item = TrashedItem(original: original, trashed: place, size: sizes[path] ?? 0, resolved: true) {
                                     if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
                                     if journal.add([item], size: freed, name: (path as NSString).lastPathComponent) { pending?.finish() }
                                 } else {
@@ -261,7 +262,7 @@ enum TrashAction {
             guard let place = reviewed.currentPath, place != path, UndoStore.isTrashItem(place) else { return nil }
             return place
         }, lateMove: { trashed in
-            guard let item = TrashedItem(original: path, trashed: trashed) else { return }
+            guard let item = TrashedItem(original: pending?.original ?? path, trashed: trashed, resolved: true) else { return }
             let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0)
             if UndoStore().add(record, items: [item]) { pending?.finish() }
         })

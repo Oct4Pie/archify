@@ -110,14 +110,15 @@ struct CopyOptimizer {
             throw Failure(message: ApplicationCopier.destinationOpenMessage)
         }
         let pending = PendingMove(path, size: size, store: undo)
-        let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path])[0]
+        let original = pending?.original ?? TrashPolicy.location(of: path) ?? path
+        let outcome = Trasher(policy: policy, reviewed: [path: reviewed]).moveToTrash([path], originals: [path: original])[0]
         guard let trashed = outcome.trashedPath else {
             pending?.finish()
             throw Failure(message: "Archify didn't replace the app that is there now. \(outcome.error ?? "")")
         }
         let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: size)
         // Replace doesn't add to the Trash counter, so Undo mustn't subtract from it.
-        let item = TrashedItem(original: path, trashed: trashed)
+        let item = TrashedItem(original: original, trashed: trashed, resolved: true)
         if let item, undo.add(record, items: [item]) {
             pending?.finish()
             log("Moved the app that was there to the Trash.")
@@ -125,7 +126,7 @@ struct CopyOptimizer {
             log("Moved the app that was there to the Trash. The Undo page doesn't list it, so use Put Back in Finder to get it back.")
         }
         return {
-            guard renamex_np(trashed, path, UInt32(RENAME_EXCL)) == 0 else { return trashed }
+            guard renamex_np(trashed, original, UInt32(RENAME_EXCL)) == 0 else { return trashed }
             undo.remove(record.id)
             return nil
         }

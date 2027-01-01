@@ -1726,6 +1726,49 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(TrashPolicy.resolvingHome(home + "/Linked/a", home: home + "/Link"), home + "/Linked/a")
     }
 
+    func testDownloadsLinkChangesAsTheMoveStarts() throws {
+        final class Move: FileManager {
+            var home = ""
+            override func trashItem(at url: URL, resultingItemURL result: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+                let link = home + "/Downloads"
+                XCTAssertEqual(unlink(link), 0)
+                XCTAssertEqual(symlink(home + "/Other", link), 0)
+                let place = home + "/simulated"
+                try moveItem(atPath: url.path, toPath: place)
+                result?.pointee = NSURL(fileURLWithPath: place)
+            }
+        }
+        let file = try write("Disk/work", Data("reviewed".utf8))
+        let other = try write("Other/work", Data("other".utf8))
+        let link = home + "/Downloads", path = link + "/work"
+        XCTAssertEqual(symlink(home + "/Disk", link), 0)
+        let manager = Move()
+        manager.home = home
+        let mover = Trasher(policy: TrashPolicy(allowedDirectories: [link]), fileManager: manager, reviewed: ReviewedItem.all([path]))
+        XCTAssertTrue(mover.moveToTrash([path])[0].succeeded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+        XCTAssertEqual(data(other), Data("other".utf8))
+        XCTAssertEqual(data(home + "/simulated"), Data("reviewed".utf8))
+    }
+
+    func testInterruptedMoveUsesTheDownloadsFolderFromBeforeTheMove() throws {
+        let file = try write("Disk/Downloads/work", Data("mine".utf8))
+        let link = home + "/Downloads"
+        let store = store()
+        try FileManager.default.createDirectory(atPath: home + "/.Trash", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: home + "/Other", withIntermediateDirectories: true)
+        XCTAssertEqual(symlink(home + "/Disk/Downloads", link), 0)
+        _ = try XCTUnwrap(PendingMove(link + "/work", size: 4, store: store))
+        XCTAssertEqual(rename(file, home + "/.Trash/work"), 0)
+        XCTAssertEqual(unlink(link), 0)
+        XCTAssertEqual(symlink(home + "/Other", link), 0)
+        store.recoverMoves()
+        let record = try XCTUnwrap(store.records().first)
+        XCTAssertEqual(store.undo(record, control: RunControl()).restored, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link + "/work"))
+    }
+
     func testUndoDoesNotFollowAReplacementFolderLink() throws {
         let path = try write("trash/file", Data("mine".utf8))
         let item = try XCTUnwrap(TrashedItem(original: home + "/Docs/Sub/file", trashed: path))

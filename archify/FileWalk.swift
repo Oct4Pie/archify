@@ -125,17 +125,50 @@ struct ShrinkRules {
 }
 
 /// Asks again, right before files change, whether their folders may be used.
-/// Cloud status can change without a change to the folder's dates.
+/// A folder can start to sync after a scan or halfway through a run. An
+/// answer counts for a second, and only while nothing was added to the folder
+/// or one it is in. Asking for each file would read the whole folder each
+/// time, as the files next to it can mark it as synced.
 final class ShrinkRecheck {
-    private let rules: ShrinkRules
+    private struct Answer {
+        let allows: Bool
+        let folders: [FileStamp?]
+        let date: Date
+    }
 
-    init(_ rules: ShrinkRules) {
+    private let rules: ShrinkRules
+    private let maximumAge: TimeInterval
+    private let lock = NSLock()
+    private var known: [String: Answer] = [:]
+
+    init(_ rules: ShrinkRules, maximumAge: TimeInterval = 1) {
         self.rules = rules
+        self.maximumAge = maximumAge
     }
 
     func allows(_ file: String) -> Bool {
         let folder = (file as NSString).deletingLastPathComponent
-        return folder == rules.home || rules.refusal(for: folder) == nil
+        // Before the check, so nothing added during it is missed.
+        let folders = stamps(folder)
+        lock.lock()
+        let answer = known[folder]
+        lock.unlock()
+        if let answer, answer.folders == folders, -answer.date.timeIntervalSinceNow < maximumAge { return answer.allows }
+        let allows = folder == rules.home || rules.refusal(for: folder) == nil
+        lock.lock()
+        known[folder] = Answer(allows: allows, folders: folders, date: Date())
+        lock.unlock()
+        return allows
+    }
+
+    /// Of the folder and those it is in. Adding something changes the date.
+    private func stamps(_ folder: String) -> [FileStamp?] {
+        var stamps: [FileStamp?] = [], path = folder
+        while path.count > 1, path != rules.home {
+            stamps.append(FileStamp(path: path))
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return stamps
     }
 }
 

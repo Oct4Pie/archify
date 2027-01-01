@@ -176,7 +176,7 @@ final class OverviewModel: ObservableObject {
             // which the next scan finds.
             guard !holds(folders, group.source.path) else { return nil }
             let copies = group.copies.filter { !holds(folders, $0.path) }
-            return copies.isEmpty ? nil : DuplicateGroup(source: group.source, copies: copies)
+            return copies.isEmpty ? nil : DuplicateGroup(source: group.source, copies: copies, id: group.id)
         }
     }
 

@@ -1687,6 +1687,26 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(store.records(), [])
     }
 
+    func testDeveloperCleanupLeavesLinkedDataAlone() throws {
+        try write("Projects/caches/notes.bin", Data(repeating: 1, count: 32_768))
+        XCTAssertEqual(symlink(home + "/Projects", home + "/.gradle"), 0)
+        let scanner = DeveloperFileScanner(home: URL(fileURLWithPath: home))
+        let path = home + "/.gradle/caches"
+        XCTAssertFalse(scanner.files().contains { $0.path == path })
+        XCTAssertNotNil(TrashPolicy(allowedDirectories: scanner.allowedDirectories).refusal(for: path))
+    }
+
+    func testTrashRefusesLinksBelowDownloadsAndInOtherFolders() throws {
+        let path = try write("Elsewhere/work", Data())
+        try FileManager.default.createDirectory(atPath: home + "/Downloads", withIntermediateDirectories: false)
+        for folder in ["Downloads/Sub", "Desktop", "library", "Applications"] {
+            let link = home + "/" + folder
+            XCTAssertEqual(symlink(home + "/Elsewhere", link), 0)
+            XCTAssertNotNil(TrashPolicy(allowedDirectories: [link]).refusal(for: link + "/work"), folder)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+    }
+
     func testFilesInDownloadsKeptOnAnotherDiskCanGoAndComeBack() throws {
         let path = try write("Disk/Downloads/app.dmg", Data("installer".utf8))
         XCTAssertEqual(symlink(home + "/Disk/Downloads", home + "/Downloads"), 0)

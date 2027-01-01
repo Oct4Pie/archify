@@ -184,7 +184,9 @@ struct DeveloperFileScanner {
         var result: [DeveloperFile] = []
         for location in Self.locations {
             let url = home.appendingPathComponent(location.path, isDirectory: true)
-            guard isRealDirectory(url.path) else { continue }
+            guard isRealDirectory(url.path),
+                  TrashPolicy.realPath(url.path) == TrashPolicy.resolvingHome(url.path, home: home.path)
+            else { continue }
 
             let runningCaution = location.appIdentifier.flatMap { identifier in
                 isRunning(identifier) ? "Xcode or a build is running" : nil

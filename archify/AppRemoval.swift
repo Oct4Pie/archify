@@ -121,15 +121,22 @@ struct TrashPolicy {
             return .missing
         }
         if ImportantFolders.current.contains(parent == "/" ? "/" + name : parent + "/" + name) { return .importantFolder }
-        let isApplication = applicationDirectories.contains(parent)
+        let isApplication = applicationDirectories.contains { $0.utf8.elementsEqual(parent.utf8) }
             && url.pathExtension.lowercased() == "app"
-        guard allowedDirectories.contains(parent) || isApplication else {
+        guard allowedDirectories.contains(where: { $0.utf8.elementsEqual(parent.utf8) }) || isApplication else {
             return .outsideScannedFolders
         }
         // Someone may keep Downloads on another disk, behind a link. In
         // Library, one can lead from an app's caches to documents.
         let folder = url.deletingLastPathComponent().path
-        guard parent == folder || parent == Self.resolvingHome(folder) || !folder.contains("/Library/") else { return .behindLink }
+        let home = ArchifySupport.home
+        if !parent.utf8.elementsEqual(Self.resolvingHome(folder, home: home).utf8) {
+            let downloads = home + "/Downloads"
+            guard folder == downloads || folder.hasPrefix(downloads + "/"),
+                  let root = Self.realPath(downloads),
+                  parent.utf8.elementsEqual((root + folder.dropFirst(downloads.count)).utf8)
+            else { return .behindLink }
+        }
         var info = stat()
         guard lstat(path, &info) == 0 else {
             return .missing

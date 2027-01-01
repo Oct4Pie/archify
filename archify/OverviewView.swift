@@ -210,25 +210,33 @@ final class OverviewModel: ObservableObject {
     }
 
     /// Takes off the lists what another page moved or changed since the scan.
+    fileprivate var changeCheck: AnyCancellable?
+
     func dropChanged(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
         guard phase == .found else { return }
         let run = run
         let paths = batch.appSizes.map(\.0) + leftovers.listedPaths
-        let groups = duplicates.groups
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let gone = Set(paths.filter {
-                var info = stat()
-                return lstat($0, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
-            })
-            let changed = DuplicateGroup.changedFiles(in: groups)
-            guard !gone.isEmpty || !changed.isEmpty else { return }
-            DispatchQueue.main.async {
-                guard let self, self.run == run, self.phase == .found else { return }
+        let groups = isComplete(duplicates) ? duplicates.groups : []
+        // A page can finish another scan or change its selection before
+        // these answers arrive. They only belong to the lists we checked.
+        let changes = Publishers.Merge3(batch.objectWillChange, leftovers.objectWillChange, duplicates.objectWillChange)
+        changeCheck = Just(paths)
+            .receive(on: DispatchQueue.global(qos: .userInitiated))
+            .map { paths in
+                let gone = Set(paths.filter {
+                    var info = stat()
+                    return lstat($0, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+                })
+                return (gone, DuplicateGroup.changedFiles(in: groups))
+            }
+            .receive(on: DispatchQueue.main)
+            .prefix(untilOutputFrom: changes)
+            .sink { [weak self] gone, changed in
+                guard let self, self.run == run, self.phase == .found, !gone.isEmpty || !changed.isEmpty else { return }
                 batch.drop(gone)
                 leftovers.drop(gone)
                 duplicates.drop(changed)
             }
-        }
     }
 
     /// What the page lists is from the home folder, not another one that
@@ -551,6 +559,7 @@ struct OverviewView: View {
             model.dropChanged(batch, leftovers, duplicates)
             recountFiles()
         }
+        .onDisappear { model.changeCheck = nil }
         .onChange(of: storage.revision) { _ in recountFiles() }
         .onChange(of: storage.age) { _ in recountFiles() }
         .onChange(of: storage.isFindingForgotten) { _ in recountFiles() }
@@ -699,7 +708,10 @@ struct OverviewView: View {
                         .keyboardShortcut(.cancelAction)
                 } else {
                     if !sections.isEmpty {
-                        Button("Review and Free Up") { plan = model.plan(batch, leftovers, duplicates) }
+                        Button("Review and Free Up") {
+                            model.changeCheck = nil
+                            plan = model.plan(batch, leftovers, duplicates)
+                        }
                             .buttonStyle(ArchifyMainButtonStyle())
                             .keyboardShortcut(.defaultAction)
                             .disabled(batch.isBusy || leftovers.isBusy || duplicates.isBusy)

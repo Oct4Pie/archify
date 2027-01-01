@@ -5,14 +5,14 @@
 ### Overview
 
 - Archify opens with Overview. One scan checks apps, caches and possible leftovers. With Full Disk Access it also checks for identical and large files. You choose what to change.
-- The big number is what Free Up will free, not everything the scan found.
+- The big number estimates what Free Up can free, not everything the scan found. Files that share space free less.
 - What to free up, uninstall or move to the Trash is chosen on a full page instead of a small pop-up. You can search the items to free up, leave out single ones and show them in Finder. One button frees everything you picked, and Archify remembers your choices until the next scan.
 - Every page has a new look, and the app has a new icon.
 
 ### Free space without deleting
 
 - Merge Duplicates lets identical files share one place on the disk. Every file stays where it is, and changing one doesn't change the others.
-- Keep Only One is there if you'd rather have a single file. You choose which one stays, and review the others before they go to the Trash. Files in projects or websites aren't selected for you.
+- Keep Only One is there if you'd rather have a single file. You choose which one stays, and review the others before they go to the Trash. Each is compared again right before it moves. Files in projects or websites aren't selected for you.
 - Compress Folders has macOS keep files you haven't changed for 30 days compressed. Apps open them as usual, though very large ones open a little slower.
 - Files are compared byte by byte before they are replaced. Files that are open, or that changed since the scan, are left alone, and so are folders Archify can tell are synced.
 
@@ -32,7 +32,7 @@
 - The Optimize Apps list stays in place while apps are optimized, and updates when the run ends.
 - Languages checks the app again before removal. After an interruption, Archify tries to put back moved languages and keeps the original folder if another has taken its place.
 - An app with a program running in the background is left alone, not only one you can see.
-- Compressing skips files that share their storage with a copy, as that would use more space.
+- Optimizing skips files that share their storage with a copy, as that would use more space. Chrome, for example, can make such copies of itself while it is open.
 - An app is optimized only if it is still the one you were shown. One that updated in the meantime is left alone.
 - Uninstalling moves the app first. If the app can't be moved, its data stays too, unless you say otherwise.
 

@@ -42,7 +42,7 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 
 ### Clean
 
-- **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files you no longer use, and **What Grew** compares a scan with an earlier one.
+- **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files with no sign of recent use, and **What Grew** compares a scan with an earlier one.
 - **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
 
@@ -95,7 +95,7 @@ Apps in your own Applications folder usually need no helper.
 
 macOS may ask before Archify reads folders such as Documents. Some folders can stay out of reach even with Full Disk Access.
 
-The helper can optimize apps in /Applications, remove languages inside them, and move selected apps and related files in /Library to your Trash. It also handles interrupted changes. Archify and the helper check each other's signatures.
+The helper can optimize apps in /Applications, remove languages inside them, and move selected apps and related files in /Library to your Trash. It also handles interrupted changes. The helper only takes requests from a copy of Archify signed by its developer.
 
 ## Privacy
 
@@ -109,7 +109,7 @@ Messages from Archify and its helper can include file paths in local logs. The T
 
 Universal binaries hold one slice of code per architecture, and each slice carries its own signature. Archify keeps the slice your Mac needs, byte for byte, so that signature still matches.
 
-The files that remain are stored with macOS's own compression where that saves space. Apps read the same contents. Sizes shown before a change are estimates.
+The files that remain are stored with macOS's own compression where that saves space. Apps read the same contents. Sizes shown before a change are estimates. Files that share space with a copy free less.
 
 Merged files are APFS clones, the same thing Finder makes when you duplicate a file. Both files use the same blocks on disk until one of them changes. A copy on another disk takes its full size.
 
@@ -140,7 +140,7 @@ Optimize a Copy needs room for a second app. It prepares the copy in a hidden fo
 | `-cs`, `--codesign` | Ad-hoc sign the copy with `codesign` instead of `ldid` |
 | `--launch` | Open the copy for about 10 seconds before optimizing, then send SIGTERM. Don't work in the copy. It may close without asking you to save. If it may still be open, the tool stops work on that copy and tells you where it is |
 | `-l`, `--no_launch` | Don't open the copy before optimizing (the default) |
-| `-L`, `--log_file` | Also write the messages to this new file, which only you can read (default: no log) |
+| `-L`, `--log_file` | Also save the messages to a new file. They can include private paths (default: no log) |
 | `-n`, `--dry_run` | List which binaries would change and estimate the space saved by removing code. No app is copied or changed |
 | `-Nc`, `--no_compress` | Don't compress the binaries |
 

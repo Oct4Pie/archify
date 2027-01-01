@@ -54,6 +54,25 @@ final class SpaceMapTests: XCTestCase {
         }
     }
 
+    func testACopyEditedSinceCountsWhatItStillShares() throws {
+        let file = try write("one/file.bin", 4_000_000)
+        let copy = root.appendingPathComponent("copies/copy.bin")
+        try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertEqual(clonefile(file.path, copy.path, 0), 0)
+        let handle = try FileHandle(forWritingTo: copy)
+        try handle.write(contentsOf: Data([1]))
+        try handle.synchronize()
+        try handle.close()
+        try write("copies/alone.bin", 1_000_000)
+
+        XCTAssertLessThan(try XCTUnwrap(SpaceContents.read(copy.path)).freed, 1_000_000)
+        let folder = try XCTUnwrap(SpaceContents.read(copy.deletingLastPathComponent().path))
+        XCTAssertGreaterThanOrEqual(folder.size, 5_000_000)
+        XCTAssertGreaterThanOrEqual(folder.freed, 1_000_000)
+        XCTAssertLessThan(folder.freed, 2_000_000)
+        XCTAssertNotNil(SpaceTrashRules.note(for: folder) { "\($0)" })
+    }
+
     func testAddsUpFoldersAndSortsThem() throws {
         try write("small/a.bin", 40_000)
         try write("big/deep/b.bin", 400_000)

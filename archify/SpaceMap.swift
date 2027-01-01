@@ -262,6 +262,8 @@ final class SpaceScanner {
         var links: UInt32 = 1
         var cloneID: UInt64 = 0
         var clones: UInt32 = 1
+        /// Storage only this file uses, when asked for and known.
+        var own: UInt64?
         /// What it uses on the disk.
         var size: UInt64 = 0
         var length: UInt64 = 0
@@ -269,6 +271,13 @@ final class SpaceScanner {
         /// Changes with every edit, also one within the same second.
         var version: [Int] = []
         var added: Date?
+
+        /// What a copy that was edited since still shares with the other.
+        /// macOS counts only part of a compressed file as its own.
+        var sharedPart: UInt64 {
+            guard let own, flags & UInt32(UF_COMPRESSED) == 0 else { return 0 }
+            return size - min(own, size)
+        }
     }
 
     /// Items smaller than this are counted in their folder but not kept.
@@ -417,7 +426,7 @@ final class SpaceScanner {
         let capacity = 4096
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
         defer { buffer.deallocate() }
-        var request = Self.request(errors: false)
+        var request = Self.request(errors: false, own: true)
         guard getattrlist(path, &request, buffer, capacity, UInt32(FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED)) == 0,
               var entry = Self.entry(at: buffer)?.entry, entry.fileID == 0 || entry.fileID == UInt64(info.st_ino) else { return nil }
         // A file with several names may be known by another one.
@@ -431,7 +440,7 @@ final class SpaceScanner {
         contents.add(entry.modified)
         contents.files = 1
         contents.size = entry.size
-        contents.shared = entry.links > 1 || (entry.clones > 1 && entry.cloneID != 0) ? entry.size : 0
+        contents.shared = entry.links > 1 || (entry.clones > 1 && entry.cloneID != 0) ? entry.size : entry.sharedPart
         contents.hasCloudFiles = entry.flags & UInt32(SF_DATALESS) != 0
         return contents
     }
@@ -478,7 +487,7 @@ final class SpaceScanner {
             defer { close(descriptor) }
             var info = stat()
             if fstat(descriptor, &info) == 0, devices.contains(info.st_dev) {
-                let isComplete = Self.entries(of: descriptor, buffer: buffer, capacity: capacity) { entry in
+                let isComplete = Self.entries(of: descriptor, buffer: buffer, capacity: capacity, own: readsContents) { entry in
                     found.add(entry.modified)
                     if readsContents { found.note(entry, in: folder.path) }
                     if readsContents, rules.marksSync(entry.name, in: folder.path) { found.hasSyncedFolders = true }
@@ -525,6 +534,7 @@ final class SpaceScanner {
                             return
                         }
                         bytes += entry.size
+                        if readsContents { found.shared += entry.sharedPart }
                         fileCount += 1
                         if let modified = entry.modified {
                             node.modified = max(node.modified ?? modified, modified)
@@ -658,9 +668,10 @@ final class SpaceScanner {
         of descriptor: Int32,
         buffer: UnsafeMutableRawPointer,
         capacity: Int,
+        own: Bool = false,
         body: (Entry) -> Void
     ) -> Bool {
-        var request = request(errors: true)
+        var request = request(errors: true, own: own)
         let options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
 
         var isComplete = true
@@ -706,18 +717,21 @@ final class SpaceScanner {
     private static let linksBit = attrgroup_t(ATTR_FILE_LINKCOUNT)
     private static let sizeBit = attrgroup_t(ATTR_FILE_ALLOCSIZE)
     private static let lengthBit = attrgroup_t(ATTR_FILE_DATALENGTH)
+    private static let ownBit = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
     private static let cloneIDBit = attrgroup_t(ATTR_CMNEXT_CLONEID)
     private static let clonesBit = attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT)
 
     /// - Parameter errors: Whether each item can carry its own error, as
     ///   when a whole folder is read at once.
-    private static func request(errors: Bool) -> attrlist {
+    /// - Parameter own: Also the storage only each file uses.
+    private static func request(errors: Bool, own: Bool = false) -> attrlist {
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = returnedBit | nameBit | typeBit | modifiedBit | changedBit | flagsBit | fileIDBit | addedBit
         if errors { request.commonattr |= errorBit }
         request.fileattr = linksBit | sizeBit | lengthBit
         request.forkattr = cloneIDBit | clonesBit
+        if own { request.forkattr |= ownBit }
         return request
     }
 
@@ -754,6 +768,7 @@ final class SpaceScanner {
         if returned.fileattr & linksBit != 0 { entry.links = next(UInt32.self) }
         if returned.fileattr & sizeBit != 0 { entry.size = UInt64(max(next(off_t.self), 0)) }
         if returned.fileattr & lengthBit != 0 { entry.length = UInt64(max(next(off_t.self), 0)) }
+        if returned.forkattr & ownBit != 0 { entry.own = UInt64(max(next(off_t.self), 0)) }
         if returned.forkattr & cloneIDBit != 0 { entry.cloneID = next(UInt64.self) }
         if returned.forkattr & clonesBit != 0 { entry.clones = next(UInt32.self) }
         return (entry, returned.fileattr & sizeBit != 0)
@@ -831,6 +846,7 @@ struct SpaceContents: Equatable {
         files += other.files
         folders += other.folders
         size += other.size
+        shared += other.shared
         evidence &+= other.evidence
         add(other.newest)
         applications.formUnion(other.applications)
@@ -1086,7 +1102,7 @@ enum SpaceTrashRules {
     static func note(for contents: SpaceContents, format: (UInt64) -> String) -> String? {
         guard contents.shared > 0 else { return nil }
         let freed = contents.freed > 0 ? "only \(format(contents.freed))" : "no space"
-        return "Another copy uses the same storage, so this frees \(freed)."
+        return "Copies share some of this storage, so this may free \(freed)."
     }
 }
 

@@ -123,6 +123,14 @@ class BatchProcessing: ObservableObject {
         selectedApps.formIntersection(listed)
     }
 
+    /// Apps that aren't there anymore.
+    func drop(_ gone: Set<String>) {
+        guard !isBusy, scannedApps.contains(where: { gone.contains($0.path) }) else { return }
+        scannedApps.removeAll { gone.contains($0.path) }
+        updatedApps.removeAll { gone.contains($0.path) }
+        refreshList()
+    }
+
     /// Called off the main thread, so it reads the stored options.
     private func worthOptimizingAgain(_ apps: [ScannedApp]) -> [String] {
         let options = Self.savedOptions

@@ -236,6 +236,14 @@ final class DuplicatesViewModel: ObservableObject {
 
     func selectAll() { selection = Set(groups.map(\.id)) }
     func selectNone() { selection = [] }
+
+    /// Files that moved or changed since the scan.
+    func drop(_ changed: Set<String>) {
+        guard phase == .found, !changed.isEmpty else { return }
+        groups = groups.compactMap { $0.without(changed) }
+        selection.formIntersection(groups.map(\.id))
+    }
+
     func dismissSummary() { summary = nil }
     func dismissTrashed() { trashed = nil }
 

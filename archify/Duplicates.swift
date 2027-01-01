@@ -41,6 +41,16 @@ struct DuplicateGroup: Identifiable, Equatable {
         let left = files.filter { $0.path != kept.path && !moved.contains($0.path) }
         return left.isEmpty ? nil : DuplicateGroup(source: kept, copies: left, id: id)
     }
+
+    /// The group without files that moved or changed since the scan.
+    func without(_ changed: Set<String>) -> DuplicateGroup? {
+        files.first { !changed.contains($0.path) }.flatMap { removing(changed, keeping: $0) }
+    }
+
+    /// Files that aren't what was scanned anymore.
+    static func changedFiles(in groups: [DuplicateGroup]) -> Set<String> {
+        Set(groups.flatMap(\.files).filter { FileStamp(path: $0.path) != $0.stamp }.map(\.path))
+    }
 }
 
 /// Keeps one file of a group while the others go to the Trash. Right before

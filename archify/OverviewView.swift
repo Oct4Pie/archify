@@ -209,6 +209,28 @@ final class OverviewModel: ObservableObject {
         fileSize = files.reduce(0) { $0 + $1.node.size }
     }
 
+    /// Takes off the lists what another page moved or changed since the scan.
+    func dropChanged(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
+        guard phase == .found else { return }
+        let run = run
+        let paths = batch.appSizes.map(\.0) + leftovers.listedPaths
+        let groups = duplicates.groups
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let gone = Set(paths.filter {
+                var info = stat()
+                return lstat($0, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+            })
+            let changed = DuplicateGroup.changedFiles(in: groups)
+            guard !gone.isEmpty || !changed.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self, self.run == run, self.phase == .found else { return }
+                batch.drop(gone)
+                leftovers.drop(gone)
+                duplicates.drop(changed)
+            }
+        }
+    }
+
     /// What the page lists is from the home folder, not another one that
     /// was scanned there.
     fileprivate func isComplete(_ duplicates: DuplicatesViewModel) -> Bool {
@@ -525,7 +547,10 @@ struct OverviewView: View {
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The other pages may have changed something meanwhile.
-        .onAppear { recountFiles() }
+        .onAppear {
+            model.dropChanged(batch, leftovers, duplicates)
+            recountFiles()
+        }
         .onChange(of: storage.revision) { _ in recountFiles() }
         .onChange(of: storage.age) { _ in recountFiles() }
         .onChange(of: storage.isFindingForgotten) { _ in recountFiles() }

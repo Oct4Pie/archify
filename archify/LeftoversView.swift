@@ -892,21 +892,30 @@ final class LeftoversViewModel: ObservableObject {
             plan.paths, reviewed: plan.reviewed, sizes: plan.sizes, policy: plan.policy,
             quitting: plan.quitting, control: control, check: check(plan)
         ) { summary in
-            // What is left of a group is what didn't move.
-            let moved = Set(summary.moved.map(\.path))
-            self.leftovers = self.leftovers.compactMap { $0.without(moved) }
-            self.installers.removeAll { moved.contains($0.path) }
-            self.developerFiles.removeAll { moved.contains($0.path) }
-            self.caches = self.caches.compactMap { $0.without(moved) }
-            // An app can have the same ID in Leftover Files and Caches and Logs.
-            for kind in Kind.allCases {
-                let left = self.sizes(of: kind).map(\.id)
-                self.selections[kind]?.formIntersection(left)
-            }
+            self.remove(Set(summary.moved.map(\.path)))
             self.lastSummary = summary
             self.control.finish()
             self.isRemoving = false
             completion?(summary)
+        }
+    }
+
+    /// What another page moved since the scan.
+    func drop(_ gone: Set<String>) {
+        guard !isBusy, !gone.isEmpty else { return }
+        remove(gone)
+    }
+
+    /// What is left of a group is what didn't move.
+    private func remove(_ moved: Set<String>) {
+        leftovers = leftovers.compactMap { $0.without(moved) }
+        installers.removeAll { moved.contains($0.path) }
+        developerFiles.removeAll { moved.contains($0.path) }
+        caches = caches.compactMap { $0.without(moved) }
+        // An app can have the same ID in Leftover Files and Caches and Logs.
+        for kind in Kind.allCases {
+            let left = sizes(of: kind).map(\.id)
+            selections[kind]?.formIntersection(left)
         }
     }
 }

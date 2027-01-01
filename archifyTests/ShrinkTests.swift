@@ -507,6 +507,21 @@ final class ShrinkTests: XCTestCase {
 
     // MARK: Keeping only one
 
+    func testAGroupLosesFilesThatMovedOrChangedSinceTheScan() throws {
+        let four = try group(["a", "b", "c", "d"], Data(repeating: 7, count: 8_192))
+        XCTAssertEqual(DuplicateGroup.changedFiles(in: [four]), [])
+        XCTAssertEqual(unlink(four.source.path), 0)
+        try Data("edited".utf8).write(to: URL(fileURLWithPath: four.copies[0].path))
+        let changed = DuplicateGroup.changedFiles(in: [four])
+        XCTAssertEqual(changed, [four.source.path, four.copies[0].path])
+        let left = try XCTUnwrap(four.without(changed))
+        XCTAssertEqual(left.id, four.id)
+        XCTAssertEqual(left.files, Array(four.copies[1...]))
+        XCTAssertEqual(left.savings, four.copies[2].own)
+        XCTAssertEqual(unlink(four.copies[1].path), 0)
+        XCTAssertNil(four.without(DuplicateGroup.changedFiles(in: [four])))
+    }
+
     private func group(_ names: [String], _ contents: Data) throws -> DuplicateGroup {
         let files = try names.map { name -> DuplicateGroup.File in
             let path = try write(name, contents)

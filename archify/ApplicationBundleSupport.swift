@@ -2676,6 +2676,13 @@ final class ApplicationThinner {
             }
             let original = FileSystemIdentity(device: device, inode: entry.originalInode)
             let replacement = FileSystemIdentity(device: device, inode: entry.replacementInode)
+            // Archify 1.7 didn't note what it installed, so an edited file
+            // can't be told apart. It may even be in here, if 1.7 stopped
+            // while it put things back. Keep both versions for repair.
+            guard let expected = entry.replacementContents else {
+                failures += 1
+                continue
+            }
             if current == original {
                 // Put back already, or never swapped.
                 if backup == replacement { displaced.append(entry) }
@@ -2683,7 +2690,7 @@ final class ApplicationThinner {
             }
             // A change made since then is worth more than the old file.
             guard current == replacement, backup == original,
-                  Self.isAsInstalled(entry, name: parent.leaf, in: parent.fd, transactionFD: transactionFD),
+                  FileFingerprint(name: parent.leaf, in: parent.fd) == expected,
                   swapEntries(transactionFD, entry.backupName, parent.fd, parent.leaf) == 0
             else {
                 failures += 1
@@ -2708,17 +2715,6 @@ final class ApplicationThinner {
         NSLog("Put back an interrupted Archify change to %@", manifest.applicationPath)
         cleanupTransactionDirectory(directory)
         return true
-    }
-
-    /// Archify 1.7 noted no contents. It gave the new file the date of the
-    /// original, which an edit changes. If the dates differ, both files stay.
-    private static func isAsInstalled(_ entry: Manifest.Entry, name: String, in directoryFD: Int32, transactionFD: Int32) -> Bool {
-        if let expected = entry.replacementContents { return FileFingerprint(name: name, in: directoryFD) == expected }
-        var installed = stat(), original = stat()
-        return fstatat(directoryFD, name, &installed, AT_SYMLINK_NOFOLLOW) == 0
-            && fstatat(transactionFD, entry.backupName, &original, AT_SYMLINK_NOFOLLOW) == 0
-            && installed.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec
-            && installed.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
     }
 
     /// Recovers every interrupted transaction in the staging directory.

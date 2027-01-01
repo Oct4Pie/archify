@@ -32,7 +32,7 @@
 - The Optimize Apps list stays in place while apps are optimized, and updates when the run ends.
 - Languages checks the app again before removal. After an interruption, Archify tries to put back moved languages and keeps the original folder if another has taken its place.
 - An app with a program running in the background is left alone, not only one you can see.
-- Optimizing skips files that share their storage with a copy, as that would use more space. Chrome, for example, can leave such copies of itself behind. Point at an app's savings to see when this is why it saves less.
+- Optimizing skips files that share their storage with a copy, as that would use more space. Chrome, for example, can leave such copies of itself behind. Point at an app's name to see if this is why it saves less.
 - An app is optimized only if it is still the one you were shown. One that updated in the meantime is left alone.
 - Uninstalling moves the app first. If the app can't be moved, its data stays too, unless you say otherwise.
 

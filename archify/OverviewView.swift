@@ -209,9 +209,9 @@ final class OverviewModel: ObservableObject {
         fileSize = files.reduce(0) { $0 + $1.node.size }
     }
 
-    /// Takes off the lists what another page moved or changed since the scan.
     fileprivate var changeCheck: AnyCancellable?
 
+    /// Takes off the lists what another page moved or changed since the scan.
     func dropChanged(_ batch: BatchProcessing, _ leftovers: LeftoversViewModel, _ duplicates: DuplicatesViewModel) {
         guard phase == .found else { return }
         let run = run

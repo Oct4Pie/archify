@@ -200,7 +200,10 @@ final class OverviewModel: ObservableObject {
         let groups = isComplete(duplicates) ? duplicates.groups : []
         countCopies(leftovers, duplicates)
         let merged = Set(groups.flatMap { $0.copies.map(\.path) })
-        let files = storage.forgottenFiles.filter { !merged.contains($0.path) && !Self.holds(listed, $0.path) }
+        // Another page may have moved or changed some since the scan.
+        let files = storage.forgottenFiles.filter {
+            !merged.contains($0.path) && !Self.holds(listed, $0.path) && $0.node.reviewed?.matches($0.path) != false
+        }
         fileAge = storage.age
         fileCount = files.count
         fileSize = files.reduce(0) { $0 + $1.node.size }
@@ -631,7 +634,7 @@ struct OverviewView: View {
                 text("Archify found no space to free in the places it could check.")
                     .padding(.top, 10)
             } else {
-                Text(isScanning ? "Found so far" : picked > 0 ? "Estimated savings" : "Archify found")
+                Text(isScanning ? "Found so far" : picked > 0 ? "You can free about" : "Archify found")
                     .font(.system(size: 17))
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(picked > 0 ? picked : total)
@@ -698,8 +701,8 @@ struct OverviewView: View {
         guard picked > 0 else {
             return all > 0 ? "You left everything out. Review it to pick something." : "Open a part to see what you can free."
         }
-        let when = later == 0 ? "Actual savings depend on shared files and snapshots."
-            : now == 0 ? "Emptying the Trash may free less if files share space."
+        let when = later == 0 ? "This is an estimate. Files that share space free less."
+            : now == 0 ? "You get this space once you empty the Trash. Files that share space free less."
             : "\(FootprintFormat.size(now)) now, \(FootprintFormat.size(later)) once you empty the Trash."
         if all > picked { return when + "\nYou left out \(FootprintFormat.size(all - picked))." }
         guard total > picked else { return when }
@@ -757,7 +760,7 @@ struct OverviewView: View {
         let shared = model.merged?.freed ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             if smaller + shared > 0 {
-                Text("Estimated savings")
+                Text("You got back about")
                     .font(.system(size: 17))
                     .foregroundStyle(Color.primary.opacity(0.78))
                 ArchifyBigSize(smaller + shared)
@@ -1126,7 +1129,7 @@ private struct FreeUpReview: View {
         guard !chosen.isEmpty else { return "Check a part or single items to free their space." }
         let later = chosen.filter(\.isTrashed).reduce(0) { $0 + $1.size }
         var parts: [String] = []
-        parts.append("Shared files and snapshots can reduce savings.")
+        parts.append("Files that share space free less.")
         if later > 0 {
             parts.append("\(FootprintFormat.size(later)) goes to the Trash and uses space until you empty it.")
         }

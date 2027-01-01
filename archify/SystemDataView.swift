@@ -72,7 +72,7 @@ struct SystemDataView: View {
         if !report.hasVolumes {
             ArchifyNotice(
                 title: "Some of macOS is missing here",
-                message: "macOS didn’t report the size of all its parts.",
+                message: "macOS didn't report the size of all its parts.",
                 kind: .info
             )
         }

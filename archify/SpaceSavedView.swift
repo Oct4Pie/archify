@@ -69,7 +69,7 @@ private struct SpaceSavedDetails: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 row("Moved to the Trash", spaceSaved.total(.movedToTrash))
-                Text("Shared files and snapshots can reduce savings. Items in the Trash don't count as saved.")
+                Text("These are estimates. Files that share space save less. Items in the Trash don't count as saved.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

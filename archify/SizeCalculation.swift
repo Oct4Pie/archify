@@ -122,6 +122,7 @@ final class SizeCalculation: ObservableObject {
                     thinSize: analysis.removableSize,
                     compressSize: analysis.compressibleSize,
                     needsAllCode: analysis.needsAllCode,
+                    sharesStorage: analysis.sharesStorage,
                     isIncomplete: analysis.isIncomplete
                 ))
             }

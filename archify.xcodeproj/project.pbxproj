@@ -40,6 +40,8 @@
 		D10000000000000000000012 /* CoreUtilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000010 /* CoreUtilities.swift */; };
 		D10000000000000000000014 /* HelperPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000013 /* HelperPathValidator.swift */; };
 		F20000000000000000001102 /* FileEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000001101 /* FileEvidence.swift */; };
+		A0F0E5C0D0000000000000B1 /* UniversalApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C0EC3A2C1AEE5800132B38 /* UniversalApps.swift */; };
+		A0F0E5C0D0000000000000B2 /* Common.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2962C882C688F9E00474ED6 /* Common.swift */; };
 		D10000000000000000000024 /* CoreUtilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000010 /* CoreUtilities.swift */; };
 		D10000000000000000000025 /* HelperPathValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000013 /* HelperPathValidator.swift */; };
 		D10000000000000000000026 /* CoreUtilitiesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000021 /* CoreUtilitiesTests.swift */; };
@@ -527,6 +529,8 @@
 				F20000000000000000000F02 /* Signer.swift in Sources */,
 				D10000000000000000000024 /* CoreUtilities.swift in Sources */,
 				F20000000000000000001102 /* FileEvidence.swift in Sources */,
+				A0F0E5C0D0000000000000B1 /* UniversalApps.swift in Sources */,
+				A0F0E5C0D0000000000000B2 /* Common.swift in Sources */,
 				D10000000000000000000025 /* HelperPathValidator.swift in Sources */,
 				D10000000000000000000033 /* ApplicationBundleSupport.swift in Sources */,
 				D10000000000000000000026 /* CoreUtilitiesTests.swift in Sources */,

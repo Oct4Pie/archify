@@ -598,6 +598,9 @@ struct BatchProcessingView: View {
         if batchProcessing.removesOtherArchitectures, scanned.needsAllCode {
             parts.append("keeps its code for other Macs, which part of it needs")
         }
+        if batchProcessing.removesOtherArchitectures, scanned.sharesStorage {
+            parts.append("keeps code it shares with a copy of the app")
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

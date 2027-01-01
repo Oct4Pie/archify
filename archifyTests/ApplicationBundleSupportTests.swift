@@ -838,6 +838,12 @@ final class ApplicationThinnerTests: XCTestCase {
         let result = try thin()
         XCTAssertEqual(result.changedPaths, [], result.error ?? "")
         XCTAssertEqual(try Data(contentsOf: binary), try Data(contentsOf: twin))
+
+        let scanned = UniversalApps().scan(appURL.path, systemArch: "arm64")
+        XCTAssertTrue(scanned.sharesStorage)
+        XCTAssertEqual(scanned.thinSize, 0)
+        try FileManager.default.removeItem(at: twin)
+        XCTAssertFalse(UniversalApps().scan(appURL.path, systemArch: "arm64").sharesStorage)
     }
 
     func testThinningKeepsHardLinkedFilesTogether() throws {

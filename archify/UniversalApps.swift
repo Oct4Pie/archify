@@ -20,6 +20,8 @@ struct ScannedApp: Equatable {
     var wholeCompressSize: UInt64?
     /// Parts of the app run on different kinds of Mac, so no code is removed.
     var needsAllCode = false
+    /// A copy uses the same storage, so removing code there frees nothing.
+    var sharesStorage = false
     /// What the app was when it was scanned.
     var revision: AppRevision?
     /// Some of its files couldn't be looked at, so it holds more than this.
@@ -46,6 +48,7 @@ struct ApplicationArchitectureScanResult {
     /// Space it would save without thinning.
     var wholeCompressibleSize: UInt64 = 0
     var needsAllCode = false
+    var sharesStorage = false
     var isIncomplete = false
 }
 
@@ -160,6 +163,7 @@ class UniversalApps {
             compressSize: analysis.compressibleSize,
             wholeCompressSize: analysis.wholeCompressibleSize,
             needsAllCode: analysis.needsAllCode,
+            sharesStorage: analysis.sharesStorage,
             revision: revision,
             isIncomplete: analysis.isIncomplete
         )
@@ -314,6 +318,7 @@ class UniversalApps {
         var compressibleSize: UInt64 = 0
         var wholeCompressibleSize: UInt64 = 0
         var heldBackSize: UInt64 = 0
+        var sharesStorage = false
         var processedFiles = 0
 
         if let progressHandler {
@@ -334,6 +339,7 @@ class UniversalApps {
                 var removable: UInt64 = 0
                 var keptBytes = file.size
                 var removableForTarget: UInt64 = 0
+                var isShared = false
                 let architectureSizes = file.size >= Self.minimumUniversalBinarySize
                     ? MachOInspector.architectureSizes(atPath: file.path, fileSize: file.size)
                     : nil
@@ -341,8 +347,11 @@ class UniversalApps {
                    let architectureSizes,
                    architectureSizes.count > 1,
                    MachOInspector.holdsOnlyCode(atPath: file.path),
-                   let storage = FileStorage(path: file.path), storage.own == storage.allocated {
-                    if let keptArchitecture {
+                   let storage = FileStorage(path: file.path) {
+                    isShared = storage.own != storage.allocated
+                    if isShared {
+                        // Left whole while the copy exists.
+                    } else if let keptArchitecture {
                         removable = ArchitectureUtilities.removableSize(
                             architectureSizes: architectureSizes,
                             targetArchitecture: keptArchitecture
@@ -379,6 +388,7 @@ class UniversalApps {
                 compressibleSize += compressible
                 wholeCompressibleSize += wholeCompressible
                 heldBackSize += removableForTarget
+                sharesStorage = sharesStorage || isShared
                 processedFiles += 1
                 let processed = processedFiles
                 let shouldReport = processed == totalFiles
@@ -401,6 +411,7 @@ class UniversalApps {
             compressibleSize: compressibleSize,
             wholeCompressibleSize: wholeCompressibleSize,
             needsAllCode: heldBackSize > 0,
+            sharesStorage: sharesStorage,
             isIncomplete: isIncomplete
         )
     }

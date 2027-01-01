@@ -276,6 +276,7 @@ struct SizeCalculationView: View {
     private func breakdown(_ app: ScannedApp) -> String {
         guard app.thinSize + app.compressSize > 0 else {
             if app.isIncomplete { return "Some of it couldn't be read" }
+            if app.sharesStorage { return "A copy of it shares its storage, so removing code won't free space" }
             return app.needsAllCode
                 ? "Part of it needs the code for other Macs"
                 : "Nothing to save"
@@ -287,6 +288,7 @@ struct SizeCalculationView: View {
         if app.compressSize > 0 {
             parts.append("\(sizeCalculation.humanReadableSize(app.compressSize)) by compressing")
         }
+        if app.sharesStorage { parts.append("a copy shares some of its storage") }
         if app.isIncomplete { parts.append("some of it couldn't be read") }
         return parts.joined(separator: " · ")
     }

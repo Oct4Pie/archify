@@ -539,6 +539,19 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNil(KeepOnlyOne(group, keeping: home + "/f"))
     }
 
+    func testKeepChecksForANewProjectBeforeMoving() throws {
+        let pair = try group(["one", "Code/two"], Data("first".utf8))
+        let keep = try XCTUnwrap(KeepOnlyOne(pair, keeping: pair.source.path))
+        let path = pair.copies[0].path
+        XCTAssertNil(keep.reasonToStay(path))
+        try write("Code/Package.swift", Data())
+        XCTAssertNotNil(keep.reasonToStay(path))
+        keep.reviewedWarnings[path] = KeepOnlyOne.projectWarning(home + "/Code")
+        XCTAssertNil(keep.reasonToStay(path))
+        try write("Code/.stfolder", Data())
+        XCTAssertNotNil(keep.reasonToStay(path))
+    }
+
     func testKeepChecksBytesAgainAfterAPause() throws {
         let pair = try group(["kept", "other"], Data("first".utf8))
         let kept = pair.source.path, other = pair.copies[0].path

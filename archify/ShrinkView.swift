@@ -273,10 +273,8 @@ final class DuplicatesViewModel: ObservableObject {
         var markers: [String: Bool] = [:], projects: [String: Bool] = [:]
         let items = keep.others.map { file -> TrashReviewItem in
             let contents = SpaceContents.read(file.path, markers: &markers)
-            let warning = [
-                KeepOnlyOne.project(of: file.path, known: &projects).map(KeepOnlyOne.projectWarning),
-                contents.flatMap { SpaceTrashRules.warning(path: file.path, isDirectory: false, contents: $0, isInCloud: $0.isInCloud, isSynced: $0.isSynced) }
-            ].compactMap { $0 }.joined(separator: " ")
+            let warning = contents.flatMap { KeepOnlyOne.warning(for: file.path, contents: $0, projects: &projects) }
+            keep.reviewedWarnings[file.path] = warning
             return TrashReviewItem(
                 path: file.path,
                 title: (file.path as NSString).lastPathComponent,
@@ -285,8 +283,8 @@ final class DuplicatesViewModel: ObservableObject {
                 note: contents.flatMap { $0.shared > 0 ? "Another copy uses the same storage, so this frees little or no space." : nil },
                 refusal: contents == nil ? .missing
                     : policy.refusal(for: file.path) ?? SpaceTrashRules.refusal(path: file.path, kind: .yours).map(TrashPolicy.Refusal.contents),
-                isPreselected: warning.isEmpty,
-                warning: warning.isEmpty ? nil : warning
+                isPreselected: warning == nil,
+                warning: warning
             )
         }
         let kept = (keep.kept.path as NSString).lastPathComponent

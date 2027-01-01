@@ -49,6 +49,7 @@ struct DuplicateGroup: Identifiable, Equatable {
 final class KeepOnlyOne {
     let kept: DuplicateGroup.File
     let others: [DuplicateGroup.File]
+    var reviewedWarnings: [String: String] = [:]
 
     static let keptChangedMessage = "The file you keep changed or can't be read now, so this one was left alone. Scan again to see them as they are now."
 
@@ -95,6 +96,11 @@ final class KeepOnlyOne {
         guard !openFiles.contains(kept.stamp), !openFiles.contains(other.stamp) else {
             return "Another app has one of these files open. Close it and try again."
         }
+        var projects: [String: Bool] = [:]
+        guard let contents = SpaceContents.read(path),
+              Self.warning(for: path, contents: contents, projects: &projects) == reviewedWarnings[path] else {
+            return ReviewedItem.changedMessage
+        }
         // Reading takes a while for a large file.
         guard FileStamp(path: kept.path) == kept.stamp else { return Self.keptChangedMessage }
         return FileStamp(path: path) == other.stamp ? nil : ReviewedItem.changedMessage
@@ -131,6 +137,15 @@ final class KeepOnlyOne {
             folder = (folder as NSString).deletingLastPathComponent
         }
         return found
+    }
+
+    static func warning(for path: String, contents: SpaceContents, projects: inout [String: Bool]) -> String? {
+        let reasons = [
+            project(of: path, home: ArchifySupport.home, known: &projects).map(projectWarning),
+            SpaceTrashRules.warning(path: path, isDirectory: false, contents: contents,
+                                    isInCloud: contents.isInCloud, isSynced: contents.isSynced)
+        ].compactMap { $0 }
+        return reasons.isEmpty ? nil : reasons.joined(separator: " ")
     }
 
     static func projectWarning(_ folder: String) -> String {

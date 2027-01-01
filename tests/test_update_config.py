@@ -64,6 +64,16 @@ class UpdateConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(sparkle["state"]["version"], "2.10.0")
 
+    def test_old_installed_helper_is_checked_before_ping(self):
+        # On macOS 12 even a ping starts the installed helper's recovery.
+        source = (ROOT / "archify" / "HelperToolManager.swift").read_text()
+        ping = source.split("private func helperResponds(", 1)[1]
+        before_ping = ping.split("askHelper(", 1)[0]
+        self.assertIn("HelperVersionUtilities.needsRefresh(", before_ping)
+        self.assertIn("helperVersion(atPath: installedHelperPath)", before_ping)
+        self.assertIn("bundledHelperVersion()", before_ping)
+        self.assertIn("return false", before_ping)
+
     def test_privileged_helper_trust_defaults_remain_team_bound(self):
         with (ROOT / "archify" / "Info.plist").open("rb") as handle:
             app_info = plistlib.load(handle)

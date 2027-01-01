@@ -495,9 +495,15 @@ final class HelperToolManager {
     /// Whether the helper answers within `timeout`. Blocks; never call on
     /// the main thread.
     private func helperResponds(timeout: TimeInterval = 10) -> Bool {
-        // One of an earlier Archify may still run after an update. It
-        // doesn't know what this one would ask.
-        askHelper(timeout: timeout) { $0.ping(withReply: $1) }.map(HelperService.understands) ?? false
+        // On macOS 12 even a ping can start the separately installed
+        // helper and run its old recovery code before it answers.
+        if #unavailable(macOS 13.0) {
+            if HelperVersionUtilities.needsRefresh(
+                installedVersion: helperVersion(atPath: installedHelperPath),
+                bundledVersion: bundledHelperVersion()
+            ) { return false }
+        }
+        return askHelper(timeout: timeout) { $0.ping(withReply: $1) }.map(HelperService.understands) ?? false
     }
 
     /// The helper's answer to a question that changes nothing, or nil without

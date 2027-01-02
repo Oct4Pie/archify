@@ -5,7 +5,7 @@
 ### Overview
 
 - Archify opens with Overview. One scan checks apps, caches and possible leftovers. With Full Disk Access it also checks for identical and large files. You choose what to change.
-- The big number estimates what Free Up can free, not everything the scan found. Files that share space free less.
+- The big number estimates what Free Up can free with what you picked. If nothing is picked, it shows what the scan found. Files that share space free less.
 - What to free up, uninstall or move to the Trash is chosen on a full page instead of a small pop-up. You can search the items to free up, leave out single ones and show them in Finder. One button frees everything you picked, and Archify remembers your choices until the next scan.
 - Every page has a new look, and the app has a new icon.
 
@@ -19,6 +19,7 @@
 ### See and undo
 
 - Undo can put files back from the Trash and reverse merges and compression. If work stops partway through, Archify checks for unfinished changes when it reopens. It skips files it finds have changed.
+- If Archify couldn't note a move to the Trash, it isn't in Undo. Look in the Trash in Finder before you empty it. To get back code or languages taken out of an app, reinstall the app.
 - What Grew in Storage compares scans and names the app behind a folder when Archify can identify it.
 - System Data estimates how much space macOS, apps and other files use. It points out what to leave alone.
 - Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.

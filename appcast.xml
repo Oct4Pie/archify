@@ -10,6 +10,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <language>en</language>
         <item>
             <title>2.0.0</title>
+            <pubDate>Sat, 02 Jan 2027 00:47:45 -0800</pubDate>
+            <link>https://github.com/Oct4Pie/archify/releases/tag/v2.0.0</link>
+            <sparkle:version>37</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Oct4Pie/archify/releases/download/v2.0.0/Archify-2.0.0-37.zip" length="6868224" type="application/octet-stream" sparkle:edSignature="NFmVvm9yIqQYA5zhI5JaePi7dWtbou42xLLnKyMJkH93Mx7Qt0jzNmb4xuu1Tx9XeplilX2NQ4ag3Z88lhUyDA=="/>
+        </item>
+        <item>
+            <title>2.0.0</title>
             <pubDate>Fri, 01 Jan 2027 21:43:53 -0800</pubDate>
             <link>https://github.com/Oct4Pie/archify/releases/tag/v2.0.0</link>
             <sparkle:version>33</sparkle:version>
@@ -65,6 +74,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 8glqv5pedx36fQJXzp+6AOmko0PMQLfD084fr2vjKBVbRL6VzB6PeUFWe5OMvkDn93n+QPx4EMtff+xRsqWBAA==
-length: 4685
+edSignature: LzAPEwsSI6Y46fg6zHn5tMuhY1uU4n+PH1u7C6feLHF061IFTdUumIiXrlPAptvYHRUgUC2zA1pMjKRS0+kJAA==
+length: 5367
 -->

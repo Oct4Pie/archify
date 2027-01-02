@@ -1348,7 +1348,7 @@ final class SpaceMapViewModel: ObservableObject {
     private var typeIcons: [String: NSImage] = [:]
     private var icons: [ObjectIdentifier: NSImage] = [:]
     private var cachedRows: (folder: ObjectIdentifier, revision: Int, sort: Sort, isAscending: Bool, rows: [SpaceRow])?
-    private var cachedBubbles: (folder: ObjectIdentifier, revision: Int, size: CGSize, bubbles: [BubbleLayout.Bubble])?
+    private var cachedBubbles: (folder: SpaceNode, revision: Int, size: CGSize, bubbles: [BubbleLayout.Bubble])?
     private var scanner: SpaceScanner?
     private var timer: Timer?
 
@@ -1547,6 +1547,7 @@ final class SpaceMapViewModel: ObservableObject {
         lastSummary = nil
         openedDates = [:]
         cachedRows = nil
+        cachedBubbles = nil
         icons = [:]
         bigFiles = []
         isFindingForgotten = false
@@ -1625,11 +1626,11 @@ final class SpaceMapViewModel: ObservableObject {
 
     /// The folder's bubbles, kept because the pointer redraws them often.
     func bubbles(of folder: SpaceNode, in size: CGSize) -> [BubbleLayout.Bubble] {
-        if let kept = cachedBubbles, kept.folder == folder.id, kept.revision == revision, kept.size == size { return kept.bubbles }
+        if let kept = cachedBubbles, kept.folder === folder, kept.revision == revision, kept.size == size { return kept.bubbles }
         // Room for the ring and the shadow of a bubble at the edge.
         let area = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 14)
         let bubbles = BubbleLayout.bubbles(for: folder, in: area.size, at: area.origin)
-        cachedBubbles = (folder.id, revision, size, bubbles)
+        cachedBubbles = (folder, revision, size, bubbles)
         return bubbles
     }
 

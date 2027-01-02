@@ -686,3 +686,33 @@ final class OptimizationHistoryTests: XCTestCase {
         XCTAssertTrue(history.isEmpty)
     }
 }
+
+final class OptimizeWorkTests: XCTestCase {
+    func testAppsCountBySizeAndMoveHalfwayBetweenSteps() {
+        let sizes: [UInt64] = [300, 100]
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 0), 0)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 0, halfway: true), 0.375)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 1), 0.75)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 1, halfway: true), 0.875)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 2), 1)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 2, halfway: true), 1)
+    }
+
+    func testProgressHandlesNoAppsUnknownSizesAndHugeOnes() {
+        XCTAssertEqual(OptimizeWork.fraction(of: [], finished: 0), 0)
+        XCTAssertEqual(OptimizeWork.fraction(of: [0, 0], finished: 1), 0.5)
+        XCTAssertEqual(OptimizeWork.fraction(of: [.max, .max], finished: 1), 0.5)
+    }
+
+    func testStatusSaysWhatIsHappeningAndForHowLong() {
+        let started = Date(timeIntervalSince1970: 1_000)
+        var work = OptimizeWork(app: "Microsoft Excel", number: 1, count: 12, step: .removingCode, started: started)
+        XCTAssertEqual(work.title, "Microsoft Excel (1 of 12)")
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(5)), "Removing code your Mac doesn't need, 5 s so far.")
+        work.step = .compressing
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(80)), "Compressing, 1 min 20 s so far. Large apps can take a few minutes.")
+        // The clock can be set back during a run.
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(-9)), "Compressing, 0 s so far.")
+        XCTAssertEqual(OptimizeWork(app: "Excel", number: 1, count: 1, step: .compressing, started: started).title, "Excel")
+    }
+}

@@ -252,10 +252,28 @@ struct ArchifyEmptyState: View {
     }
 }
 
+/// What is being done to an app, with a clock that shows it isn't stuck.
+struct ArchifyWorkStatus: View {
+    let work: OptimizeWork
+
+    var body: some View {
+        TimelineView(.periodic(from: work.started, by: 1)) { context in
+            Text(work.status(at: context.date))
+                .monospacedDigit()
+                .foregroundStyle(Color.primary.opacity(0.78))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // Read once when asked for, not every second.
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ArchifyProgressCard: View {
     let title: String
     let detail: String
     var progress: Double?
+    /// The app being changed, to say what is being done to it and for how long.
+    private let work: OptimizeWork?
     /// Observed so the card redraws when the work is paused or canceled.
     @ObservedObject private var observedControl: RunControl
     private let showsControls: Bool
@@ -265,8 +283,10 @@ struct ArchifyProgressCard: View {
         title: String,
         detail: String,
         progress: Double? = nil,
+        work: OptimizeWork? = nil,
         control: RunControl? = nil
     ) {
+        self.work = work
         self.title = title
         self.detail = detail
         self.progress = progress
@@ -313,6 +333,10 @@ struct ArchifyProgressCard: View {
                         .foregroundStyle(Color.primary.opacity(0.84))
                         .lineLimit(2)
                         .truncationMode(.middle)
+                }
+                if let work, control?.state != .stopping {
+                    ArchifyWorkStatus(work: work)
+                        .font(.caption)
                 }
             }
         }

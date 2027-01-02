@@ -1008,3 +1008,40 @@ final class RunControl: ObservableObject {
         step?()
     }
 }
+
+/// Where a run of Optimize Apps is, for the pages that show it.
+struct OptimizeWork: Equatable {
+    enum Step: Equatable {
+        case removingCode
+        case compressing
+    }
+
+    let app: String
+    let number: Int
+    let count: Int
+    var step: Step
+    let started: Date
+
+    var title: String { count > 1 ? "\(app) (\(number) of \(count))" : app }
+
+    /// What is happening and for how long. One large app can take minutes, and
+    /// nothing else on the page changes until it is done.
+    func status(at date: Date) -> String {
+        let seconds = max(0, Int(date.timeIntervalSince(started)))
+        let time = seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s"
+        let doing = step == .removingCode ? "Removing code your Mac doesn't need" : "Compressing"
+        return "\(doing), \(time) so far." + (seconds >= 20 ? " Large apps can take a few minutes." : "")
+    }
+
+    /// How much of the run is done. Apps count by their size, as large ones
+    /// take longer. `halfway` adds half of the next one, for an app that is
+    /// done with the first of its two steps.
+    static func fraction(of sizes: [UInt64], finished: Int, halfway: Bool = false) -> Double {
+        let sizes = sizes.map { Double(max($0, 1)) }
+        let total = sizes.reduce(0, +)
+        guard total > 0 else { return 0 }
+        var done = sizes.prefix(finished).reduce(0, +)
+        if halfway, finished < sizes.count { done += sizes[finished] / 2 }
+        return min(1, done / total)
+    }
+}

@@ -762,14 +762,16 @@ struct OverviewView: View {
             // Until the apps start, the total is still the last run's.
             ArchifyBigSize(freed)
                 .animation(reducesMotion ? nil : .easeOut(duration: 0.4), value: freed)
-            ProgressView(value: isMerging ? duplicates.progress : batch.isProcessing ? batch.processingProgress : 0)
+            // Moving to the Trash doesn't say how far it is.
+            ProgressView(value: isMerging ? duplicates.progress : batch.isProcessing ? batch.processingProgress : nil)
                 .progressViewStyle(.linear)
                 .padding(.top, 14)
             HStack {
-                Text(isMerging ? SpaceFormat.files(duplicates.running.done) : batch.currentApp.isEmpty ? " " : batch.currentApp)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.78))
-                    .lineLimit(1)
+                FreeingDetail(
+                    control: isMerging ? duplicates.control : batch.isProcessing ? batch.control : leftovers.control,
+                    text: isMerging ? SpaceFormat.files(duplicates.running.done) : batch.work?.title ?? batch.currentApp,
+                    isFinishing: !isMerging && batch.work != nil
+                )
                 Spacer(minLength: 8)
                 if isMerging {
                     RunControlButtons(control: duplicates.control)
@@ -780,6 +782,11 @@ struct OverviewView: View {
                 }
             }
             .padding(.top, 10)
+            if !isMerging, let work = batch.work {
+                ArchifyWorkStatus(work: work)
+                    .font(.subheadline)
+                    .padding(.top, 6)
+            }
         }
     }
 
@@ -1253,5 +1260,36 @@ private struct DiskSpaceBar: View {
             .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The item being worked on, with a spinner that stops while the run is paused.
+private struct FreeingDetail: View {
+    @ObservedObject var control: RunControl
+    let text: String
+    /// An app that was started is always finished first.
+    let isFinishing: Bool
+
+    private var title: String {
+        switch control.state {
+        case .paused: return isFinishing ? "Pausing after \(text)" : "Paused"
+        case .stopping: return isFinishing ? "Stopping after \(text)" : "Stopping…"
+        default: return text
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if control.state == .paused, !isFinishing {
+                Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Color.primary.opacity(0.84))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 }

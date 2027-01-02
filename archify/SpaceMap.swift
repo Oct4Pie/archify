@@ -1177,7 +1177,7 @@ enum BubbleLayout {
             let bounds = zip(centers, radii).reduce(CGRect.null) {
                 $0.union(CGRect(x: $1.0.x - $1.1, y: $1.0.y - $1.1, width: $1.1 * 2, height: $1.1 * 2))
             }
-            let scale = min(area.width / bounds.width, area.height / bounds.height)
+            let scale: Double = min(area.width / bounds.width, area.height / bounds.height)
             if scale > best?.scale ?? 0 { best = (scale, centers, bounds) }
         }
         guard let best else { return [] }

@@ -187,14 +187,16 @@ export function keptArchitecture(images, target) {
 
 /** What Archify would keep and remove for one kind of Mac. */
 export function plan(report, target) {
-  const images = report.binaries.filter((b) => b.size >= MIN_UNIVERSAL).map((b) => ({
-    archs: b.info.slices.map((s) => s.arch), isProgram: b.info.slices.some((s) => s.fileType === "executable"),
+  const images = report.binaries.filter((b) => b.size >= MIN_UNIVERSAL
+    && ["executable", "dynamic library", "bundle"].includes(b.info.slices[0]?.fileType)).map((b) => ({
+    archs: b.info.slices.map((s) => s.arch), isProgram: b.info.slices[0].fileType === "executable",
   }));
   const kept = keptArchitecture(images, target);
   let removable = 0;
   let code = 0;
   const removed = new Map();
   for (const b of report.binaries) {
+    if (!b.info.slices.every((s) => s.contents === "mach-o")) continue;
     code += b.size;
     if (!kept || b.sealed || b.size < MIN_UNIVERSAL) continue;
     const sizes = new Map();

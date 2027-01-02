@@ -26,7 +26,7 @@ It also shows what fills your disk and clears what you don't need: caches, lefto
 
 <p align="center"><img width="946" alt="Optimize Apps listing how much space each app can save by removing code for other Macs and by compressing" src="docs/archify.webp"></p>
 
-<p align="center"><em>On this Mac, 65 apps could save up to 12.23 GB.</em></p>
+<p align="center"><em>On this Mac, 64 apps could save up to 12.22 GB.</em></p>
 
 ## Install
 

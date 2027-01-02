@@ -20,6 +20,7 @@
 
 - Undo can put files back from the Trash and reverse merges and compression. If work stops partway through, Archify checks for unfinished changes when it reopens. It skips files it finds have changed.
 - If Archify couldn't note a move to the Trash, it isn't in Undo. Look in the Trash in Finder before you empty it. To get back code or languages taken out of an app, reinstall the app.
+- Storage now shows one folder at a time as bubbles instead of blocks. The bigger the bubble, the more space it takes. Click one to look inside.
 - What Grew in Storage compares scans and names the app behind a folder when Archify can identify it.
 - System Data estimates how much space macOS, apps and other files use. It points out what to leave alone.
 - Safety Check lists what starts by itself or is running, who signed it, and whether the protections in macOS are on. It isn't an antivirus.
@@ -66,7 +67,7 @@
 
 ### Storage
 
-- A new Storage page shows what fills your disk, your home folder, or any folder as a map of bubbles: the bigger the bubble, the more space it takes. Click one to look inside. Colors tell your own files from apps, their data, and macOS.
+- A new Storage page shows what fills your disk, your home folder, or any folder as a map: the bigger the block, the more space it takes. Click a block to go inside. Colors tell your own files from apps, their data, and macOS.
 - List shows the same items with their size, share, and when they were last changed and opened. It sorts by any column and works from the keyboard, as in Finder.
 - Forgotten Files finds files of 50 MB or more that you haven't opened, changed, or added in six months, one year, or two years.
 - You can move your own files and folders to the Trash from there. Apps, app data, and parts of macOS are shown but can't be removed on this page. Archify checks what is in a folder first, and leaves it alone if it holds a photo or media library or something Archify can't list. It asks again before moving things that are easy to regret, such as virtual machines, Dropbox folders, and code projects.

@@ -7,7 +7,7 @@
 
 <h1 align="center">Archify for Mac</h1>
 
-<p align="center">Shrink and compress your apps, merge identical files, map your whole disk, uninstall apps and clear what they leave behind.<br>One native Mac app, free and open source, with no account, ads or subscription.</p>
+<p align="center">Shrink and compress your apps, merge identical files, map your whole disk, uninstall apps and clear what they leave behind.<br>A free, open source Mac cleaner with no account, ads or subscription.</p>
 
 <p align="center">
 <a href="https://github.com/Oct4Pie/archify/releases/latest"><img src="https://img.shields.io/github/v/release/Oct4Pie/archify" alt="Latest release"></a>
@@ -45,7 +45,7 @@ On the Mac below, Visual Studio Code had no extra code to remove. Archify estima
 - **Merge identical files.** Every copy stays where it is, but the contents are stored once. Change one and the others stay as they were.
 - **Compress folders you rarely change.** macOS unpacks the files as an app reads them, so they open as usual.
 
-## See where the space went, then clear it
+## See what takes up space, then clean your Mac
 
 Storage draws your disk or any folder as bubbles. The bigger the bubble, the more space it takes. Click one to look inside, all the way down to a single file.
 

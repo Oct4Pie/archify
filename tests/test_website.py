@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import unittest
@@ -24,6 +25,10 @@ class WebsiteTests(unittest.TestCase):
             {f"https://github.com/Oct4Pie/archify/releases/download/v{version}/{archive}"},
         )
         self.assertIn(f"Download Archify {version}<", self.page)
+        # What search engines read says the same.
+        facts = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', self.page, re.S).group(1))
+        self.assertEqual(facts["softwareVersion"], version)
+        self.assertEqual({facts["downloadUrl"]}, set(downloads))
 
     def test_its_files_and_sections_exist(self):
         ids = set(re.findall(r'\bid="([^"]+)"', self.page))

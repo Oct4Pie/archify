@@ -28,12 +28,7 @@ struct LeftoversView: View {
             .disabled(viewModel.isBusy)
 
             if let summary = viewModel.lastSummary {
-                ArchifyNotice(
-                    title: summary.title,
-                    message: summary.message,
-                    kind: summary.failed.isEmpty ? .success : .warning,
-                    canUndo: summary.isUndoable
-                )
+                TrashNotice(summary: summary)
             }
 
             if viewModel.isBusy {

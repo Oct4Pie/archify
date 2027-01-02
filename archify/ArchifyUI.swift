@@ -184,37 +184,43 @@ struct ArchifyNotice: View {
     var onDismiss: (() -> Void)?
     /// Offers a way to the Undo page.
     var canUndo = false
+    /// Buttons below the message.
+    var actions: AnyView?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: kind.icon)
-                .foregroundStyle(kind.color)
-                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: kind.icon)
+                    .foregroundStyle(kind.color)
+                    .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.84))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-
-            if canUndo {
-                Button("Undo…") { UndoViewModel.shared.isRequested = true }
-                    .controlSize(.small)
-            }
-
-            if let onDismiss {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.primary.opacity(0.84))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.borderless)
-                .help("Dismiss")
-                .accessibilityLabel("Dismiss")
+
+                Spacer(minLength: 0)
+
+                if canUndo {
+                    Button("Undo…") { UndoViewModel.shared.isRequested = true }
+                        .controlSize(.small)
+                }
+
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss")
+                }
             }
+            // Lined up with the text.
+            if let actions { actions.padding(.leading, 26) }
         }
         .padding(12)
         .background(

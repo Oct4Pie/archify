@@ -250,13 +250,7 @@ struct SpaceMapView: View {
             .controlSize(.small)
 
             if let summary = viewModel.lastSummary {
-                ArchifyNotice(
-                    title: summary.title,
-                    message: summary.message,
-                    kind: summary.failed.isEmpty ? .success : .warning,
-                    onDismiss: { viewModel.dismissSummary() },
-                    canUndo: summary.isUndoable
-                )
+                TrashNotice(summary: summary, onDismiss: viewModel.dismissSummary)
             }
 
             switch viewModel.view {
@@ -1935,6 +1929,7 @@ final class SpaceMapViewModel: ObservableObject {
                     TrashOutcome(path: $0, trashedPath: nil, error: "It changed after you confirmed, so it was left alone. Try again to see what is in it now.")
                 },
                 freed: summary.freed,
+                copies: summary.copies,
                 isUndoable: summary.isUndoable,
                 isMissingFromUndo: summary.isMissingFromUndo,
                 wasCanceled: summary.wasCanceled,

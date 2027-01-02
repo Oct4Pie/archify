@@ -92,12 +92,11 @@ struct SafetyCheckView: View {
                 }
             }
             if let summary = model.lastSummary {
-                ArchifyNotice(
-                    title: summary.title,
-                    message: summary.moved.isEmpty ? summary.message : jobMessage(summary) + summary.message,
-                    kind: summary.failed.isEmpty && !summary.moved.contains { $0.job == .stillLoaded || $0.job == .unknown } ? .success : .warning,
-                    onDismiss: model.dismissSummary,
-                    canUndo: summary.isUndoable
+                TrashNotice(
+                    summary: summary,
+                    note: summary.moved.isEmpty ? "" : jobMessage(summary),
+                    isWarning: summary.moved.contains { $0.job == .stillLoaded || $0.job == .unknown },
+                    onDismiss: model.dismissSummary
                 )
             }
             if model.isChecking {

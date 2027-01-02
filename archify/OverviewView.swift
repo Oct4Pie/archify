@@ -506,6 +506,9 @@ final class OverviewModel: ObservableObject {
         phase = .done
     }
 
+    /// After something else freed space, such as deleting from the Trash.
+    func updateSpace() { space = .current() }
+
     func showWhatIsLeft() {
         phase = .found
         space = .current()
@@ -565,6 +568,7 @@ struct OverviewView: View {
         .onChange(of: storage.isFindingForgotten) { _ in recountFiles() }
         .onChange(of: duplicates.phase) { _ in recountFiles() }
         .onChange(of: duplicates.savings) { _ in recountFiles() }
+        .onReceive(TrashCleaner.shared.$results) { if !$0.isEmpty { model.updateSpace() } }
         // What Cleanup lists decides what of the rest counts twice.
         .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
         .archifyReview(item: $plan) { shown in
@@ -825,21 +829,16 @@ struct OverviewView: View {
             if apps.stopped || model.merged?.wasCanceled == true || model.trash.contains(where: \.wasCanceled) {
                 text("You stopped before the end. Some items were left out.").padding(.top, 8)
             }
-            if moved > 0 {
-                text("\(FootprintFormat.size(moved)) is in the Trash. It still uses space until you empty the Trash.")
-                    .padding(.top, 8)
-            } else if !trashed.isEmpty {
-                text(trashed.count == 1 ? "1 item is in the Trash." : "\(trashed.count) items are in the Trash.")
-                    .padding(.top, 8)
-            }
-            if trashed.contains(where: { $0.job == .stillLoaded || $0.job == .unknown }) {
-                text("A background item may still be running. Restart your Mac if needed.").padding(.top, 8)
+            if let inTrash = TrashSummary.inTrash(model.trash) {
+                TrashNotice(
+                    summary: inTrash,
+                    title: inTrash.moved.count == 1
+                        ? "1 item (\(FootprintFormat.size(moved))) is in the Trash"
+                        : "\(inTrash.moved.count.formatted()) items (\(FootprintFormat.size(moved))) are in the Trash"
+                )
+                .padding(.top, 12)
             }
             if !kept.isEmpty { text(kept.joined(separator: " ")).padding(.top, 8) }
-            if model.trash.contains(where: \.isMissingFromUndo) {
-                text("The Undo page doesn’t list all of this. Use Put Back in Finder’s Trash for the files it leaves out.")
-                    .padding(.top, 8)
-            }
             if let reason = model.skippedApps { text(reason).padding(.top, 8) }
             if failed > 0 {
                 text((failed == 1 ? "1 item needs a look." : "\(failed) items need a look.")
@@ -855,9 +854,6 @@ struct OverviewView: View {
                     .keyboardShortcut(.defaultAction)
                 if apps.failed + apps.partial > 0 {
                     Button("Show Details") { open(.batchProcessor) }.controlSize(.large)
-                } else if !trashed.isEmpty {
-                    Button("Open Trash") { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
-                        .controlSize(.large)
                 }
             }
             .padding(.top, 24)

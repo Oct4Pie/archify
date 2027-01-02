@@ -73,15 +73,32 @@ struct TrashReview: Identifiable {
 
 /// What happened, shown on the page after a removal.
 struct TrashSummary {
+    var id = UUID()
     let moved: [TrashOutcome]
     let failed: [TrashOutcome]
     let freed: UInt64
+    /// Those Archify can find again in the Trash.
+    var copies: [TrashedCopy] = []
     /// Undo has what moved on its list.
     var isUndoable = false
     /// Undo doesn't have all of it.
     var isMissingFromUndo = false
     var wasCanceled = false
     var note: String?
+
+    /// Not when something may be in the Trash that shouldn't be.
+    var canDelete: Bool { !copies.isEmpty && !needsRecovery }
+
+    /// What several moves put in the Trash, as one. Nil when that's nothing.
+    static func inTrash(_ summaries: [TrashSummary]) -> TrashSummary? {
+        let moved = summaries.flatMap(\.moved), lost = summaries.flatMap(\.failed).filter(\.needsRecovery)
+        guard let first = summaries.first, !moved.isEmpty || !lost.isEmpty else { return nil }
+        return TrashSummary(
+            id: first.id, moved: moved, failed: lost, freed: summaries.reduce(0) { $0 + $1.freed },
+            copies: summaries.flatMap(\.copies), isUndoable: summaries.contains(where: \.isUndoable),
+            isMissingFromUndo: summaries.contains(where: \.isMissingFromUndo)
+        )
+    }
 
     var needsRecovery: Bool { moved.contains(where: \.needsRecovery) || failed.contains(where: \.needsRecovery) }
 
@@ -100,13 +117,18 @@ struct TrashSummary {
             let others = failed.filter { !$0.needsRecovery }.count
             return warnings.joined(separator: "\n") + (others > 0 ? "\nOther items left in place: \(others)." : "") + missing
         }
-        guard !failed.isEmpty else {
-            if moved.isEmpty { return "No items to put back." + missing }
-            return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it." + missing
-        }
+        let it = moved.count == 1 ? "It still uses" : "They still use"
+        let inTrash = moved.isEmpty ? "No items to put back."
+            : "\(it) space there until you \(canDelete ? "delete \(moved.count == 1 ? "it" : "them") or " : "")empty the Trash. Until then, you can put \(moved.count == 1 ? "it" : "them") back."
+        guard !failed.isEmpty else { return inTrash + missing }
+        return (moved.isEmpty ? "" : inTrash + "\n") + failures + missing
+    }
+
+    /// Why the others stayed where they were.
+    var failures: String {
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }
         let more = failed.count > 4 ? "\n…and \(failed.count - 4) more." : ""
-        return lines.joined(separator: "\n") + more + missing
+        return lines.joined(separator: "\n") + more
     }
 }
 
@@ -158,6 +180,7 @@ enum TrashAction {
                 let stillOpen = RunningApplications.running(in: appPaths)
                 var outcomes: [TrashOutcome] = []
                 var freed: UInt64 = 0
+                var copies: [TrashedCopy] = []
                 // Each move is on the Undo list as soon as it is done.
                 let journal = UndoJournal(.trash)
                 func leave(_ paths: [String], _ reason: String) {
@@ -211,6 +234,7 @@ enum TrashAction {
                                 freed += sizes[path] ?? 0
                                 if var item = TrashedItem(original: original, trashed: place, size: sizes[path] ?? 0, resolved: true) {
                                     if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
+                                    TrashedCopy(item).map { copies.append($0) }
                                     if journal.add([item], size: freed, name: (path as NSString).lastPathComponent) { pending?.finish() }
                                 } else {
                                     journal.noteMissing()
@@ -221,7 +245,7 @@ enum TrashAction {
                 }
                 journal.finish()
                 let summary = TrashSummary(
-                    moved: outcomes.filter(\.succeeded), failed: outcomes.filter { !$0.succeeded }, freed: freed,
+                    moved: outcomes.filter(\.succeeded), failed: outcomes.filter { !$0.succeeded }, freed: freed, copies: copies,
                     isUndoable: journal.hasItems, isMissingFromUndo: journal.isMissingItems,
                     wasCanceled: control?.isCanceled == true
                 )
@@ -480,5 +504,112 @@ extension FootprintItem {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
+    }
+}
+
+// MARK: - After a move
+
+/// Deletes what Archify moved to the Trash, when the person asks for it.
+final class TrashCleaner: ObservableObject {
+    static let shared = TrashCleaner()
+
+    @Published private(set) var deleting: UUID?
+    /// By the summary of the move.
+    @Published private(set) var results: [UUID: TrashDeletion] = [:]
+
+    func delete(_ summary: TrashSummary) {
+        // Undo may be putting the same items back.
+        guard deleting == nil, results[summary.id] == nil, summary.canDelete, UndoViewModel.shared.undoing == nil else { return }
+        deleting = summary.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = TrashDeletion.delete(summary.copies)
+            DispatchQueue.main.async {
+                self.results[summary.id] = result
+                self.deleting = nil
+                // Undo no longer lists moves with nothing left to put back.
+                UndoViewModel.shared.load()
+            }
+        }
+    }
+
+    static func openTrash() {
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
+    }
+}
+
+/// Says what is in the Trash now, that it still uses space, and what to do.
+struct TrashNotice: View {
+    let summary: TrashSummary
+    /// In place of the summary's own.
+    var title: String?
+    /// Goes before the message.
+    var note = ""
+    var isWarning = false
+    var onDismiss: (() -> Void)?
+
+    @ObservedObject private var cleaner = TrashCleaner.shared
+    @ObservedObject private var undo = UndoViewModel.shared
+    @State private var isAsking = false
+
+    private var result: TrashDeletion? { cleaner.results[summary.id] }
+
+    private static func items(_ count: Int) -> String { count == 1 ? "1 item" : "\(count.formatted()) items" }
+
+    var body: some View {
+        ArchifyNotice(
+            title: result.map { $0.deleted == 0 ? "Nothing was deleted" : "Deleted \(Self.items($0.deleted)) for good" }
+                ?? (summary.needsRecovery ? summary.title : title ?? summary.title),
+            message: result.map(message) ?? note + summary.message,
+            kind: isWarning || !summary.failed.isEmpty || result?.problems.isEmpty == false ? .warning : .success,
+            onDismiss: onDismiss,
+            canUndo: summary.isUndoable && result.map { !$0.problems.isEmpty } ?? true,
+            actions: showsActions ? AnyView(actions) : nil
+        )
+        .confirmationDialog(
+            "Delete \(Self.items(summary.copies.count)) for good?", isPresented: $isAsking, titleVisibility: .visible
+        ) {
+            Button("Delete Now", role: .destructive) { cleaner.delete(summary) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes \(names) from the Trash\(size > 0 ? " and frees about \(FootprintFormat.size(size))" : ""). You can't undo it or put them back. Anything else in your Trash stays.")
+        }
+    }
+
+    private var size: UInt64 { summary.copies.reduce(0) { $0 + $1.item.size } }
+
+    private var names: String {
+        let shown = summary.copies.prefix(3).map { "“\($0.name)”" }, left = summary.copies.count - shown.count
+        return ListFormatter.localizedString(byJoining: shown + (left > 0 ? ["\(left.formatted()) more"] : []))
+    }
+
+    /// Nothing is left in the Trash once all of it was deleted.
+    private var showsActions: Bool {
+        guard let result else { return !summary.moved.isEmpty || summary.needsRecovery }
+        return !result.problems.isEmpty || summary.copies.count < summary.moved.count
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button("Open Trash", action: TrashCleaner.openTrash)
+            if cleaner.deleting == summary.id {
+                ProgressView().controlSize(.small)
+                Text("Deleting…").font(.subheadline)
+            } else if result == nil, summary.canDelete {
+                Button("Delete \(summary.copies.count == 1 ? "It" : "These") Now…") { isAsking = true }
+                    .disabled(cleaner.deleting != nil || undo.undoing != nil)
+            }
+        }
+    }
+
+    private func message(_ result: TrashDeletion) -> String {
+        let other = summary.moved.count - summary.copies.count
+        return [
+            result.size > 0 ? "About \(FootprintFormat.size(result.size)) is free now." : nil,
+            result.missing > 0 ? "\(Self.items(result.missing)) \(result.missing == 1 ? "was" : "were") no longer in the Trash." : nil,
+            other > 0 ? "\(Self.items(other)) \(other == 1 ? "is" : "are") still in the Trash, because Archify couldn't check \(other == 1 ? "it" : "them")." : nil,
+            result.problems.isEmpty ? nil : result.problems.prefix(4).joined(separator: "\n")
+                + (result.problems.count > 4 ? "\n…and \(result.problems.count - 4) more." : ""),
+            summary.failed.isEmpty ? nil : summary.failures
+        ].compactMap { $0 }.joined(separator: "\n")
     }
 }

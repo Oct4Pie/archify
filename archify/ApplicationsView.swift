@@ -150,12 +150,7 @@ struct ApplicationsView: View {
         }
 
         if let summary = viewModel.lastSummary {
-            ArchifyNotice(
-                title: summary.title,
-                message: summary.message,
-                kind: summary.failed.isEmpty ? .success : .warning,
-                canUndo: summary.isUndoable
-            )
+            TrashNotice(summary: summary)
         }
 
         if viewModel.wasStopped {

@@ -440,12 +440,11 @@ struct DuplicatesView: View {
             }
             if let summary = model.summary { ShrinkResult(summary: summary, verb: "Merged", onDismiss: model.dismissSummary) }
             if let trashed = model.trashed {
-                ArchifyNotice(
-                    title: trashed.title,
-                    message: (trashed.wasCanceled ? "You stopped before the end. " : "") + trashed.message,
-                    kind: trashed.failed.isEmpty && !trashed.needsRecovery ? .success : .warning,
-                    onDismiss: model.dismissTrashed,
-                    canUndo: trashed.isUndoable
+                TrashNotice(
+                    summary: trashed,
+                    note: trashed.wasCanceled ? "You stopped before the end. " : "",
+                    isWarning: trashed.needsRecovery,
+                    onDismiss: model.dismissTrashed
                 )
             }
             switch model.phase {

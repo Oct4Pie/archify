@@ -16,7 +16,7 @@ TOOLS_DERIVED_DATA="${ARCHIFY_SPARKLE_DERIVED_DATA:-$ROOT/.sparkle-tools}"
 
 VERSION_SETTINGS="$("$ROOT/scripts/project-version.py" --format shell)"
 eval "$VERSION_SETTINGS"
-ARCHIVE="$ARCHIVES_DIR/Archify-$ARCHIFY_VERSION.zip"
+ARCHIVE="$ARCHIVES_DIR/$("$ROOT/scripts/archive-name.sh")"
 if [[ ! -f "$ARCHIVE" ]]; then
     echo "Missing release archive: $ARCHIVE" >&2
     exit 65

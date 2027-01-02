@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 (build 34)
+
+- Apps and files downloaded with some browsers were skipped with "A file changed while it was being prepared", though nothing had changed. This affected Optimize Apps, merging and compression. Their download tag is now kept exactly as it was.
+- While apps are optimized, Archify shows which app it is on, what it is doing and for how long. The bar counts large apps for more.
+- After you choose Pause or Cancel in Overview, it says which app will be finished first.
+
 ## 2.0.0
 
 ### Overview

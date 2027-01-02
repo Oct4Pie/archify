@@ -132,10 +132,14 @@ struct TrashDeletion: Equatable {
     /// Deletes only these items, and nothing else in the Trash. One that
     /// can't be deleted as a whole stays as it is. Blocks.
     static func delete(
-        _ copies: [TrashedCopy], isRunning: (String) -> Bool = { OpenFiles.isRunning(in: $0, patience: 0) }
+        _ copies: [TrashedCopy], isRunning: (String) -> Bool = { OpenFiles.isRunning(in: $0, patience: 0) },
+        progress: @escaping (TrashWork) -> Void = { _ in }
     ) -> TrashDeletion {
         var result = TrashDeletion()
-        for copy in copies {
+        let started = Date()
+        for (index, copy) in copies.enumerated() {
+            var work = TrashWork(step: .deleting, name: copy.name, finished: index, count: copies.count, started: started)
+            progress(work)
             let path = copy.item.trashed
             func leave(_ reason: String) { result.problems.append("“\(copy.name)” \(reason)") }
             switch copy.item.state {
@@ -156,7 +160,7 @@ struct TrashDeletion: Equatable {
                 continue
             }
             var closed: [(path: String, mode: mode_t)] = []
-            if let reason = reasonToStay(path, &closed) {
+            if let reason = reasonToStay(path, &closed, &work.fileCount) {
                 leave(reason)
                 continue
             }
@@ -167,8 +171,12 @@ struct TrashDeletion: Equatable {
             }
             // Folders their owner may not write to keep what is in them.
             for folder in closed { fchmodat(AT_FDCWD, folder.path, folder.mode | S_IRWXU, AT_SYMLINK_NOFOLLOW) }
-            guard removefile(path, nil, removefile_flags_t(REMOVEFILE_RECURSIVE)) == 0 else {
-                let reason = String(cString: strerror(errno))
+            let error = remove(path) {
+                work.files += 1
+                progress(work)
+            }
+            if let error {
+                let reason = String(cString: strerror(error))
                 leave("couldn't be deleted completely (\(reason)). What is left is still in the Trash.")
                 continue
             }
@@ -178,9 +186,31 @@ struct TrashDeletion: Equatable {
         return result
     }
 
+    /// Returns why it stopped, or nil. `onEach` is called for each file and
+    /// folder that is gone.
+    private static func remove(_ path: String, onEach: @escaping () -> Void) -> Int32? {
+        final class Listener {
+            let onEach: () -> Void
+            init(_ onEach: @escaping () -> Void) { self.onEach = onEach }
+        }
+        let flags = removefile_flags_t(REMOVEFILE_RECURSIVE)
+        guard let state = removefile_state_alloc() else { return removefile(path, nil, flags) == 0 ? nil : errno }
+        defer { removefile_state_free(state) }
+        let listener = Listener(onEach)
+        let callback: @convention(c) (removefile_state_t?, UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Int32 = { _, _, context in
+            if let context { Unmanaged<Listener>.fromOpaque(context).takeUnretainedValue().onEach() }
+            return Int32(REMOVEFILE_PROCEED)
+        }
+        return withExtendedLifetime(listener) {
+            removefile_state_set(state, UInt32(REMOVEFILE_STATE_STATUS_CALLBACK), unsafeBitCast(callback, to: UnsafeRawPointer.self))
+            removefile_state_set(state, UInt32(REMOVEFILE_STATE_STATUS_CONTEXT), Unmanaged.passUnretained(listener).toOpaque())
+            return removefile(path, state, flags) == 0 ? nil : errno
+        }
+    }
+
     /// Why an item can't be deleted as a whole, before any of it is.
     /// Never follows links, or looks on another disk.
-    private static func reasonToStay(_ path: String, _ closed: inout [(path: String, mode: mode_t)]) -> String? {
+    private static func reasonToStay(_ path: String, _ closed: inout [(path: String, mode: mode_t)], _ count: inout Int) -> String? {
         let administrator = "needs an administrator. Empty the Trash in Finder to delete it."
         guard let root = strdup(path) else { return "couldn't be checked, so it is still in the Trash." }
         defer { free(root) }
@@ -205,6 +235,7 @@ struct TrashDeletion: Equatable {
                 guard info.st_uid == geteuid() else { return administrator }
                 closed.append((String(cString: entry.pointee.fts_path), info.st_mode & 0o7777))
             }
+            count += 1
             errno = 0
         }
         return errno == 0 ? nil : "couldn't be checked, so it is still in the Trash."

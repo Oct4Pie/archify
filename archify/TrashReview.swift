@@ -155,6 +155,7 @@ enum TrashAction {
     ///   - control: Lets the person stop before the next item.
     ///   - check: Why items have to stay after all, asked once the apps have
     ///     quit, and again right before each move.
+    ///   - progress: Gets how far it is, on the main thread, and nil at the end.
     static func run(
         _ paths: [String],
         reviewed: [String: ReviewedItem],
@@ -166,16 +167,24 @@ enum TrashAction {
         control: RunControl? = nil,
         keeping: KeepOnlyOne? = nil,
         check: (([String]) -> [String: String])? = nil,
+        progress: @escaping (TrashWork?) -> Void = { _ in },
         completion: @escaping (TrashSummary) -> Void
     ) {
         // An app goes before everything that belongs to it, whoever moves
         // it. If it can't go, its jobs, tools and data stay too.
         let ordered = paths.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map(\.element)
         let privileged = Set(paths.filter(policy.canMoveWithHelper))
+        var work = TrashWork(step: .quitting, count: paths.count, started: Date())
 
         let move = {
             // Archify Helper may need setting up or approval first.
             let helperReady = privileged.isEmpty || HelperAccess.shared.ensureReady(retry: nil)
+            work.step = .checking
+            work.started = Date()
+            progress(work)
+            var moving = work
+            moving.step = .moving
+            let updates = LatestUpdate<TrashWork>(deliver: progress)
             DispatchQueue.global(qos: .userInitiated).async {
                 let stillOpen = RunningApplications.running(in: appPaths)
                 var outcomes: [TrashOutcome] = []
@@ -206,8 +215,12 @@ enum TrashAction {
                     // The helper stopped answering, or the password expired
                     // and wasn't given again.
                     var stopped: String?
-                    for path in ordered {
+                    for (index, path) in ordered.enumerated() {
                         guard control?.checkpoint() != false else { break }
+                        moving.name = (path as NSString).lastPathComponent
+                        moving.finished = index
+                        moving.size = freed
+                        updates.post(moving)
                         if let reason = refused[path] ?? reasonNow(path) {
                             leave([path], reason)
                             stuckApps.insert(path)
@@ -251,6 +264,8 @@ enum TrashAction {
                 )
                 DispatchQueue.main.async {
                     SpaceSaved.shared.record(summary.freed, as: .movedToTrash)
+                    updates.end()
+                    progress(nil)
                     completion(summary)
                 }
             }
@@ -260,6 +275,7 @@ enum TrashAction {
         if running.isEmpty {
             move()
         } else {
+            progress(work)
             RunningApplications.quit(running, completion: move)
         }
     }
@@ -514,6 +530,7 @@ final class TrashCleaner: ObservableObject {
     static let shared = TrashCleaner()
 
     @Published private(set) var deleting: UUID?
+    @Published private(set) var work: TrashWork?
     /// By the summary of the move.
     @Published private(set) var results: [UUID: TrashDeletion] = [:]
 
@@ -522,8 +539,11 @@ final class TrashCleaner: ObservableObject {
         guard deleting == nil, results[summary.id] == nil, summary.canDelete, UndoViewModel.shared.undoing == nil else { return }
         deleting = summary.id
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = TrashDeletion.delete(summary.copies)
+            let updates = LatestUpdate<TrashWork> { self.work = $0 }
+            let result = TrashDeletion.delete(summary.copies, progress: updates.post)
             DispatchQueue.main.async {
+                updates.end()
+                self.work = nil
                 self.results[summary.id] = result
                 self.deleting = nil
                 // Undo no longer lists moves with nothing left to put back.
@@ -559,7 +579,7 @@ struct TrashNotice: View {
         ArchifyNotice(
             title: result.map { $0.deleted == 0 ? "Nothing was deleted" : "Deleted \(Self.items($0.deleted)) for good" }
                 ?? (summary.needsRecovery ? summary.title : title ?? summary.title),
-            message: result.map(message) ?? note + summary.message,
+            message: result.map(message) ?? (summary.wasCanceled ? "You stopped before the end. " : "") + note + summary.message,
             kind: isWarning || !summary.failed.isEmpty || result?.problems.isEmpty == false ? .warning : .success,
             onDismiss: onDismiss,
             canUndo: summary.isUndoable && result.map { !$0.problems.isEmpty } ?? true,
@@ -588,13 +608,26 @@ struct TrashNotice: View {
         return !result.problems.isEmpty || summary.copies.count < summary.moved.count
     }
 
+    @ViewBuilder
     private var actions: some View {
+        if cleaner.deleting == summary.id {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Deleting \(cleaner.work?.title ?? "")…")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                ProgressView(value: cleaner.work?.fraction).progressViewStyle(.linear)
+                if let work = cleaner.work { ArchifyWorkStatus(work: work).font(.caption) }
+            }
+        } else {
+            buttons
+        }
+    }
+
+    private var buttons: some View {
         HStack(spacing: 8) {
             Button("Open Trash", action: TrashCleaner.openTrash)
-            if cleaner.deleting == summary.id {
-                ProgressView().controlSize(.small)
-                Text("Deleting…").font(.subheadline)
-            } else if result == nil, summary.canDelete {
+            if result == nil, summary.canDelete {
                 Button("Delete \(summary.copies.count == 1 ? "It" : "These") Now…") { isAsking = true }
                     .disabled(cleaner.deleting != nil || undo.undoing != nil)
             }

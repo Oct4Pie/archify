@@ -146,7 +146,9 @@ struct ApplicationsView: View {
     @ViewBuilder
     private var notices: some View {
         if viewModel.isRemoving {
-            ArchifyProgressCard(title: "Moving to the Trash…", detail: "")
+            ArchifyProgressCard(
+                title: "Moving to the Trash…", detail: viewModel.moving?.title ?? "", progress: viewModel.moving?.fraction, work: viewModel.moving
+            )
         }
 
         if let summary = viewModel.lastSummary {
@@ -668,6 +670,7 @@ final class ApplicationsViewModel: ObservableObject {
     @Published var sortOrder: SortOrder = .size
 
     @Published private(set) var isRemoving = false
+    @Published private(set) var moving: TrashWork?
     @Published private(set) var lastSummary: TrashSummary?
     /// Paths of the apps and items picked for the Trash.
     @Published private(set) var selectedItems: Set<String> = []
@@ -1032,7 +1035,8 @@ final class ApplicationsViewModel: ObservableObject {
         TrashAction.run(
             paths, reviewed: review.reviewed, sizes: sizes, policy: review.policy,
             quitting: review.appPaths(for: chosen), owners: owners,
-            users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }), check: check(chosen)
+            users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }), check: check(chosen),
+            progress: { self.moving = $0 }
         ) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.footprints = Self.markingCopies(self.footprints

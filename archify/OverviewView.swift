@@ -759,21 +759,20 @@ struct OverviewView: View {
     private var freeing: some View {
         VStack(alignment: .leading, spacing: 0) {
             let isMerging = duplicates.phase == .merging
-            let freed = isMerging ? duplicates.running.freed : batch.isProcessing ? batch.totalSavedSpace : 0
+            let freed = isMerging ? duplicates.running.freed : batch.isProcessing ? batch.totalSavedSpace : leftovers.moving?.size ?? 0
             Text(isMerging ? "Merging identical files" : batch.isProcessing ? "Making your apps smaller" : "Moving files to the Trash")
                 .font(.system(size: 17))
                 .foregroundStyle(Color.primary.opacity(0.78))
-            // Until the apps start, the total is still the last run's.
+            // Until the apps start, their total is still the last run's.
             ArchifyBigSize(freed)
                 .animation(reducesMotion ? nil : .easeOut(duration: 0.4), value: freed)
-            // Moving to the Trash doesn't say how far it is.
-            ProgressView(value: isMerging ? duplicates.progress : batch.isProcessing ? batch.processingProgress : nil)
+            ProgressView(value: isMerging ? duplicates.progress : batch.isProcessing ? batch.processingProgress : leftovers.moving?.fraction)
                 .progressViewStyle(.linear)
                 .padding(.top, 14)
             HStack {
                 FreeingDetail(
                     control: isMerging ? duplicates.control : batch.isProcessing ? batch.control : leftovers.control,
-                    text: isMerging ? SpaceFormat.files(duplicates.running.done) : batch.work?.title ?? batch.currentApp,
+                    text: isMerging ? SpaceFormat.files(duplicates.running.done) : batch.isProcessing ? batch.work?.title ?? batch.currentApp : leftovers.moving?.title ?? "",
                     isFinishing: !isMerging && batch.work != nil
                 )
                 Spacer(minLength: 8)
@@ -786,7 +785,7 @@ struct OverviewView: View {
                 }
             }
             .padding(.top, 10)
-            if !isMerging, let work = batch.work {
+            if !isMerging, let work: TimedWork = batch.isProcessing ? batch.work : leftovers.moving {
                 ArchifyWorkStatus(work: work)
                     .font(.subheadline)
                     .padding(.top, 6)

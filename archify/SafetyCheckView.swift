@@ -14,6 +14,7 @@ final class SafetyCheckViewModel: ObservableObject {
     @Published private(set) var unread: [String] = []
     @Published private(set) var isChecking = false
     @Published private(set) var isRemoving = false
+    @Published private(set) var moving: TrashWork?
     @Published private(set) var lastSummary: TrashSummary?
     @Published var review: TrashReview?
 
@@ -63,7 +64,7 @@ final class SafetyCheckViewModel: ObservableObject {
         guard !isRemoving, !paths.isEmpty else { return }
         isRemoving = true
         let sizes = Dictionary(review.items.map { ($0.path, $0.size ?? 0) }, uniquingKeysWith: { first, _ in first })
-        TrashAction.run(paths, reviewed: review.reviewed, sizes: sizes, policy: review.policy, quitting: []) { summary in
+        TrashAction.run(paths, reviewed: review.reviewed, sizes: sizes, policy: review.policy, quitting: [], progress: { self.moving = $0 }) { summary in
             let moved = Set(summary.moved.map(\.path))
             self.items.removeAll { $0.file.map(moved.contains) == true }
             self.lastSummary = summary
@@ -98,6 +99,9 @@ struct SafetyCheckView: View {
                     isWarning: summary.moved.contains { $0.job == .stillLoaded || $0.job == .unknown },
                     onDismiss: model.dismissSummary
                 )
+            }
+            if model.isRemoving {
+                ArchifyProgressCard(title: "Moving to the Trash…", detail: model.moving?.title ?? "", progress: model.moving?.fraction, work: model.moving)
             }
             if model.isChecking {
                 ArchifyProgressCard(title: "Checking startup items and running programs…", detail: "Nothing changes.")

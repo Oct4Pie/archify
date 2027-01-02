@@ -34,7 +34,10 @@ struct LeftoversView: View {
             if viewModel.isBusy {
                 ArchifyProgressCard(
                     title: viewModel.isRemoving ? "Moving to the Trash…" : viewModel.kind.searchingTitle,
-                    detail: ""
+                    detail: viewModel.moving?.title ?? "",
+                    progress: viewModel.moving?.fraction,
+                    work: viewModel.isRemoving ? viewModel.moving : viewModel.searching,
+                    control: viewModel.isRemoving ? viewModel.control : nil
                 )
             } else if let problem = viewModel.problem {
                 ArchifyNotice(title: problem.title, message: problem.message, kind: .warning)
@@ -200,6 +203,7 @@ struct LeftoversView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                    selectAllRow
                     ArchifyRowList(data: viewModel.leftovers, fills: true, isFixed: true) { group in
                         leftoverRow(group)
                     }
@@ -278,6 +282,7 @@ struct LeftoversView: View {
             } else if viewModel.installers.isEmpty {
                 ArchifyEmptyState(title: "No installers found", message: "Downloads and the Desktop have no disk images or installer packages.", systemImage: "checkmark.circle")
             } else {
+                selectAllRow
                 ArchifyRowList(data: viewModel.installers, fills: true, isFixed: true) { installer in
                     installerRow(installer)
                 }
@@ -334,6 +339,7 @@ struct LeftoversView: View {
             if viewModel.developerFiles.isEmpty {
                 ArchifyEmptyState(title: "No developer files found", message: "Archify found no matches in the folders it could check.", systemImage: "checkmark.circle")
             } else {
+                selectAllRow
                 ArchifyRowList(data: viewModel.developerFiles, fills: true, isFixed: true) { file in
                     developerRow(file)
                 }
@@ -390,6 +396,7 @@ struct LeftoversView: View {
             if viewModel.caches.isEmpty {
                 ArchifyEmptyState(title: "No caches found", message: "Archify found no matching groups of 1 MB or more.", systemImage: "checkmark.circle")
             } else {
+                selectAllRow
                 ArchifyRowList(data: viewModel.caches, fills: true, isFixed: true) { cacheRow($0) }
             }
         }
@@ -444,6 +451,32 @@ struct LeftoversView: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return "\(location) · Modified \(formatter.localizedString(for: modified, relativeTo: Date()))"
+    }
+
+    /// Above each list, in line with the boxes of its rows.
+    private var selectAllRow: some View {
+        let list = viewModel.listSelection, leftOut = list.leftOut.count
+        return HStack(spacing: 10) {
+            Button { viewModel.toggleAll() } label: {
+                HStack(spacing: 10) {
+                    ArchifySelectionMark(isSelected: list.state == .all, isMixed: list.state == .some)
+                    Text("Select All").font(.subheadline.weight(.medium))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(list.toggled == list.selected)
+            .accessibilityValue(list.state == .all ? "Selected" : list.state == .some ? "\(list.selected.count) of \(list.all.count) selected" : "Not selected")
+            Spacer(minLength: 8)
+            if leftOut > 0 {
+                Text(leftOut == 1 ? "1 that may hold documents isn't selected." : "\(leftOut) that may hold documents aren't selected.")
+                    .font(.caption)
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                Button(leftOut == 1 ? "Select It Too" : "Select Them Too") { viewModel.selectEverything() }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
     }
 
     private func selectionButton(_ id: String, label: String) -> some View {
@@ -539,6 +572,10 @@ final class LeftoversViewModel: ObservableObject {
     }
     @Published private(set) var isScanning = false
     @Published private(set) var isRemoving = false
+    /// How far the move is, over all the plans it has.
+    @Published private(set) var moving: TrashWork?
+    @Published private(set) var searching: SearchWork?
+    private var before: (finished: Int, size: UInt64, count: Int, started: Date)?
     @Published private(set) var problem: Problem?
     @Published private(set) var lastSummary: TrashSummary?
     /// The last search for leftovers ran without Spotlight.
@@ -576,6 +613,7 @@ final class LeftoversViewModel: ObservableObject {
         lastSummary = nil
         let ignored = Exclusions.shared.ignoredLeftoverIdentifiers
         let started = Date()
+        searching = SearchWork(started: started)
 
         DispatchQueue.global(qos: .userInitiated).async {
             switch kind {
@@ -658,6 +696,7 @@ final class LeftoversViewModel: ObservableObject {
         scanned.insert(kind)
         selections[kind] = recommended(for: kind)
         isScanning = false
+        searching = nil
         next?()
     }
 
@@ -689,8 +728,8 @@ final class LeftoversViewModel: ObservableObject {
         if isSelected, allIDs.contains(id) { selection.insert(id) } else { selection.remove(id) }
     }
 
-    /// Listed with a warning that it may hold documents. Each of those is
-    /// selected on its own, or not at all.
+    /// Listed with a warning that it may hold documents. Selecting all of
+    /// the list leaves them out, until the person selects them as well.
     private var possibleDocuments: Set<String> {
         switch kind {
         case .leftovers: return Set(leftovers.filter(\.mayHoldDocuments).map(\.id))
@@ -701,6 +740,9 @@ final class LeftoversViewModel: ObservableObject {
 
     var hasPossibleDocuments: Bool { !possibleDocuments.isEmpty }
 
+    var listSelection: ListSelection { ListSelection(all: Set(allIDs), careful: possibleDocuments, selected: selection) }
+    func toggleAll() { selection = listSelection.toggled }
+    func selectEverything() { selection = Set(allIDs) }
     func selectAll() { selection = Set(allIDs).subtracting(possibleDocuments) }
     func selectRecommended() { selection = recommended(for: kind) }
     func selectNone() { selection = [] }
@@ -864,11 +906,14 @@ final class LeftoversViewModel: ObservableObject {
 
     /// Moves what is in the plans, one after another.
     func moveToTrash(_ plans: [CleanupPlan], completion: @escaping ([TrashSummary]) -> Void) {
+        let started = Date()
         func move(_ rest: ArraySlice<CleanupPlan>, _ summaries: [TrashSummary]) {
             guard let first = rest.first, summaries.last?.wasCanceled != true else {
+                before = nil
                 completion(summaries)
                 return
             }
+            before = (plans.prefix(rest.startIndex).reduce(0) { $0 + $1.paths.count }, summaries.reduce(0) { $0 + $1.freed }, plans.reduce(0) { $0 + $1.paths.count }, started)
             moveToTrash(first) { move(rest.dropFirst(), summaries + ($0.map { [$0] } ?? [])) }
         }
         move(plans[...], [])
@@ -885,7 +930,10 @@ final class LeftoversViewModel: ObservableObject {
         control.begin()
         TrashAction.run(
             plan.paths, reviewed: plan.reviewed, sizes: plan.sizes, policy: plan.policy,
-            quitting: plan.quitting, control: control, check: check(plan)
+            quitting: plan.quitting, control: control, check: check(plan),
+            progress: { work in
+                self.moving = self.before.map { work?.following($0.finished, size: $0.size, of: $0.count, since: $0.started) } ?? work
+            }
         ) { summary in
             self.remove(Set(summary.moved.map(\.path)))
             self.lastSummary = summary

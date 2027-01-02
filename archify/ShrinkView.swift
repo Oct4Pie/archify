@@ -162,6 +162,7 @@ final class DuplicatesViewModel: ObservableObject {
     @Published var keepStep: KeepStep?
     @Published private(set) var isPreparing = false
     @Published private(set) var trashed: TrashSummary?
+    @Published private(set) var moving: TrashWork?
     private var keepRequest: UUID?
     /// Folders the scan couldn't read.
     @Published private(set) var unread: [String] = []
@@ -321,7 +322,7 @@ final class DuplicatesViewModel: ObservableObject {
             paths, reviewed: review.reviewed,
             sizes: Dictionary(review.items.map { ($0.path, $0.size ?? 0) }, uniquingKeysWith: { first, _ in first }),
             // Compare after any pause and after saving the pending move.
-            policy: review.policy, quitting: [], control: control, keeping: keep
+            policy: review.policy, quitting: [], control: control, keeping: keep, progress: { self.moving = $0 }
         ) { result in
             self.control.finish()
             let left = group.removing(Set(result.moved.map(\.path)), keeping: keep.kept)
@@ -442,7 +443,6 @@ struct DuplicatesView: View {
             if let trashed = model.trashed {
                 TrashNotice(
                     summary: trashed,
-                    note: trashed.wasCanceled ? "You stopped before the end. " : "",
                     isWarning: trashed.needsRecovery,
                     onDismiss: model.dismissTrashed
                 )
@@ -455,7 +455,10 @@ struct DuplicatesView: View {
             case .found, .removing:
                 // The list stays, so it doesn't jump back to its top.
                 if model.phase == .removing {
-                    ArchifyProgressCard(title: "Moving to the Trash…", detail: "Archify compares each file with the one you keep first.", control: model.control)
+                    ArchifyProgressCard(
+                        title: "Comparing and moving to the Trash…", detail: model.moving?.title ?? "",
+                        progress: model.moving?.fraction, work: model.moving, control: model.control
+                    )
                 }
                 if !model.unread.isEmpty { UnreadNotice(folders: model.unread) }
                 found.disabled(model.phase == .removing)

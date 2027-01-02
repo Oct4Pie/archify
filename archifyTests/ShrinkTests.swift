@@ -1335,7 +1335,14 @@ final class ShrinkTests: XCTestCase {
         let store = store()
         store.add(UndoRecord(kind: .trash, name: nil, count: 3, size: 15), items: [file, folder, link].map(\.item))
 
-        XCTAssertEqual(TrashDeletion.delete([file, folder, link]), TrashDeletion(deleted: 3, size: 15))
+        var steps: [TrashWork] = []
+        XCTAssertEqual(TrashDeletion.delete([file, folder, link], progress: { steps.append($0) }), TrashDeletion(deleted: 3, size: 15))
+        // Every file and folder that went was counted, and links as themselves.
+        let last = try XCTUnwrap(steps.last { $0.name == "cache" })
+        XCTAssertEqual(last.fileCount, 5)
+        XCTAssertEqual(last.files, 5)
+        XCTAssertEqual(steps.compactMap(\.fraction), steps.compactMap(\.fraction).sorted())
+        XCTAssertEqual(steps.last?.fraction, 1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home + "/.Trash"), ["someone else's.txt"])
         XCTAssertEqual(data(other), Data("mine".utf8))
         XCTAssertEqual(data(outside), Data("keep".utf8))

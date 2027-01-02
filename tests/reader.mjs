@@ -48,3 +48,18 @@ check(limited && batches === 1, "Stop oversized directory listings before buildi
 const controller = new AbortController();
 const canceled = folder(() => { controller.abort(); return [empty]; });
 check((await collect([canceled], null, controller.signal)).files.length === 0, "A new drop stops the previous listing");
+
+async function sealedSavings(text) {
+  const report = await inspect([
+    { path: "Example.app/Contents/tool", source: program },
+    { path: "Example.app/Contents/_CodeSignature/CodeResources", source: source(new TextEncoder().encode(text)) },
+  ]);
+  return plan(report, "arm64").removable;
+}
+check(await sealedSavings("<dict><key>files2</key><dict><key>tool</key><data>AA==</data></dict></dict>") === 0,
+  "A sealed resource stays intact");
+for (const text of ["bplist00", "<dict><key>files2</key><dict>"]) {
+  let refused = false;
+  try { await sealedSavings(text); } catch (e) { refused = e.message.includes("signature"); }
+  check(refused, "An unreadable signature cannot give a reliable estimate");
+}

@@ -125,8 +125,9 @@ addEventListener("drop", async (e) => {
   say("Reading the app…");
   worker?.terminate();
   try {
-    const { files } = await collect(entries, (n) => say(`Reading the app, ${n.toLocaleString("en")} files so far…`), signal);
+    const { files, unread } = await collect(entries, (n) => say(`Reading the app, ${n.toLocaleString("en")} files so far…`), signal);
     if (isStale()) return;
+    if (unread) return say("Your browser couldn’t read the whole app. Try dropping it again.");
     worker = new Worker(new URL("./reader/worker.js", import.meta.url), { type: "module" });
     worker.onerror = () => say("Your browser couldn’t read that. Try dropping the app again.");
     worker.onmessage = ({ data }) => {
@@ -135,6 +136,7 @@ addEventListener("drop", async (e) => {
       worker.terminate();
       if (data.type === "error") return say(data.message);
       const r = data.report;
+      if (r.damaged.length) return say("Your browser couldn’t read all the code in that app.");
       if (!r.binaries.length) return say("There’s no Mac code in that. Drop an app from your Applications folder.");
       shown = { name: r.name.replace(/\.app$/i, ""), total: r.total, plan: (t) => plan(r, t) };
       isOut = false;

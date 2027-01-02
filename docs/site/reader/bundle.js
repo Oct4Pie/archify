@@ -27,8 +27,9 @@ const NEVER_CODE = new Set(["Images and icons", "Interface files", "Text and lan
 export function sealedPaths(xml) {
   const root = parsePlist(xml);
   const files = root?.get?.("files2") ?? root?.get?.("files");
+  if (!(files instanceof Map)) throw new MachOError("Your browser couldn’t read the app’s signature.");
   const out = new Set();
-  if (files instanceof Map) for (const [path, e] of files) {
+  for (const [path, e] of files) {
     if (e instanceof Map && (e.has("cdhash") || e.has("symlink"))) continue;
     out.add(path.normalize("NFC"));
   }
@@ -41,7 +42,7 @@ const unescape = (s) => s.includes("&") ? s.replace(/&(#x?[0-9a-f]{1,6}|\w{2,4})
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m;
 }) : s;
 export function parsePlist(xml) {
-  const re = /<!--[^]*?-->|<(\/?)([a-z]+)(?:\s[^>]*)?(\/?)>([^<]*)/g;
+  const re = /<!--[^]*?(?:-->|$)|<(\/?)([a-z]+)(?:\s[^<>]*)?(\/?)>([^<]*)/g;
   const stack = [];
   let root;
   const put = (v) => {
@@ -58,14 +59,14 @@ export function parsePlist(xml) {
       else {
         const c = tag === "dict" ? new Map() : [];
         put(c);
-        if (!self) { if (stack.length > 32) return root; stack.push({ c, key: null }); }
+        if (!self) { if (stack.length > 32) return null; stack.push({ c, key: null }); }
       }
     } else if (close) continue;
     else if (tag === "key") { const t = stack.at(-1); if (t) t.key = unescape(text); }
     else if (tag === "true" || tag === "false") put(tag === "true");
     else put(tag === "string" ? unescape(text) : text);
   }
-  return root;
+  return stack.length ? null : root;
 }
 
 const SEAL = "/_CodeSignature/CodeResources";
@@ -108,13 +109,14 @@ export async function inspect(input, { onProgress, shouldStop } = {}) {
 
   // Which files does a signature hash as plain data? Archify leaves those alone.
   const seals = new Map();
-  let unreadSeals = 0;
+  let sealBytes = 0;
   for (const f of files) {
     if (!f.path.endsWith(SEAL)) continue;
     const dir = f.path.slice(0, -SEAL.length);
-    if (f.source.size > MAX_SEAL_BYTES) { unreadSeals++; continue; }
+    sealBytes += f.source.size;
+    if (sealBytes > MAX_SEAL_BYTES) throw new MachOError("The app’s signatures are too large to read here.");
     const bytes = await f.source.read(0, f.source.size);
-    if (String.fromCharCode(...bytes.subarray(0, 6)) === "bplist") { unreadSeals++; continue; }
+    if (String.fromCharCode(...bytes.subarray(0, 6)) === "bplist") throw new MachOError("Your browser couldn’t read the app’s signature.");
     seals.set(dir, sealedPaths(new TextDecoder().decode(bytes)));
   }
   const isSealed = (path) => {
@@ -159,7 +161,7 @@ export async function inspect(input, { onProgress, shouldStop } = {}) {
   onProgress?.(files.length, files.length);
   binaries.sort((a, b) => b.size - a.size);
   return {
-    name: single ? files[0].path : root, single, total, fileCount: files.length, linked, unreadSeals,
+    name: single ? files[0].path : root, single, total, fileCount: files.length, linked,
     binaries, damaged, groups: [...groups.values()].sort((a, b) => b.bytes - a.bytes),
   };
 }

@@ -51,7 +51,7 @@ body {
 h1, h2, h3, p, ul, ol, dl, dd, figure, fieldset, legend { margin: 0; padding: 0; }
 h1, h2, .size output { font-weight: 700; font-stretch: 130%; letter-spacing: -.01em; }
 h1, h2, h3 { text-wrap: balance; }
-h1 { font-size: clamp(2.35rem, 1.3rem + 3.4vw, 4rem); line-height: 1.06; }
+h1 { font-size: clamp(2rem, 1.35rem + 2.2vw, 3.4rem); line-height: 1.08; }
 h2 { font-size: clamp(1.6rem, 1.15rem + 1.6vw, 2.5rem); line-height: 1.14; }
 h3 { font-size: 1.0625rem; font-weight: 600; line-height: 1.3; }
 p { text-wrap: pretty; }
@@ -139,6 +139,15 @@ main > section:not(.hero) { padding-block: clamp(3rem, 6.5vw, 5.75rem); }
 .choice span { display: flex; align-items: center; min-height: 40px; padding-inline: .95rem; border-radius: 8px; }
 .choice input:checked + span { background: var(--raised); font-weight: 600; box-shadow: 0 1px 3px rgba(4, 16, 42, .22); }
 .choice input:focus-visible + span { outline: 3px solid var(--link); outline-offset: 2px; }
+
+/* What compression saves, for apps with nothing else to remove */
+.squeeze { margin-top: clamp(3rem, 6.5vw, 5.75rem); }
+.bars { display: grid; gap: 1.4rem; margin-bottom: 1.1rem; }
+.bars p { color: var(--soft); font-size: .9375rem; }
+.bar-line { display: flex; gap: 3px; margin-top: .55rem; }
+.bar-line i { height: .8rem; border-radius: 4px; }
+.bar-line .s38 { flex: 38 0 0; width: auto; } .bar-line .s47 { flex: 47 0 0; width: auto; } .bar-line .s48 { flex: 48 0 0; width: auto; }
+.bar-line .s52 { flex: 52 0 0; width: auto; } .bar-line .s53 { flex: 53 0 0; width: auto; } .bar-line .s62 { flex: 62 0 0; width: auto; }
 
 /* The real windows */
 .window { margin-top: clamp(2.5rem, 6vw, 5rem); }

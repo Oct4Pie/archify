@@ -30,7 +30,7 @@ It also shows what fills your disk and clears what you don't need: caches, lefto
 
 ## Install
 
-1. Download the latest `Archify-<version>.zip` from [Releases](https://github.com/Oct4Pie/archify/releases/latest).
+1. Download Archify from [Releases](https://github.com/Oct4Pie/archify/releases/latest). If there is more than one ZIP, take the one named under Install.
 2. Unzip it and move **Archify** to your Applications folder.
 3. Open Archify.
 
@@ -74,7 +74,7 @@ You can exclude apps from optimizing, or select apps in Finder and choose **Serv
 - **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon, or for another kind of Apple silicon code. Archify compresses those apps and removes no code.
 - **Open apps are left alone.** Archify offers to quit an app first, or skips it. It also skips an app with a program running in the background.
 - **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
-- **Files and apps you remove go to the Trash**, so you can put them back until you empty it. Code and languages taken out of an app don't, so reinstall the app to get them back. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
+- **Files and apps you remove go to the Trash**, so you can usually put them back while they are there. Code and languages taken out of an app don't, so reinstall the app to get them back. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
 
 Undo keeps up to 60 entries. Connect the disk first. You may need free space to undo a merge or compression. If Archify couldn't save a move, look in the Trash in Finder before you empty it. To restore an optimized app or a removed language, reinstall the app.
 

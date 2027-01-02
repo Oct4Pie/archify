@@ -14,16 +14,26 @@ export async function collect(entries, onCount, signal) {
   if (!pick) return { files: [], skipped: 0 };
   const out = [];
   let unread = 0;
+  let listed = 0;
   const file = (e) => e.plain ?? new Promise((ok, no) => e.file(ok, no));
   const list = (e) => new Promise((ok, no) => {
     const r = e.createReader();
     const all = [];
-    (function more() { r.readEntries((b) => { if (!b.length) ok(all); else { all.push(...b); more(); } }, no); })();
+    (function more() {
+      r.readEntries((b) => {
+        if (signal?.aborted) return ok([]);
+        if (!b.length) return ok(all);
+        listed += b.length;
+        if (listed > MAX_FILES) return no(new RangeError());
+        for (const entry of b) all.push(entry);
+        more();
+      }, no);
+    })();
   });
   const queue = [[pick, pick.name, 0]];
   const work = async () => {
     while (queue.length) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || listed > MAX_FILES) return;
       const [e, path, depth] = queue.pop();
       try {
         if (e.isFile) {
@@ -39,6 +49,6 @@ export async function collect(entries, onCount, signal) {
     }
   };
   // Workers that find the queue empty may finish early, so go round until it stays empty.
-  while (queue.length) await Promise.all(Array.from({ length: 16 }, work));
+  while (queue.length && !signal?.aborted) await Promise.all(Array.from({ length: 16 }, work));
   return { files: out, unread, others: entries.length - 1 };
 }

@@ -106,7 +106,7 @@ for (const r of document.querySelectorAll('input[name="mac"]')) {
 showApp();
 
 /* Dropping one of your own apps. A worker reads it, so the page stays quick. */
-let worker, reading = 0;
+let worker, reading;
 const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
 let depth = 0;
 const dropping = (on) => { if (!on) depth = 0; $("drop").classList.toggle("on", on); };
@@ -117,13 +117,15 @@ addEventListener("drop", async (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   dropping(false);
-  const entries = entriesOf(e.dataTransfer), id = ++reading, isStale = () => id !== reading;
+  reading?.abort();
+  reading = new AbortController();
+  const entries = entriesOf(e.dataTransfer), { signal } = reading, isStale = () => signal.aborted;
   const say = (t) => { if (!isStale()) $("app-note").textContent = t; };
   $("inside").scrollIntoView({ block: "center" });
   say("Reading the app…");
   worker?.terminate();
   try {
-    const { files } = await collect(entries, (n) => say(`Reading the app, ${n.toLocaleString("en")} files so far…`));
+    const { files } = await collect(entries, (n) => say(`Reading the app, ${n.toLocaleString("en")} files so far…`), signal);
     if (isStale()) return;
     worker = new Worker(new URL("./reader/worker.js", import.meta.url), { type: "module" });
     worker.onerror = () => say("Your browser couldn’t read that. Try dropping the app again.");

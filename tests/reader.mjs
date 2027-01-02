@@ -31,3 +31,20 @@ check(await savings(program, binary([6])) === 0, "A required library can rule ou
 check(await savings(program, binary(["archive", "archive"])) === 4096, "Static archives stay intact");
 check(await savings(program, binary([1])) === 4096, "An object file cannot load the program");
 check(await savings(binary([2, null])) === 0, "Missing code is not a saving");
+
+import { collect } from "../docs/site/reader/files.js";
+import { MAX_FILES } from "../docs/site/reader/bundle.js";
+
+function folder(batch) {
+  return { name: "Example.app", createReader: () => ({ readEntries: (done) => queueMicrotask(() => done(batch())) }) };
+}
+let batches = 0;
+const empty = folder(() => []);
+const many = folder(() => ++batches === 1 ? Array(MAX_FILES + 1).fill(empty) : []);
+let limited = false;
+try { await collect([many]); } catch (e) { limited = e instanceof RangeError; }
+check(limited && batches === 1, "Stop oversized directory listings before building the queue");
+
+const controller = new AbortController();
+const canceled = folder(() => { controller.abort(); return [empty]; });
+check((await collect([canceled], null, controller.signal)).files.length === 0, "A new drop stops the previous listing");

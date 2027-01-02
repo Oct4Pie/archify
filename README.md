@@ -1,42 +1,62 @@
-<p align="center">
-<img src="archify/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" height="128" alt="">
-</p>
+<p align="center"><picture>
+<source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="docs/banner-phone-light.webp">
+<source media="(max-width: 600px)" srcset="docs/banner-phone.webp">
+<source media="(prefers-color-scheme: light)" srcset="docs/banner-light.webp">
+<img width="946" alt="Archify. Free up gigabytes before you delete a file. A pyramid shows what one scan found: 12.22 GB from smaller apps, 9.8 GB of identical files, 37.5 GB of forgotten files, 9.04 GB of caches and builds, and 1.05 GB of leftovers." src="docs/banner.webp">
+</picture></p>
 
-<h1 align="center">Archify</h1>
+<h1 align="center">Archify for Mac</h1>
 
-<p align="center">Get your Mac's storage back: smaller apps, merged duplicates, a map of what fills your disk, and a clean way to remove the rest.<br>Free and open source, with no account and no subscription.</p>
+<p align="center">Shrink and compress your apps, merge identical files, map your whole disk, uninstall apps and clear what they leave behind.<br>One native Mac app, free and open source, with no account, ads or subscription.</p>
 
 <p align="center">
 <a href="https://github.com/Oct4Pie/archify/releases/latest"><img src="https://img.shields.io/github/v/release/Oct4Pie/archify" alt="Latest release"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3-yellow.svg" alt="License: GPLv3"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL%20v3-blue.svg" alt="License: GPLv3"></a>
 <img src="https://img.shields.io/github/stars/Oct4Pie/archify" alt="GitHub stars">
 </p>
 
-<p align="center"><img width="946" alt="Overview showing how much space can be freed, split into apps, identical files, large files, caches, and leftovers" src="docs/overview.webp"></p>
+<p align="center"><a href="https://github.com/Oct4Pie/archify/releases/latest"><b>Download for Mac</b></a> · <a href="https://oct4pie.github.io/archify/">Website</a> · <a href="#is-it-safe">Is it safe?</a> · <a href="CHANGELOG.md">What's new</a></p>
 
-<p align="center"><em>Real apps, with example files.</em></p>
+## Your apps carry code your Mac never runs
 
-Most cleaners free space by deleting files. Archify can also free it without deleting any of yours:
+Many Mac apps ship twice in one: once for Apple silicon and once for Intel. Archify takes out the code your Mac doesn't need. The code it keeps is unchanged, byte for byte, so the developer's signature still matches.
 
-- **Apps can get smaller.** Many apps contain code for both Apple silicon and Intel. Archify can remove the code your Mac doesn't need and compress the app's files, and the app's signature stays valid.
-- **Identical files share one place on the disk.** Every file stays where it is, and changing one doesn't change the others.
-- **Folders you rarely change take less room.** macOS keeps the files compressed and unpacks them as an app reads them.
+<p align="center"><picture>
+<source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="docs/shrink-phone-light.webp">
+<source media="(max-width: 600px)" srcset="docs/shrink-phone.webp">
+<source media="(prefers-color-scheme: light)" srcset="docs/shrink-light.webp">
+<img width="760" alt="Firefox 154 takes 528 MB as it comes and 307 MB without the code for Intel Macs" src="docs/shrink.webp">
+</picture></p>
 
-It also shows what fills your disk and clears what you don't need: caches, leftovers from apps you removed, old installers, and big files you forgot about.
+## Then it compresses what's left
 
-<p align="center"><img width="946" alt="Optimize Apps listing how much space each app can save by removing code for other Macs and by compressing" src="docs/archify.webp"></p>
+Removing extra code helps only the apps that have some. Compression can shrink the others too. Archify stores an app's files compressed, the same way macOS stores its own apps, and macOS unpacks them as the app reads them. You open and use the app as before.
 
-<p align="center"><em>On this Mac, 64 apps could save up to 12.22 GB.</em></p>
+On the Mac below, Visual Studio Code had no extra code to remove. Archify estimates that compression alone could save 555 MB of its 1.06 GB. Across 64 apps, both steps together could save up to 12.22 GB. Light blue is what compression saves.
 
-## Install
+<p align="center"><picture>
+<source media="(prefers-color-scheme: light)" srcset="docs/archify-light.webp">
+<img width="946" alt="Optimize Apps listing how much space each app can save by removing code for other Macs and by compressing" src="docs/archify.webp">
+</picture></p>
 
-1. Download Archify from [Releases](https://github.com/Oct4Pie/archify/releases/latest). If there is more than one ZIP, take the one named under Install.
-2. Unzip it and move **Archify** to your Applications folder.
-3. Open Archify.
+## Three ways to free space without deleting your files
 
-Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The developer signs releases and Apple notarizes them. Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
+- **Make apps smaller.** Remove the code your Mac can't use, compress what stays, and take out translations you don't read.
+- **Merge identical files.** Every copy stays where it is, but the contents are stored once. Change one and the others stay as they were.
+- **Compress folders you rarely change.** macOS unpacks the files as an app reads them, so they open as usual.
 
-## What it does
+## See where the space went, then clear it
+
+Storage draws your disk or any folder as bubbles. The bigger the bubble, the more space it takes. Click one to look inside, all the way down to a single file.
+
+<p align="center"><picture>
+<source media="(prefers-color-scheme: light)" srcset="docs/storage-light.webp">
+<img width="946" alt="Storage showing a home folder as colored bubbles sized by the space they take" src="docs/storage.webp">
+</picture></p>
+
+Cleanup gathers caches, logs, developer files, old installers and possible leftovers from apps you removed. You choose what goes.
+
+## Every tool in Archify
 
 **Overview** estimates how much space you could free in apps, caches and possible leftovers. With Full Disk Access, it also looks for identical and large files. Before you confirm, you can leave out anything on the list.
 
@@ -46,8 +66,6 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 - **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
 
-<p align="center"><img width="946" alt="Storage showing a home folder as colored bubbles sized by the space they take" src="docs/storage.webp"></p>
-
 ### Shrink
 
 - **Merge Duplicates** lets identical files share their storage. No file is deleted. To keep a single file instead, choose which one stays and move the others to the Trash.
@@ -56,7 +74,7 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 ### Apps
 
 - **Applications** shows the space each app takes, including its data and caches, and helps you uninstall or reset it.
-- **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
+- **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. When an app updates itself, its new files come back at full size, and Archify points it out so you can optimize it again.
 - **Optimize a Copy** makes a smaller copy of one app and never changes the original.
 - **Languages** removes translations you select. Your preferred languages and each app's main language are kept. If you chose another language for a single app, check for it before you confirm.
 
@@ -65,7 +83,26 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 - **Safety Check** lists startup items, running apps, their signatures and the status of macOS protections. It doesn't scan for malware.
 - **Undo** can put files back from the Trash and make merged or compressed files full size again.
 
-You can exclude apps from optimizing, or select apps in Finder and choose **Services → Optimize with Archify**.
+### Extras
+
+- **Optimize from Finder.** Select apps in Finder and choose **Services → Optimize with Archify**.
+- **Leave apps out.** Exclude any app you don't want optimized.
+- **Work from Terminal.** The [command-line tool](#for-advanced-users) makes smaller copies of apps, with a dry run that changes nothing.
+
+<p align="center"><picture>
+<source media="(prefers-color-scheme: light)" srcset="docs/overview-light.webp">
+<img width="946" alt="Overview showing how much space can be freed, split into apps, identical files, large files, caches, and leftovers" src="docs/overview.webp">
+</picture></p>
+
+<p align="center"><em>Overview adds it up in one scan. Real apps, with example files.</em></p>
+
+## Install
+
+1. Download Archify from [Releases](https://github.com/Oct4Pie/archify/releases/latest). If there is more than one ZIP, take the one named under Install.
+2. Unzip it and move **Archify** to your Applications folder.
+3. Open Archify.
+
+Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The developer signs releases and Apple notarizes them. Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
 
 ## Is it safe?
 
@@ -113,7 +150,10 @@ The files that remain are stored with macOS's own compression where that saves s
 
 Merged files are APFS clones, the same thing Finder makes when you duplicate a file. Both files use the same blocks on disk until one of them changes. A copy on another disk takes its full size.
 
-## Advanced options
+## For advanced users
+
+<details>
+<summary><b>Options for Optimize a Copy</b></summary>
 
 Optimize a Copy needs room for a second app. It prepares the copy in a hidden folder. If the copy is still running, quit it and reopen Archify so it can clean up. The following options are under **Advanced**.
 
@@ -121,7 +161,10 @@ Optimize a Copy needs room for a second app. It prepares the copy in a hidden fo
 - **Use arm64e target** keeps the arm64e code instead of arm64. Use it only when the app contains an arm64e slice.
 - **Signature handling** is **Preserve signature** by default. **Re-sign locally** (ad-hoc) and **Use LDID** are for an app that will not open after optimizing. Re-signing changes the app's identity and can affect Keychain access, updates, or copy protection, so use them only when needed. **Use LDID** needs [`ldid`](https://formulae.brew.sh/formula/ldid), for example from `brew install ldid`.
 
-## Command-line tool
+</details>
+
+<details>
+<summary><b>Command-line tool</b></summary>
 
 `archify.py` optimizes copies from Terminal. It leaves existing apps in place. If one app fails, any copies already finished stay in the output folder. Run it as your own user. It refuses to run as root or with `sudo`. Choose an output folder other users can't change, such as a folder in your home folder.
 
@@ -151,7 +194,10 @@ This example saves a copy of Example.app in a folder on your Desktop.
     mkdir -p "$HOME/Desktop/Archified"
     python3 archify.py -app "/Applications/Example.app" -o "$HOME/Desktop/Archified" -Ns
 
-## Building from source
+</details>
+
+<details>
+<summary><b>Building from source</b></summary>
 
 Open `archify.xcodeproj` in Xcode, or build and test from Terminal:
 
@@ -160,6 +206,8 @@ Open `archify.xcodeproj` in Xcode, or build and test from Terminal:
     python3 -m unittest discover -s tests -p 'test_*.py'
 
 Debug builds use ad-hoc signing by default. The release helper only accepts apps signed by the release team. To test the helper with your own Apple team, use `ARCHIFY_DEBUG_TEAM_ID=<team id> scripts/build-privileged-debug.sh`. For release builds, run `scripts/build-release.sh`. Each build gets a new folder in `dist`. With `--generate-appcast`, the script puts the new feed next to the build. Copy it to the published feed after you upload the release.
+
+</details>
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 

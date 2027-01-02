@@ -66,7 +66,7 @@
 
 ### Storage
 
-- A new Storage page shows what fills your disk, your home folder, or any folder as a map: the bigger the block, the more space it takes. Click a block to go inside. Colors tell your own files from apps, their data, and macOS.
+- A new Storage page shows what fills your disk, your home folder, or any folder as a map of bubbles: the bigger the bubble, the more space it takes. Click one to look inside. Colors tell your own files from apps, their data, and macOS.
 - List shows the same items with their size, share, and when they were last changed and opened. It sorts by any column and works from the keyboard, as in Finder.
 - Forgotten Files finds files of 50 MB or more that you haven't opened, changed, or added in six months, one year, or two years.
 - You can move your own files and folders to the Trash from there. Apps, app data, and parts of macOS are shown but can't be removed on this page. Archify checks what is in a folder first, and leaves it alone if it holds a photo or media library or something Archify can't list. It asks again before moving things that are easy to regret, such as virtual machines, Dropbox folders, and code projects.

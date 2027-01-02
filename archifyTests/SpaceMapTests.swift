@@ -172,19 +172,30 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).fileCount, 2)
     }
 
-    func testMapHasABlockForEveryLargeItemAndWhatIsInside() throws {
+    func testMapHasABubbleForEveryLargeItem() throws {
         try write("a/one.bin", 3_000_000)
         try write("a/two.bin", 2_000_000)
         try write("b.bin", 2_000_000)
         let node = try XCTUnwrap(SpaceScanner().scan(root.path))
-        let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
-        let blocks = TreemapLayout.blocks(for: node, in: bounds)
-        XCTAssertEqual(blocks.map { $0.node?.name }, ["a", "b.bin"])
-        XCTAssertEqual(blocks[0].inner.map { $0.node?.name }, ["one.bin", "two.bin"])
-        XCTAssertTrue(blocks[0].inner.allSatisfy { blocks[0].rect.contains($0.rect) })
-        let point = CGPoint(x: blocks[0].inner[1].rect.midX, y: blocks[0].inner[1].rect.midY)
-        XCTAssertEqual(TreemapLayout.hit(point, in: blocks)?.inner?.node?.name, "two.bin")
-        XCTAssertNil(TreemapLayout.hit(CGPoint(x: -5, y: 0), in: blocks))
+        let bubbles = BubbleLayout.bubbles(for: node, in: CGSize(width: 600, height: 400))
+        XCTAssertEqual(bubbles.map { $0.node?.name }, ["a", "b.bin"])
+        XCTAssertEqual(BubbleLayout.hit(bubbles[1].center, in: bubbles)?.node?.name, "b.bin")
+        XCTAssertNil(BubbleLayout.hit(CGPoint(x: -5, y: 0), in: bubbles))
+        XCTAssertTrue(BubbleLayout.bubbles(for: node, in: .zero).isEmpty)
+    }
+
+    func testMapGathersWhatIsTooSmallToClick() throws {
+        try write("large.bin", 40_000_000)
+        for index in 0..<40 { try write("many \(index).bin", 1_200_000) }
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        for area in [CGSize(width: 640, height: 480), CGSize(width: 220, height: 220), CGSize(width: 90, height: 400)] {
+            let bubbles = BubbleLayout.bubbles(for: node, in: area)
+            XCTAssertEqual(bubbles.reduce(0) { $0 + $1.size }, node.size)
+            XCTAssertEqual(bubbles.reduce(0) { $0 + ($1.node?.fileCount ?? $1.count) }, node.fileCount)
+            XCTAssertEqual(bubbles.filter { $0.node == nil }.count, 1)
+            XCTAssertLessThanOrEqual(bubbles.count, BubbleLayout.mostBubbles + 1)
+            XCTAssertTrue(bubbles.allSatisfy { $0.radius >= BubbleLayout.smallestRadius })
+        }
     }
 
     func testSmallItemsAreCountedButNotKept() throws {
@@ -493,22 +504,24 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertFalse(file(nil).isUntouched(since: year))
     }
 
-    func testTreemapFillsTheRectangleInProportion() {
-        let bounds = CGRect(x: 10, y: 20, width: 600, height: 400)
-        let sizes: [Double] = [50, 20, 10, 8, 5, 4, 2, 1]
-        let rects = TreemapLayout.rects(for: sizes, in: bounds)
-        XCTAssertEqual(rects.count, sizes.count)
-        for (size, rect) in zip(sizes, rects) {
-            XCTAssertEqual(Double(rect.width * rect.height), size / 100 * 240_000, accuracy: 1)
-            XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(rect))
-        }
-        for (index, rect) in rects.enumerated() {
-            for other in rects[(index + 1)...] {
-                let overlap = rect.intersection(other)
-                XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 0.01)
+    func testBubblesMatchTheirSizesAndNeverOverlap() {
+        let sizes: [Double] = [50, 20, 10, 8, 5, 4, 2, 1, 1, 0.5]
+        for area in [CGSize(width: 640, height: 480), CGSize(width: 900, height: 300), CGSize(width: 260, height: 600)] {
+            let circles = BubbleLayout.circles(for: sizes, in: area)
+            XCTAssertEqual(circles.count, sizes.count)
+            for (index, circle) in circles.enumerated() {
+                XCTAssertEqual(circle.radius * circle.radius / (circles[0].radius * circles[0].radius), sizes[index] / 50, accuracy: 0.0001)
+                XCTAssertGreaterThanOrEqual(circle.center.x - circle.radius, -0.01)
+                XCTAssertGreaterThanOrEqual(circle.center.y - circle.radius, -0.01)
+                XCTAssertLessThanOrEqual(circle.center.x + circle.radius, area.width + 0.01)
+                XCTAssertLessThanOrEqual(circle.center.y + circle.radius, area.height + 0.01)
+                for other in circles[(index + 1)...] {
+                    let apart = hypot(circle.center.x - other.center.x, circle.center.y - other.center.y)
+                    XCTAssertGreaterThan(apart, circle.radius + other.radius)
+                }
             }
         }
-        XCTAssertEqual(TreemapLayout.rects(for: [], in: bounds), [])
+        XCTAssertTrue(BubbleLayout.circles(for: [], in: CGSize(width: 10, height: 10)).isEmpty)
     }
 
     func testScannedHomeFolderIsCalledHome() {

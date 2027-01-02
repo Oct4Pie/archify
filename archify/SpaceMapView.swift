@@ -8,33 +8,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension SpaceKind {
-    /// Three hues that stay apart for people with color blindness, checked
-    /// against each background, and gray for what is not the user's to change.
-    func color(_ scheme: ColorScheme) -> Color {
-        let dark = scheme == .dark
+    /// Three hues that stay apart for people with color blindness, and gray
+    /// for what is not the user's to change.
+    var tone: ArchifyTone {
         switch self {
-        case .yours: return Color(hex: dark ? 0xE76624 : 0xF47230)
-        case .apps: return Color(hex: dark ? 0x338CED : 0x257DE0)
-        case .appData: return Color(hex: dark ? 0x00A888 : 0x00B894)
-        case .system: return Color(hex: dark ? 0x7C7C80 : 0x9A9A9E)
+        case .yours: return .amber
+        case .apps: return .blue
+        case .appData: return .teal
+        case .system: return .slate
         }
     }
 
-    /// The color of a block, and of everything that explains or repeats the
-    /// map, so they match. Soft enough to read the names drawn on it.
-    func fill(_ scheme: ColorScheme) -> Color {
-        color(scheme).opacity(scheme == .dark ? 0.56 : 0.8)
-    }
-}
-
-private extension Color {
-    init(hex: UInt32) {
-        self.init(
-            .sRGB,
-            red: Double(hex >> 16 & 0xFF) / 255,
-            green: Double(hex >> 8 & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255
-        )
+    /// Dark enough to read on the light part of its tone.
+    var ink: Color {
+        switch self {
+        case .yours: return Color(hex: 0x3A1B02)
+        case .apps: return Color(hex: 0x04193F)
+        case .appData: return Color(hex: 0x02302A)
+        case .system: return Color(hex: 0x141C2C)
+        }
     }
 }
 
@@ -44,6 +36,35 @@ private extension SpaceNode {
     /// Without ".app", as Finder shows apps.
     var shortName: String {
         isApp ? String(finderName.dropLast(4)) : finderName
+    }
+
+    /// Nothing is in it but one folder.
+    var holdsOneFolder: Bool { children.count == 1 && smallerSize == 0 && children[0].canOpen }
+
+    /// A picture of what it is, for everything that has no icon of its own.
+    var symbol: String {
+        if isDirectory {
+            switch name {
+            case "Movies": return "film"
+            case "Pictures", "Photos": return "photo.on.rectangle"
+            case "Music": return "music.note"
+            case "Downloads": return "arrow.down.circle"
+            case "Documents": return "doc.on.doc"
+            case "Desktop": return "menubar.dock.rectangle"
+            case "Applications": return "square.grid.2x2"
+            case "Library": return "books.vertical"
+            case "Users": return "person.2"
+            case "System": return "gearshape"
+            default: return "folder"
+            }
+        }
+        guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return "doc" }
+        if type.conforms(to: .diskImage) { return "externaldrive" }
+        if type.conforms(to: .archive) { return "archivebox" }
+        if type.conforms(to: .movie) { return "film" }
+        if type.conforms(to: .audio) { return "music.note" }
+        if type.conforms(to: .image) { return "photo" }
+        return "doc"
     }
 }
 
@@ -245,7 +266,7 @@ struct SpaceMapView: View {
                     emptyFolder(folder)
                 } else {
                     HStack(alignment: .top, spacing: 12) {
-                        SpaceTreemap(folder: folder, viewModel: viewModel)
+                        SpaceBubbleMap(folder: folder, viewModel: viewModel)
                         SpaceSideList(folder: folder, viewModel: viewModel)
                             .frame(width: 250)
                     }
@@ -336,9 +357,7 @@ struct SpaceMapView: View {
             }
             Spacer(minLength: 8)
 
-            Text(FootprintFormat.size(folder.size))
-                .font(.headline)
-                .monospacedDigit()
+            ArchifyBigSize(folder.size, size: 22)
                 .fixedSize()
             Text(SpaceFormat.files(folder.fileCount))
                 .font(.subheadline)
@@ -421,11 +440,10 @@ struct SpaceMapView: View {
 
 private struct SpaceSwatch: View {
     let kind: SpaceKind
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 2.5)
-            .fill(kind.fill(scheme))
+        Circle()
+            .fill(LinearGradient(colors: [kind.tone.top, kind.tone.left], startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: 10, height: 10)
             .accessibilityHidden(true)
     }
@@ -482,7 +500,7 @@ private struct SpaceSourceRow: View {
 
 // MARK: - Map
 
-private struct SpaceTreemap: View {
+private struct SpaceBubbleMap: View {
     let folder: SpaceNode
     @ObservedObject var viewModel: SpaceMapViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -491,177 +509,166 @@ private struct SpaceTreemap: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                SpaceTreemapLevel(folder: folder, size: geometry.size, revision: viewModel.revision, viewModel: viewModel) { anchor in
-                    zoomAnchor = anchor
-                }
+                SpaceBubbles(
+                    folder: folder,
+                    size: geometry.size,
+                    bubbles: viewModel.bubbles(of: folder, in: geometry.size),
+                    viewModel: viewModel
+                ) { zoomAnchor = $0 }
                 .id(folder.id)
                 .transition(reduceMotion ? .opacity : .asymmetric(
-                    insertion: .scale(scale: viewModel.isGoingIn ? 0.35 : 1.08, anchor: viewModel.isGoingIn ? zoomAnchor : .center)
+                    insertion: .scale(scale: viewModel.isGoingIn ? 0.3 : 1.15, anchor: viewModel.isGoingIn ? zoomAnchor : .center)
                         .combined(with: .opacity),
                     removal: .opacity
                 ))
             }
-            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.24), value: folder.id)
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.28), value: folder.id)
         }
         .frame(minHeight: 220)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Map of \(folder.displayName). The list beside it has the same items.")
     }
 }
 
-/// One folder's blocks, drawn together so thousands of folders stay quick.
-private struct SpaceTreemapLevel: View {
+/// One folder's bubbles.
+private struct SpaceBubbles: View {
     let folder: SpaceNode
     let size: CGSize
+    let bubbles: [BubbleLayout.Bubble]
     @ObservedObject var viewModel: SpaceMapViewModel
     let onZoom: (UnitPoint) -> Void
-    private let blocks: [TreemapLayout.Block]
-    /// The kind of what is too small to draw. Gray where kinds are mixed.
-    private let smallerKind: SpaceKind
     @Environment(\.colorScheme) private var scheme
     @State private var pointer: CGPoint?
 
-    init(
-        folder: SpaceNode,
-        size: CGSize,
-        revision: Int,
-        viewModel: SpaceMapViewModel,
-        onZoom: @escaping (UnitPoint) -> Void
-    ) {
-        self.folder = folder
-        self.size = size
-        self.viewModel = viewModel
-        self.onZoom = onZoom
-        blocks = TreemapLayout.blocks(for: folder, in: CGRect(origin: .zero, size: size))
-        smallerKind = SpaceKind.isMixed(folder.path) ? .system : folder.kind
-    }
-
     var body: some View {
-        let hit = pointer.flatMap { TreemapLayout.hit($0, in: blocks) }
-        let target = hit.flatMap { $0.inner?.node ?? $0.outer.node }
+        let hit = pointer.flatMap { BubbleLayout.hit($0, in: bubbles) }
 
         ZStack(alignment: .topLeading) {
-            Canvas { context, _ in draw(in: &context) }
-            Canvas { context, _ in
-                for block in blocks {
-                    outline(block, in: &context)
-                    block.inner.forEach { outline($0, in: &context) }
-                }
-            }
-            .allowsHitTesting(false)
+            Canvas { context, _ in bubbles.forEach { draw($0, in: context) } }
             PointerTracker { point in
                 pointer = point
-                let hit = point.flatMap { TreemapLayout.hit($0, in: blocks) }
-                viewModel.hover(hit.flatMap { $0.inner?.node ?? $0.outer.node })
+                viewModel.hover(point.flatMap { BubbleLayout.hit($0, in: bubbles) }?.node)
             }
             if let pointer, let hit {
-                tooltip(for: hit.inner ?? hit.outer)
+                tooltip(for: hit)
                     .offset(tooltipOffset(at: pointer))
                     .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
-            guard abs(value.translation.width) < 4, abs(value.translation.height) < 4,
-                  let hit = TreemapLayout.hit(value.location, in: blocks)
-            else { return }
-            guard let node = hit.inner?.node ?? hit.outer.node else {
+            guard abs(value.translation.width) < 4, abs(value.translation.height) < 4 else { return }
+            guard let bubble = BubbleLayout.hit(value.location, in: bubbles) else {
+                viewModel.select(nil)
+                return
+            }
+            guard let node = bubble.node else {
                 // The list has the smaller items the map has no room for.
                 viewModel.view = .list
                 return
             }
-            let rect = (hit.inner ?? hit.outer).rect
-            onZoom(UnitPoint(x: rect.midX / max(size.width, 1), y: rect.midY / max(size.height, 1)))
+            onZoom(UnitPoint(x: bubble.center.x / max(size.width, 1), y: bubble.center.y / max(size.height, 1)))
             viewModel.choose(node)
         })
         .contextMenu {
-            if let target { SpaceItemMenu(node: target, viewModel: viewModel) }
+            if let node = hit?.node { SpaceItemMenu(node: node, viewModel: viewModel) }
         }
     }
 
-    private func draw(in context: inout GraphicsContext) {
-        for block in blocks {
-            let rect = block.rect.insetBy(dx: 1, dy: 1)
-            guard rect.width > 0, rect.height > 0 else { continue }
-            let shape = Path(roundedRect: rect, cornerRadius: min(5, min(rect.width, rect.height) / 3))
-            let kind = block.node?.kind ?? smallerKind
-            context.fill(shape, with: .color(block.inner.isEmpty ? kind.fill(scheme) : kind.color(scheme).opacity(0.2)))
-            label(block, in: rect, isHeader: !block.inner.isEmpty, context: &context)
-            for inner in block.inner {
-                let rect = inner.rect.insetBy(dx: 1, dy: 1)
-                guard rect.width > 0, rect.height > 0 else { continue }
-                let shape = Path(roundedRect: rect, cornerRadius: min(4, min(rect.width, rect.height) / 3))
-                let kind = inner.node?.kind ?? block.node?.kind ?? .system
-                context.fill(shape, with: .color(inner.node == nil ? kind.color(scheme).opacity(0.3) : kind.fill(scheme)))
-                label(inner, in: rect, isHeader: false, context: &context)
-            }
-        }
-    }
+    private func draw(_ bubble: BubbleLayout.Bubble, in context: GraphicsContext) {
+        let isSelected = bubble.node != nil && viewModel.selected === bubble.node
+        let isActive = isSelected || bubble.node != nil && viewModel.hovered === bubble.node
+        let center = bubble.center, radius = bubble.radius
+        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        let circle = Path(ellipseIn: rect)
 
-    private func label(_ block: TreemapLayout.Block, in rect: CGRect, isHeader: Bool, context: inout GraphicsContext) {
-        guard rect.width >= 46, rect.height >= 18 else { return }
-        var context = context
-        context.clip(to: Path(rect.insetBy(dx: 4, dy: 0)))
-        let name = block.node?.shortName ?? smallerTitle(block)
-        var rect = rect
-        if let icon = block.node.flatMap(viewModel.icon), rect.width >= 74 {
-            context.draw(Image(nsImage: icon), in: CGRect(x: rect.minX + 5, y: rect.minY + 3, width: 16, height: 16))
-            rect = CGRect(x: rect.minX + 18, y: rect.minY, width: rect.width - 18, height: rect.height)
-        }
-        // Folders open with a click, so they look different from files.
-        let isFolder = !isHeader && block.node?.canOpen == true && rect.width >= 74
-        let title = (isFolder ? Text("\(Image(systemName: "folder.fill")) \(name)") : Text(name))
-            .font(.caption.weight(isHeader ? .semibold : .medium)).foregroundColor(scheme == .dark ? .white : .black)
-        let amount = Text(FootprintFormat.size(block.size)).font(.caption).foregroundColor(scheme == .dark ? .white : .black)
-
-        if isHeader {
-            let amount = context.resolve(amount)
-            let width = amount.measure(in: rect.size).width
-            // The name matters more. The size is in the list beside the map.
-            let nameWidth = context.resolve(title).measure(in: CGSize(width: 1000, height: 20)).width
-            let showsAmount = rect.width > width + min(nameWidth, 160) + 22
-            if showsAmount {
-                context.draw(amount, at: CGPoint(x: rect.maxX - 7, y: rect.minY + 11), anchor: .trailing)
-            }
-            draw(title, in: CGRect(
-                x: rect.minX + 7, y: rect.minY + 3, width: rect.width - 14 - (showsAmount ? width + 6 : 0), height: 16
-            ), context: &context)
+        if let node = bubble.node {
+            let tone = node.kind.tone
+            var shadow = context
+            shadow.addFilter(.blur(radius: min(radius * 0.1, 7)))
+            shadow.fill(
+                Path(ellipseIn: rect.insetBy(dx: radius * 0.06, dy: radius * 0.06).offsetBy(dx: 0, dy: min(radius * 0.1, 8) + radius * 0.04)),
+                with: .color(Color(hex: 0x04102A, opacity: scheme == .dark ? 0.5 : 0.24))
+            )
+            // Lit from the top left, like the pyramid.
+            context.fill(circle, with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: tone.top, location: 0),
+                    .init(color: tone.left, location: 0.68),
+                    .init(color: tone.right, location: 1)
+                ]),
+                center: CGPoint(x: center.x - radius * 0.38, y: center.y - radius * 0.46),
+                startRadius: 0,
+                endRadius: radius * 1.62
+            ))
+            context.stroke(
+                Path(ellipseIn: rect.insetBy(dx: 0.75, dy: 0.75)),
+                with: .linearGradient(
+                    Gradient(colors: [.white.opacity(0.8), .white.opacity(0.05)]),
+                    startPoint: rect.origin,
+                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                ),
+                lineWidth: 1.5
+            )
         } else {
-            draw(title, in: CGRect(x: rect.minX + 6, y: rect.minY + 3, width: rect.width - 12, height: 15), context: &context)
-            // A size that is cut short would read as a different size.
-            if rect.height >= 36, context.resolve(amount).measure(in: CGSize(width: 200, height: 20)).width <= rect.width - 12 {
-                draw(amount, in: CGRect(x: rect.minX + 6, y: rect.minY + 18, width: rect.width - 12, height: 15), context: &context)
+            // Clear glass: everything too small for a bubble of its own.
+            context.fill(circle, with: .color(.primary.opacity(0.07)))
+            context.stroke(Path(ellipseIn: rect.insetBy(dx: 0.75, dy: 0.75)), with: .color(.primary.opacity(0.22)), lineWidth: 1.5)
+        }
+        if isActive {
+            context.fill(circle, with: .color(.white.opacity(0.16)))
+            context.stroke(Path(ellipseIn: rect.insetBy(dx: -2.5, dy: -2.5)), with: .color(.primary.opacity(isSelected ? 0.95 : 0.55)), lineWidth: 2)
+        }
+        label(bubble, in: context)
+    }
+
+    private func label(_ bubble: BubbleLayout.Bubble, in context: GraphicsContext) {
+        let center = bubble.center, radius = bubble.radius
+        let ink = bubble.node?.kind.ink ?? .primary
+        let icon = bubble.node.flatMap(viewModel.icon)
+        let nameSize = min(max(radius * 0.17, 11), 20), amountSize = min(max(radius * 0.145, 10.5), 17)
+
+        // What fits: a picture, then a size, then a name. An app's icon says
+        // more than the start of its name.
+        let hasAmount = radius >= 36
+        let hasName = hasAmount && (icon == nil || radius >= 50)
+        let hasPicture = bubble.node != nil && (!hasName || radius >= 50)
+        let pictureSize = !hasAmount ? radius * 0.95 : icon == nil ? min(radius * 0.46, 54) : min(radius * 0.62, 88)
+        let textHeight = ((hasName ? nameSize : 0) + (hasAmount ? amountSize : 0)) * 1.25
+        let spacing = hasAmount && hasPicture ? radius * 0.07 : 0
+        var y = center.y - (textHeight + spacing + (hasPicture ? pictureSize : 0)) / 2
+
+        if hasPicture, let node = bubble.node {
+            let middle = CGPoint(x: center.x, y: y + pictureSize / 2)
+            if let icon {
+                let side = pictureSize * 1.12
+                context.draw(Image(nsImage: icon), in: CGRect(x: middle.x - side / 2, y: middle.y - side / 2, width: side, height: side))
+            } else {
+                context.draw(
+                    Text(Image(systemName: node.symbol)).font(.system(size: pictureSize * 0.74, weight: .medium)).foregroundColor(ink.opacity(0.85)),
+                    at: middle
+                )
             }
+            y += pictureSize + spacing
+        } else if !hasAmount {
+            context.draw(Text(Image(systemName: "ellipsis")).font(.system(size: 13, weight: .bold)).foregroundColor(ink), at: center)
         }
-    }
 
-    private func smallerTitle(_ block: TreemapLayout.Block) -> String {
-        switch block.count {
-        case ..<1: return "Smaller items"
-        case 1: return "1 smaller file"
-        default: return "\(block.count.formatted()) smaller files"
+        func line(_ text: String, _ size: CGFloat, _ weight: Font.Weight) {
+            let height = size * 1.25
+            // As wide as the circle is at the line's far edge.
+            let far = max(abs(y - center.y), abs(y + height - center.y))
+            let width = 2 * max(radius * radius - far * far, 0).squareRoot() - radius * 0.14
+            let text = context.resolve(Text(text).font(.system(size: size, weight: weight)).foregroundColor(ink))
+            let fitted = min(text.measure(in: CGSize(width: 2000, height: height)).width, width)
+            context.draw(text, in: CGRect(x: center.x - fitted / 2, y: y, width: fitted + 0.5, height: height))
+            y += height
         }
+        if hasName { line(bubble.node?.shortName ?? "The rest", nameSize, .semibold) }
+        if hasAmount { line(FootprintFormat.size(bubble.size), amountSize, hasName ? .regular : .medium) }
     }
 
-    /// Text drawn in a rectangle one line high ends in "…" when it's cut.
-    private func draw(_ text: Text, in rect: CGRect, context: inout GraphicsContext) {
-        guard rect.width > 0 else { return }
-        context.draw(text, in: rect)
-    }
-
-    private func outline(_ block: TreemapLayout.Block, in context: inout GraphicsContext) {
-        guard let node = block.node else { return }
-        let isSelected = viewModel.selected === node
-        guard isSelected || viewModel.hovered === node else { return }
-        let rect = block.rect.insetBy(dx: 2, dy: 2)
-        guard rect.width > 0, rect.height > 0 else { return }
-        let shape = Path(roundedRect: rect, cornerRadius: 4)
-        context.fill(shape, with: .color(.primary.opacity(0.08)))
-        context.stroke(shape, with: .color(.primary.opacity(isSelected ? 0.95 : 0.6)), lineWidth: 2)
-    }
-
-    private static let tooltipSize = CGSize(width: 230, height: 78)
+    private static let tooltipSize = CGSize(width: 220, height: 60)
 
     private func tooltipOffset(at point: CGPoint) -> CGSize {
         let box = Self.tooltipSize
@@ -670,31 +677,25 @@ private struct SpaceTreemapLevel: View {
         return CGSize(width: max(x, 0), height: max(y, 0))
     }
 
-    private func tooltip(for block: TreemapLayout.Block) -> some View {
+    private func tooltip(for bubble: BubbleLayout.Bubble) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(block.node?.shortName ?? smallerTitle(block))
-                .font(.caption.weight(.semibold))
+            Text(bubble.node?.shortName ?? "\(SpaceFormat.files(bubble.count)) in smaller items")
+                .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text("\(FootprintFormat.size(block.size)) · \(SpaceFormat.share(folder.size > 0 ? Double(block.size) / Double(folder.size) : 0)) of \(folder.displayName)")
-                .lineLimit(1)
-            if let node = block.node {
-                HStack(spacing: 5) {
-                    SpaceSwatch(kind: node.kind)
-                    Text(node.modified.map { "\(node.kind.title) · changed \(SpaceFormat.agoInSentence($0))" } ?? node.kind.title)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-            } else {
-                Text("Click to see the list.")
-                    .foregroundStyle(.secondary)
-            }
+            Text(
+                bubble.node == nil
+                    ? "\(FootprintFormat.size(bubble.size)). Click to see the list."
+                    : "\(FootprintFormat.size(bubble.size)), \(SpaceFormat.share(folder.size > 0 ? Double(bubble.size) / Double(folder.size) : 0)) of \(folder.displayName)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-        .font(.caption)
-        .padding(9)
+        .padding(10)
         .frame(width: Self.tooltipSize.width, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 }
@@ -766,38 +767,40 @@ private struct SpaceSideList: View {
                     .padding(8)
                 }
             }
+            .padding(6)
         }
         .id(folder.id)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.05))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func row(_ node: SpaceNode) -> some View {
         let isActive = viewModel.hovered === node || viewModel.selected === node
         return Button { viewModel.choose(node) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+            HStack(spacing: 10) {
+                SpaceBadge(node: node, icon: viewModel.icon(for: node))
+                VStack(alignment: .leading, spacing: 1) {
                     Text(node.shortName)
+                        .font(.body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer(minLength: 6)
                     Text(FootprintFormat.size(node.size))
+                        .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .opacity(node.canOpen ? 1 : 0)
-                        .accessibilityHidden(true)
                 }
-                .font(.subheadline)
-                SpaceShareBar(share: node.share(of: folder), kind: node.kind)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .opacity(node.canOpen ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(isActive ? Color.primary.opacity(0.08) : .clear)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(isActive ? 0.09 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -826,16 +829,36 @@ private struct SpaceTrashAction: ViewModifier {
     }
 }
 
+/// The item's bubble, small enough for a list.
+private struct SpaceBadge: View {
+    let node: SpaceNode
+    let icon: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let icon {
+                Image(nsImage: icon).resizable()
+            } else {
+                Circle().fill(LinearGradient(colors: [node.kind.tone.top, node.kind.tone.left], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: node.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(node.kind.ink.opacity(0.85))
+            }
+        }
+        .frame(width: 30, height: 30)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct SpaceShareBar: View {
     let share: Double
     let kind: SpaceKind
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.07))
-                Capsule().fill(kind.fill(scheme)).frame(width: max(geometry.size.width * share, 2))
+                Capsule().fill(kind.tone.left).frame(width: max(geometry.size.width * share, 2))
             }
         }
         .frame(height: 4)
@@ -868,7 +891,7 @@ private struct SpaceDetailBar: View {
     /// The header already describes the open folder, so with nothing
     /// selected the bar says what to do instead.
     private var hint: String {
-        if viewModel.view == .map { return "Click a folder to open it. Right-click anything for more, such as Move to Trash." }
+        if viewModel.view == .map { return "Click a bubble to look inside. Right-click it for more, such as Move to Trash." }
         if #available(macOS 13.0, *) { return "Select an item to see its details. Double-click a folder to open it." }
         return "Select an item to see its details or open it."
     }
@@ -1325,6 +1348,7 @@ final class SpaceMapViewModel: ObservableObject {
     private var typeIcons: [String: NSImage] = [:]
     private var icons: [ObjectIdentifier: NSImage] = [:]
     private var cachedRows: (folder: ObjectIdentifier, revision: Int, sort: Sort, isAscending: Bool, rows: [SpaceRow])?
+    private var cachedBubbles: (folder: ObjectIdentifier, revision: Int, size: CGSize, bubbles: [BubbleLayout.Bubble])?
     private var scanner: SpaceScanner?
     private var timer: Timer?
 
@@ -1549,7 +1573,11 @@ final class SpaceMapViewModel: ObservableObject {
     /// Opens a folder, or selects a file in the folder it is in.
     func choose(_ node: SpaceNode) {
         if node.canOpen {
-            open(node)
+            // A lone folder, such as Contents in every app, would only show
+            // one bubble.
+            var folder = node
+            while folder.holdsOneFolder { folder = folder.children[0] }
+            open(folder)
         } else {
             if let parent = node.parent, parent !== folder { open(parent) }
             selected = node
@@ -1566,7 +1594,9 @@ final class SpaceMapViewModel: ObservableObject {
     }
 
     func goUp() {
-        if let parent = folder?.parent { open(parent) }
+        guard var folder = folder?.parent else { return }
+        while folder.holdsOneFolder, let parent = folder.parent { folder = parent }
+        open(folder)
     }
 
     /// An app's icon, kept so the map can draw it on every change.
@@ -1591,6 +1621,16 @@ final class SpaceMapViewModel: ObservableObject {
         let icon = NSWorkspace.shared.icon(for: type ?? .data)
         typeIcons[key] = icon
         return icon
+    }
+
+    /// The folder's bubbles, kept because the pointer redraws them often.
+    func bubbles(of folder: SpaceNode, in size: CGSize) -> [BubbleLayout.Bubble] {
+        if let kept = cachedBubbles, kept.folder == folder.id, kept.revision == revision, kept.size == size { return kept.bubbles }
+        // Room for the ring and the shadow of a bubble at the edge.
+        let area = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 14)
+        let bubbles = BubbleLayout.bubbles(for: folder, in: area.size, at: area.origin)
+        cachedBubbles = (folder.id, revision, size, bubbles)
+        return bubbles
     }
 
     func showInFinder(_ node: SpaceNode) {

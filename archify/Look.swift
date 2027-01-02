@@ -34,6 +34,8 @@ struct ArchifyTone: Equatable {
     static let teal = ArchifyTone(top: Color(hex: 0xA4F2DC), left: Color(hex: 0x35C7A6), right: Color(hex: 0x14856F))
     /// What removed apps leave behind.
     static let rose = ArchifyTone(top: Color(hex: 0xFFC9D2), left: Color(hex: 0xF7748D), right: Color(hex: 0xBE3F5E))
+    /// macOS, and everything else that isn't the person's to change.
+    static let slate = ArchifyTone(top: Color(hex: 0xD5DDEC), left: Color(hex: 0x95A2BC), right: Color(hex: 0x5B6886))
 }
 
 /// Numbers SwiftUI can animate together.

@@ -46,7 +46,7 @@ Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The deve
 - **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
 - **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
 
-<p align="center"><img width="946" alt="Storage showing a home folder as a map of colored blocks sized by the space they take" src="docs/storage.webp"></p>
+<p align="center"><img width="946" alt="Storage showing a home folder as colored bubbles sized by the space they take" src="docs/storage.webp"></p>
 
 ### Shrink
 

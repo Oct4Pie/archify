@@ -1109,132 +1109,153 @@ enum SpaceTrashRules {
     }
 }
 
-/// Fills a rectangle with blocks whose areas match their sizes, as close to
-/// square as they fit (Bruls, Huizing, and van Wijk's squarified treemap).
-enum TreemapLayout {
-    struct Block: Identifiable {
+/// Packs a folder's items into an area as circles whose areas match their
+/// sizes, the largest in the middle.
+enum BubbleLayout {
+    struct Bubble: Identifiable {
         let id: Int
-        /// Nil for the block that stands for all the smaller items.
+        /// Nil for the bubble that stands for all the smaller items.
         let node: SpaceNode?
         let size: UInt64
-        /// Files in the block when it stands for the smaller items.
+        /// Files in the bubble when it stands for the smaller items.
         let count: Int
-        let rect: CGRect
-        /// Blocks for what is inside, when there is room to show it.
-        var inner: [Block] = []
-    }
+        let center: CGPoint
+        let radius: CGFloat
 
-    static let headerHeight: CGFloat = 22
-
-    static func blocks(for folder: SpaceNode, in rect: CGRect) -> [Block] {
-        var blocks = level(folder, in: rect, smallestArea: 700, limit: 60)
-        for index in blocks.indices {
-            guard let node = blocks[index].node, node.canOpen else { continue }
-            let outer = blocks[index].rect
-            guard outer.width >= 90, outer.height >= 64 else { continue }
-            let inside = CGRect(
-                x: outer.minX + 4,
-                y: outer.minY + headerHeight,
-                width: outer.width - 8,
-                height: outer.height - headerHeight - 4
-            )
-            blocks[index].inner = level(past(node), in: inside, smallestArea: 420, limit: 30)
-        }
-        return blocks
-    }
-
-    /// The first folder below `folder` that splits up. A lone folder, such as
-    /// Contents in every app, would only repeat the block it is in.
-    private static func past(_ folder: SpaceNode) -> SpaceNode {
-        var folder = folder
-        while let largest = folder.children.first, largest.canOpen, largest.share(of: folder) > 0.97 {
-            folder = largest
-        }
-        return folder
-    }
-
-    /// The innermost block at `point`, and the outer one it is in.
-    static func hit(_ point: CGPoint, in blocks: [Block]) -> (outer: Block, inner: Block?)? {
-        guard let outer = blocks.first(where: { $0.rect.contains(point) }) else { return nil }
-        return (outer, outer.inner.first { $0.rect.contains(point) })
-    }
-
-    private static func level(_ folder: SpaceNode, in rect: CGRect, smallestArea: CGFloat, limit: Int) -> [Block] {
-        guard folder.size > 0, rect.width > 0, rect.height > 0 else { return [] }
-        let area = rect.width * rect.height
-        var shown: [SpaceNode] = []
-        for child in folder.children.prefix(limit) {
-            guard CGFloat(child.share(of: folder)) * area >= smallestArea else { break }
-            shown.append(child)
-        }
-        let rest = folder.size - min(shown.reduce(0) { $0 + $1.size }, folder.size)
-        var sizes = shown.map(\.size)
-        if rest > 0, CGFloat(rest) / CGFloat(folder.size) * area >= smallestArea || shown.isEmpty {
-            sizes.append(rest)
-        }
-        // The rest is drawn last, whatever its size, so it stays in the corner.
-        return zip(sizes.indices, rects(for: sizes.map { Double($0) }, in: rect)).map { index, rect in
-            let node = index < shown.count ? shown[index] : nil
-            return Block(
-                id: index,
-                node: node,
-                size: sizes[index],
-                count: node == nil ? folder.fileCount - shown.reduce(0) { $0 + $1.fileCount } : 0,
-                rect: rect
-            )
+        func contains(_ point: CGPoint) -> Bool {
+            hypot(point.x - center.x, point.y - center.y) <= radius
         }
     }
 
-    static func rects(for sizes: [Double], in rect: CGRect) -> [CGRect] {
-        let total = sizes.reduce(0, +)
-        guard total > 0 else { return [] }
-        let scale = Double(rect.width * rect.height) / total
-        let areas = sizes.map { $0 * scale }
-        var result: [CGRect] = []
-        var free = rect
-        var start = 0
+    /// Smaller bubbles would be hard to click.
+    static let smallestRadius: CGFloat = 15
+    static let mostBubbles = 40
 
-        while start < areas.count {
-            let side = Double(min(free.width, free.height))
-            guard side > 0 else {
-                result += Array(repeating: CGRect(origin: free.origin, size: .zero), count: areas.count - start)
-                break
+    static func bubbles(for folder: SpaceNode, in area: CGSize, at origin: CGPoint = .zero) -> [Bubble] {
+        guard folder.size > 0, area.width > 0, area.height > 0 else { return [] }
+        var shown = folder.children.prefix(mostBubbles).filter { $0.size > 0 }
+        while true {
+            let shownSize = shown.reduce(0) { $0 + $1.size }
+            let rest = folder.size - min(shownSize, folder.size)
+            var items: [(node: SpaceNode?, size: UInt64)] = shown.map { ($0, $0.size) }
+            if rest > 0 { items.append((nil, rest)) }
+            items.sort { $0.size > $1.size }
+            var circles = circles(for: items.map { Double($0.size) }, in: area)
+            // Too small to see, so only the list has them.
+            if let index = items.firstIndex(where: { $0.node == nil }), items.count > 1, circles[index].radius < smallestRadius {
+                items.remove(at: index)
+                circles = Self.circles(for: items.map { Double($0.size) }, in: area)
             }
-            var end = start + 1
-            var sum = areas[start]
-            var worst = worstRatio(areas[start..<end], sum: sum, side: side)
-            while end < areas.count {
-                let next = worstRatio(areas[start...end], sum: sum + areas[end], side: side)
-                guard next <= worst else { break }
-                worst = next
-                sum += areas[end]
-                end += 1
+            let fitting = zip(items, circles).filter { $0.node != nil && $1.radius >= smallestRadius }.count
+            if fitting < shown.count, items.count > 1 {
+                shown.removeLast(shown.count - fitting)
+                continue
             }
+            let shownFiles = shown.reduce(0) { $0 + $1.fileCount }
+            return zip(items, circles).enumerated().map { index, pair in
+                Bubble(
+                    id: index,
+                    node: pair.0.node,
+                    size: pair.0.size,
+                    count: pair.0.node == nil ? max(folder.fileCount - shownFiles, 0) : 0,
+                    center: CGPoint(x: origin.x + pair.1.center.x, y: origin.y + pair.1.center.y),
+                    radius: pair.1.radius
+                )
+            }
+        }
+    }
 
-            let thickness = CGFloat(sum / side)
-            var offset: CGFloat = 0
-            for area in areas[start..<end] {
-                let length = CGFloat(area) / thickness
-                if free.width >= free.height {
-                    result.append(CGRect(x: free.minX, y: free.minY + offset, width: thickness, height: length))
-                } else {
-                    result.append(CGRect(x: free.minX + offset, y: free.minY, width: length, height: thickness))
+    /// Circles for sizes that go from large to small, as large as fit.
+    static func circles(for sizes: [Double], in area: CGSize) -> [(center: CGPoint, radius: CGFloat)] {
+        guard let largest = sizes.first, largest > 0 else { return [] }
+        let radii = sizes.map { (max($0, 0) / largest).squareRoot() }
+        let gap = 0.03
+        var best: (scale: Double, centers: [CGPoint], bounds: CGRect)?
+        // Which start fills the area best depends on the sizes.
+        for turn in stride(from: 0.0, to: .pi, by: .pi / 8) {
+            let centers = pack(radii.map { $0 + gap }, turn: turn, shape: area.width / area.height)
+            let bounds = zip(centers, radii).reduce(CGRect.null) {
+                $0.union(CGRect(x: $1.0.x - $1.1, y: $1.0.y - $1.1, width: $1.1 * 2, height: $1.1 * 2))
+            }
+            let scale = min(area.width / bounds.width, area.height / bounds.height)
+            if scale > best?.scale ?? 0 { best = (scale, centers, bounds) }
+        }
+        guard let best else { return [] }
+        return zip(best.centers, radii).map { center, radius in
+            (
+                CGPoint(
+                    x: area.width / 2 + (center.x - best.bounds.midX) * best.scale,
+                    y: area.height / 2 + (center.y - best.bounds.midY) * best.scale
+                ),
+                radius * best.scale
+            )
+        }
+    }
+
+    /// Puts each circle against two others, where the whole grows the least.
+    /// `turn` is the direction from the first circle to the second, and
+    /// `shape` is the width of the area for a height of 1.
+    private static func pack(_ radii: [Double], turn: Double, shape: Double) -> [CGPoint] {
+        var centers: [CGPoint] = []
+        var left = -radii[0], right = radii[0], top = -radii[0], bottom = radii[0]
+        for (index, radius) in radii.enumerated() {
+            if index == 0 {
+                centers.append(.zero)
+                continue
+            }
+            if index == 1 {
+                let distance = radii[0] + radius
+                let center = CGPoint(x: distance * cos(turn), y: distance * sin(turn))
+                centers.append(center)
+                left = min(left, center.x - radius)
+                right = max(right, center.x + radius)
+                top = min(top, center.y - radius)
+                bottom = max(bottom, center.y + radius)
+                continue
+            }
+            let middleX = (left + right) / 2, middleY = (top + bottom) / 2
+            var least = Double.infinity
+            var place = CGPoint.zero
+            for first in 0..<(index - 1) {
+                for second in (first + 1)..<index {
+                    let a = centers[first], b = centers[second]
+                    let toA = radii[first] + radius, toB = radii[second] + radius
+                    let dx = b.x - a.x, dy = b.y - a.y
+                    let between = (dx * dx + dy * dy).squareRoot()
+                    guard between > 0, between <= toA + toB else { continue }
+                    let along = (toA * toA - toB * toB + between * between) / (2 * between)
+                    let away = max(toA * toA - along * along, 0).squareRoot()
+                    for side in [away, -away] {
+                        let x = a.x + (dx * along - dy * side) / between
+                        let y = a.y + (dy * along + dx * side) / between
+                        let width = max(right, x + radius) - min(left, x - radius)
+                        let height = max(bottom, y + radius) - min(top, y - radius)
+                        let away = hypot((x - middleX) / shape, y - middleY)
+                        let cost = max(width / shape, height) + away * 0.02
+                        guard cost < least else { continue }
+                        let isFree = (0..<index).allSatisfy { other in
+                            let ox = x - centers[other].x, oy = y - centers[other].y
+                            let apart = radii[other] + radius - 1e-7
+                            return ox * ox + oy * oy >= apart * apart
+                        }
+                        if isFree {
+                            least = cost
+                            place = CGPoint(x: x, y: y)
+                        }
+                    }
                 }
-                offset += length
             }
-            if free.width >= free.height {
-                free = CGRect(x: free.minX + thickness, y: free.minY, width: max(free.width - thickness, 0), height: free.height)
-            } else {
-                free = CGRect(x: free.minX, y: free.minY + thickness, width: free.width, height: max(free.height - thickness, 0))
-            }
-            start = end
+            centers.append(place)
+            left = min(left, place.x - radius)
+            right = max(right, place.x + radius)
+            top = min(top, place.y - radius)
+            bottom = max(bottom, place.y + radius)
         }
-        return result
+        return centers
     }
 
-    private static func worstRatio(_ row: ArraySlice<Double>, sum: Double, side: Double) -> Double {
-        guard let largest = row.max(), let smallest = row.min(), smallest > 0, sum > 0 else { return .infinity }
-        return max(side * side * largest / (sum * sum), sum * sum / (side * side * smallest))
+    static func hit(_ point: CGPoint, in bubbles: [Bubble]) -> Bubble? {
+        bubbles.first { $0.contains(point) }
     }
 }
 

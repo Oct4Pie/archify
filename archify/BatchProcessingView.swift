@@ -8,7 +8,9 @@
 import SwiftUI
 
 struct BatchProcessingView: View {
+    @ObservedObject private var interrupted = InterruptedChanges.shared
     @EnvironmentObject var batchProcessing: BatchProcessing
+    let measureOthers: () -> Void
 
     @State private var searchText = ""
     @State private var sortOption: BatchSortOption = .savingsDescending
@@ -16,8 +18,11 @@ struct BatchProcessingView: View {
     @State private var showActivity = false
     /// Selected apps that were open when Optimize was clicked.
     @State private var openApps: [NSRunningApplication] = []
+    /// What the question on screen is about.
+    @State private var asked: BatchProcessing.Run?
 
     var body: some View {
+        let shown = showsList ? filteredAndSortedApps : []
         ArchifyPage(fillsHeight: showsList) {
             header
 
@@ -61,6 +66,20 @@ struct BatchProcessingView: View {
                     finderSkipsNotice
                 }
 
+                if !interrupted.apps.isEmpty, !batchProcessing.isProcessing {
+                    let unknown = interrupted.apps.contains(InterruptedWork.unknown)
+                    ArchifyNotice(
+                        title: unknown ? "Archify couldn't check an interrupted change" : interrupted.apps.count == 1
+                            ? "A change to “\((interrupted.apps[0] as NSString).lastPathComponent)” was interrupted"
+                            : "Changes to \(interrupted.apps.count) apps were interrupted",
+                        message: (unknown
+                            ? "Archify couldn't read all its recovery records. Check the apps you were changing before trying again."
+                            : "Archify couldn't put back everything it changed. You may need to reinstall these apps.")
+                            + interrupted.apps.filter { $0 != InterruptedWork.unknown }.map { "\n" + $0 }.joined(),
+                        kind: .warning
+                    )
+                }
+
                 if !batchProcessing.removesOtherArchitectures && !batchProcessing.compressesFiles {
                     ArchifyCard {
                         ArchifyEmptyState(
@@ -70,12 +89,12 @@ struct BatchProcessingView: View {
                         )
                     }
                 } else if !batchProcessing.appSizes.isEmpty {
-                    appListCard
+                    appListCard(shown)
                 } else if batchProcessing.hasScanned {
                     ArchifyCard {
                         ArchifyEmptyState(
-                            title: "Your apps are as small as they can be",
-                            message: "None of them can be made smaller with the options that are on. Apps that update can grow again, and Archify lets you know when they do.",
+                            title: "Nothing to make smaller",
+                            message: "Archify found no savings to show for the apps it checked with these options.",
                             systemImage: "checkmark.circle"
                         )
                     }
@@ -97,7 +116,7 @@ struct BatchProcessingView: View {
             }
         }
         .archifyActionBar(isShown: showsList) {
-            optimizeBar
+            optimizeBar(shown)
         }
         .confirmationDialog(
             openApps.isEmpty
@@ -108,20 +127,20 @@ struct BatchProcessingView: View {
         ) {
             if openApps.isEmpty {
                 Button(
-                    batchProcessing.selectedApps.count == 1
+                    askedPaths.count == 1
                         ? "Optimize 1 App"
-                        : "Optimize \(batchProcessing.selectedApps.count) Apps",
+                        : "Optimize \(askedPaths.count) Apps",
                     role: .destructive
                 ) {
-                    batchProcessing.startProcessingSelectedApps()
+                    if let asked { batchProcessing.start(asked) }
                 }
             } else {
                 Button("Quit and Optimize", role: .destructive) {
-                    batchProcessing.quitAppsThenProcess(openApps)
+                    if let asked { batchProcessing.quitAppsThenProcess(asked, quitting: openApps) }
                 }
-                if openSelectedAppCount < batchProcessing.selectedApps.count {
+                if RunningApplications.runningAppPaths(in: askedPaths).count < askedPaths.count {
                     Button("Skip Open Apps") {
-                        batchProcessing.processSkippingOpenApps()
+                        if let asked { batchProcessing.processSkippingOpenApps(asked) }
                     }
                 }
             }
@@ -146,8 +165,12 @@ struct BatchProcessingView: View {
             ArchifyPageHeader(
                 title: "Optimize Apps",
                 subtitle: "Make your apps take less space on this Mac.",
-                systemImage: UtilityType.batchProcessor.icon
+                tone: UtilityType.batchProcessor.tone
             )
+
+            Button("Measure Other Apps…", action: measureOthers)
+                .buttonStyle(.bordered)
+                .help("See how much apps outside your Applications folders would save")
 
             if batchProcessing.hasScanned {
                 Button {
@@ -164,10 +187,8 @@ struct BatchProcessingView: View {
     private var introCard: some View {
         ArchifyCard {
             VStack(spacing: 14) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
+                ArchifyPyramid(tone: .blue)
+                    .frame(width: 96, height: 96)
                 Text("Find apps that can be smaller")
                     .font(.headline)
                 Text("Archify checks the apps in your Applications folders and shows how much each one can save. Nothing changes until you choose apps and click Optimize.")
@@ -200,7 +221,8 @@ struct BatchProcessingView: View {
                 ArchifyOptionToggle(
                     title: "Remove code for other Macs",
                     info: "Many apps include code for both Apple silicon and Intel Macs. "
-                        + "Archify keeps only the code this Mac uses, so apps run exactly as before. "
+                        + "Archify keeps the code this Mac uses. An app with a helper, library or plug-in for only one kind of Mac keeps all of its code. "
+                        + "Leave this off if you open apps with Rosetta, or add Intel-only plug-ins to them yourself. "
                         + "When an app updates itself, the other code comes back, and Archify lets you know so you can optimize it again.",
                     isOn: $batchProcessing.removesOtherArchitectures
                 )
@@ -221,7 +243,9 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var appListCard: some View {
+    private func appListCard(_ shown: [(String, UInt64, UInt64)]) -> some View {
+        let scanned = batchProcessing.scannedByPath
+        let biggest = Double(max(batchProcessing.appSizes.map(\.1).max() ?? 1, 1))
         let count = batchProcessing.appSizes.count
         return ArchifyCard(
             title: count == 1 ? "1 app can be smaller" : "\(count) apps can be smaller",
@@ -247,31 +271,32 @@ struct BatchProcessingView: View {
                     .labelsHidden()
                     .frame(width: 190)
 
-                    Button(allSelected ? "Select None" : "Select All") {
-                        if allSelected {
-                            batchProcessing.deselectAllApps()
-                        } else {
-                            batchProcessing.selectAllApps()
-                        }
+                    Button(allSelected(shown) ? "Select None" : "Select All") {
+                        let current = filteredAndSortedApps
+                        batchProcessing.select(!allSelected(current), apps: current.map(\.0))
                     }
+                    .help(searchText.isEmpty ? "" : "Applies to the apps your search shows.")
+                    .disabled(shown.isEmpty)
                     .buttonStyle(.bordered)
                     .frame(minWidth: 96)
                 }
 
-                if filteredAndSortedApps.isEmpty {
+                if shown.isEmpty {
                     ArchifyEmptyState(
                         title: "No matching apps",
                         message: "Try a different search.",
                         systemImage: "magnifyingglass"
                     )
                 } else {
-                    ArchifyRowList(data: filteredAndSortedApps.map(ListedApp.init), fills: true) { listed in
+                    AppSizeLegend()
+                    ArchifyRowList(data: shown.map(ListedApp.init), fills: true, isFixed: true) { listed in
                         let app = listed.path
                         BatchAppRow(
                             app: app,
                             totalSize: listed.totalSize,
                             savableSize: listed.savableSize,
-                            breakdown: breakdown(for: app),
+                            breakdown: breakdown(for: scanned[app]),
+                            parts: parts(of: listed, scanned: scanned[app], biggest: biggest),
                             update: batchProcessing.updatedApps.first { $0.path == app },
                             isSelected: batchProcessing.selectedApps.contains(app)
                         ) {
@@ -299,9 +324,14 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var allSelected: Bool {
-        !batchProcessing.appSizes.isEmpty
-            && batchProcessing.selectedApps.count == batchProcessing.appSizes.count
+    private func parts(of app: ListedApp, scanned: ScannedApp?, biggest: Double) -> [Double] {
+        let code = batchProcessing.removesOtherArchitectures ? scanned?.thinSize ?? 0 : 0
+        let compressing = app.savableSize - min(code, app.savableSize)
+        return [app.totalSize - min(app.savableSize, app.totalSize), min(code, app.savableSize), compressing].map { Double($0) / biggest }
+    }
+
+    private func allSelected(_ shown: [(String, UInt64, UInt64)]) -> Bool {
+        !shown.isEmpty && shown.allSatisfy { batchProcessing.selectedApps.contains($0.0) }
     }
 
     private var finderSkipsNotice: some View {
@@ -333,32 +363,31 @@ struct BatchProcessingView: View {
 
             Button("Optimize Again…") {
                 batchProcessing.selectUpdatedApps()
-                openApps = batchProcessing.runningSelectedApps()
-                showProcessingConfirmation = true
+                askToOptimize()
             }
             .buttonStyle(.borderedProminent)
             .disabled(isBusy)
         }
     }
 
-    private var optimizeBar: some View {
-        HStack(spacing: 16) {
+    private func optimizeBar(_ shown: [(String, UInt64, UInt64)]) -> some View {
+        let detail = selectionDetail(shown)
+        return HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(selectionTitle)
                     .font(.headline)
                     .monospacedDigit()
-                Text(selectionDetail)
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .help(selectionDetail)
+                    .help(detail)
             }
 
             Spacer()
 
             Button {
-                openApps = batchProcessing.runningSelectedApps()
-                showProcessingConfirmation = true
+                askToOptimize()
             } label: {
                 Label(
                     batchProcessing.selectedApps.count < 2
@@ -381,6 +410,7 @@ struct BatchProcessingView: View {
             && (
                 !batchProcessing.processedAppSizes.isEmpty
                     || !batchProcessing.failedApps.isEmpty
+                    || !batchProcessing.partialApps.isEmpty
                     || !batchProcessing.notStartedApps.isEmpty
             )
     }
@@ -388,6 +418,9 @@ struct BatchProcessingView: View {
     private var resultsTitle: String {
         if !batchProcessing.notStartedApps.isEmpty {
             return "Optimization canceled"
+        }
+        if savedNothing {
+            return "No space saved"
         }
         if batchProcessing.failedApps.isEmpty {
             return "Saved \(batchProcessing.totalSavedSpace.humanReadableSize())"
@@ -398,13 +431,23 @@ struct BatchProcessingView: View {
         return "Optimization finished with problems"
     }
 
+    /// Every app was optimized and none got smaller.
+    private var savedNothing: Bool {
+        batchProcessing.failedApps.isEmpty && batchProcessing.processedAppSizes.isEmpty
+    }
+
     private var resultsSubtitle: String {
         var parts: [String] = []
+        if savedNothing, !batchProcessing.partialApps.isEmpty {
+            let count = batchProcessing.partialApps.count
+            parts.append("\(count) \(count == 1 ? "app" : "apps") didn't get smaller. "
+                + "Archify can only estimate what compressing saves.")
+        }
         let failed = batchProcessing.failedApps.count
         if failed > 0 {
             parts.append(
                 "\(failed) \(failed == 1 ? "app was" : "apps were") not changed. "
-                    + "Each failed app was left as it was."
+                    + "The reasons are below."
             )
         }
         let notStarted = batchProcessing.notStartedApps.count
@@ -414,11 +457,18 @@ struct BatchProcessingView: View {
                     + "which \(notStarted == 1 ? "is" : "are") unchanged and still selected."
             )
         }
-        if parts.isEmpty {
-            let count = batchProcessing.processedAppSizes.count
-            return "\(count) \(count == 1 ? "app is" : "apps are") smaller: "
-                + "\(batchProcessing.initialTotalSize.humanReadableSize()) → "
-                + "\(batchProcessing.finalTotalSize.humanReadableSize())."
+        let smaller = batchProcessing.processedAppSizes.filter { $0.2 > 0 }.count
+        let same = batchProcessing.processedAppSizes.count - smaller
+        if smaller > 0 {
+            parts.insert(
+                "\(smaller) \(smaller == 1 ? "app is" : "apps are") smaller: "
+                    + "\(batchProcessing.initialTotalSize.humanReadableSize()) → "
+                    + "\(batchProcessing.finalTotalSize.humanReadableSize()).",
+                at: 0
+            )
+        }
+        if same > 0 {
+            parts.append("\(same) had nothing left to save.")
         }
         return parts.joined(separator: " ")
     }
@@ -448,6 +498,13 @@ struct BatchProcessingView: View {
 
                 // A few at most, so a long list never pushes the page out
                 // of the window; the rest are in the details.
+                ForEach(batchProcessing.partialApps.prefix(3), id: \.path) { app in
+                    ArchifyNotice(
+                        title: (app.path as NSString).lastPathComponent,
+                        message: app.reason,
+                        kind: savedNothing ? .info : .warning
+                    )
+                }
                 ForEach(batchProcessing.failedApps.prefix(3), id: \.path) { failure in
                     ArchifyNotice(
                         title: (failure.path as NSString).lastPathComponent,
@@ -491,6 +548,9 @@ struct BatchProcessingView: View {
         if !batchProcessing.notStartedApps.isEmpty {
             return ("stop.circle.fill", .secondary)
         }
+        if savedNothing {
+            return ("equal.circle.fill", .secondary)
+        }
         if batchProcessing.failedApps.isEmpty {
             return ("checkmark.circle.fill", .green)
         }
@@ -525,15 +585,21 @@ struct BatchProcessingView: View {
     }
 
     /// Where the savings come from.
-    private func breakdown(for app: String) -> String? {
-        guard let scanned = batchProcessing.scanned(app) else { return nil }
+    private func breakdown(for scanned: ScannedApp?) -> String? {
+        guard let scanned else { return nil }
         var parts: [String] = []
         if batchProcessing.removesOtherArchitectures, scanned.thinSize > 0 {
             parts.append("\(scanned.thinSize.humanReadableSize()) of code for other Macs")
         }
-        if batchProcessing.compressesFiles,
-           scanned.compressSize >= UniversalApps.smallestCompressionSavings {
-            parts.append("about \(scanned.compressSize.humanReadableSize()) by compressing")
+        let compressSavings = batchProcessing.compressSavings(of: scanned)
+        if compressSavings >= UniversalApps.smallestCompressionSavings {
+            parts.append("about \(compressSavings.humanReadableSize()) by compressing")
+        }
+        if batchProcessing.removesOtherArchitectures, scanned.needsAllCode {
+            parts.append("keeps its code for other Macs, which part of it needs")
+        }
+        if batchProcessing.removesOtherArchitectures, scanned.sharesStorage {
+            parts.append("keeps code it shares with a copy of the app")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -550,10 +616,10 @@ struct BatchProcessingView: View {
         }
     }
 
-    private var selectedSystemAppCount: Int {
-        batchProcessing.selectedApps.filter {
+    private var hasSelectedSystemApp: Bool {
+        batchProcessing.selectedApps.contains {
             URL(fileURLWithPath: $0).path.hasPrefix("/Applications/")
-        }.count
+        }
     }
 
     private var selectionTitle: String {
@@ -563,23 +629,31 @@ struct BatchProcessingView: View {
         return "Saves about \(selectedPotentialSavings.humanReadableSize())"
     }
 
-    private var selectionDetail: String {
+    private func selectionDetail(_ shown: [(String, UInt64, UInt64)]) -> String {
         guard !batchProcessing.selectedApps.isEmpty else {
             return "Click apps in the list to select them."
         }
         let count = batchProcessing.selectedApps.count
         var detail = "\(count) \(count == 1 ? "app" : "apps") selected."
-        if selectedSystemAppCount > 0 {
+        let hiddenSelectedCount = batchProcessing.selectedApps.subtracting(shown.map(\.0)).count
+        if hiddenSelectedCount > 0 {
+            detail += " \(hiddenSelectedCount) of them \(hiddenSelectedCount == 1 ? "isn't" : "aren't") shown now."
+        }
+        if hasSelectedSystemApp {
             detail += " Apps in /Applications need your password or Touch ID."
         }
         return detail
     }
 
-    private var openSelectedAppCount: Int {
-        RunningApplications.runningAppPaths(
-            in: Array(batchProcessing.selectedApps)
-        ).count
+    /// What is confirmed is what runs, even if apps from Finder change the
+    /// selection while the question is open.
+    private func askToOptimize() {
+        asked = batchProcessing.plannedRun()
+        openApps = RunningApplications.running(in: askedPaths)
+        showProcessingConfirmation = asked != nil
     }
+
+    private var askedPaths: [String] { asked?.paths ?? [] }
 
     private var processingConfirmationMessage: String {
         var message = ""
@@ -591,10 +665,10 @@ struct BatchProcessingView: View {
                 + "Changing an app while it runs can make it misbehave until it's reopened. "
                 + "Archify asks each app to quit, as the Quit menu item would, so you can still save your work.\n\n"
         }
-        message += "This modifies the selected apps in place."
+        message += "This changes the apps themselves. To undo it, reinstall the app."
 
-        if selectedSystemAppCount > 0 {
-            message += " Changes to apps in /Applications require an administrator password."
+        if askedPaths.contains(where: { $0.hasPrefix("/Applications/") }) {
+            message += " Apps in /Applications need an administrator password."
         }
 
         return message
@@ -635,6 +709,9 @@ private struct BatchAppRow: View {
     let totalSize: UInt64
     let savableSize: UInt64
     var breakdown: String?
+    /// What stays, the code for other Macs, and what compressing saves,
+    /// as shares of the biggest app listed.
+    let parts: [Double]
     var update: OptimizationHistory.Update?
     let isSelected: Bool
     let action: () -> Void
@@ -665,38 +742,50 @@ private struct BatchAppRow: View {
                                 )
                         }
                     }
-                    if let breakdown {
-                        Text(breakdown)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    GeometryReader { geometry in
+                        HStack(spacing: 2) {
+                            ForEach(parts.indices, id: \.self) { index in
+                                if parts[index] > 0 {
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(AppSizeLegend.colors[index])
+                                        .frame(width: max(geometry.size.width * parts[index] - 2, 3))
+                                }
+                            }
+                        }
                     }
+                    .frame(height: 7)
+                    .padding(.top, 3)
                 }
-                .help(app)
+                .help(breakdown.map { "\($0)\n\(app)" } ?? app)
 
-                Spacer()
+                Spacer(minLength: 20)
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(savableSize.humanReadableSize())
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.green)
                         .monospacedDigit()
                     Text("of \(totalSize.humanReadableSize())")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
+                .frame(width: 84, alignment: .trailing)
             }
             .contentShape(Rectangle())
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(
-            "\(isSelected ? "Selected" : "Not selected"), "
-                + "\((app as NSString).lastPathComponent), "
-                + (update.map { "\(Self.updateLabel($0)), " } ?? "")
-                + "\(savableSize.humanReadableSize()) potential savings"
-        )
+        .accessibilityLabel(spokenLabel)
+        // What the bar shows, and which of two apps with one name this is.
+        .accessibilityValue(breakdown ?? "")
+        .accessibilityHint(app)
+    }
+
+    private var spokenLabel: String {
+        var words = [isSelected ? "Selected" : "Not selected", (app as NSString).lastPathComponent]
+        if let update { words.append(Self.updateLabel(update)) }
+        words.append("\(savableSize.humanReadableSize()) potential savings of \(totalSize.humanReadableSize())")
+        return words.joined(separator: ", ")
     }
 
     /// "Updated 1.2 → 1.3", or just "Updated" when the version is unknown
@@ -712,6 +801,27 @@ private struct BatchAppRow: View {
     }
 }
 
+/// What the colors of an app's bar mean.
+private struct AppSizeLegend: View {
+    static let colors = [Color(hex: 0x64748F), ArchifyTone.blue.left, Color(hex: 0x6CCBFA)]
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ForEach(Array(["Stays", "Code for other Macs", "Saved by compressing"].enumerated()), id: \.offset) { index, title in
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Self.colors[index])
+                        .frame(width: 10, height: 10)
+                    Text(title)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
 struct BatchProcessingView_Previews: PreviewProvider {
     static var previews: some View {
         let batchProcessing = BatchProcessing()
@@ -719,7 +829,7 @@ struct BatchProcessingView_Previews: PreviewProvider {
             ("/Applications/Sample.app", 1_000_000_000, 200_000_000),
             ("/Applications/Another.app", 2_000_000_000, 500_000_000)
         ]
-        return BatchProcessingView()
+        return BatchProcessingView {}
             .environmentObject(batchProcessing)
     }
 }

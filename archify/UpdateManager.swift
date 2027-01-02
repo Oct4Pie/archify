@@ -106,14 +106,15 @@ struct UpdateSettingsView: View {
     @ObservedObject var updateManager: UpdateManager
     @AppStorage(UpdatedAppsCheck.enabledKey) private var checksOptimizedApps = true
     @AppStorage(UpdatedAppsCheck.optimizesKey) private var optimizesUpdatedApps = false
+    @State private var isForgetting = false
+    @State private var hasNoOptimizedApps = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Updates",
-                    subtitle: "Keep Archify current while staying in control of what gets installed.",
-                    systemImage: "arrow.triangle.2.circlepath"
+                    subtitle: "Keep Archify current while staying in control of what gets installed."
                 )
 
                 ArchifyCard(
@@ -156,7 +157,7 @@ struct UpdateSettingsView: View {
                             "Tell me when optimized apps have updated",
                             isOn: $checksOptimizedApps
                         )
-                        Text("Archify checks the apps you optimized each time it opens. It doesn't go online or run in the background.")
+                        Text("When Archify opens, it checks the apps you optimized on this Mac.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -171,6 +172,27 @@ struct UpdateSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("For this, Archify notes which apps you optimized and their versions, only on this Mac.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Forget…") { isForgetting = true }
+                                .disabled(hasNoOptimizedApps)
+                        }
+                        .padding(.top, 6)
+                        .confirmationDialog("Forget which apps you optimized?", isPresented: $isForgetting, titleVisibility: .visible) {
+                            Button("Forget", role: .destructive) {
+                                OptimizationHistory().forgetAll()
+                                hasNoOptimizedApps = true
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("The apps stay as they are. Archify no longer tells you when one of them has updated.")
+                        }
+                        .onAppear { hasNoOptimizedApps = OptimizationHistory().isEmpty }
                     }
                 }
             }
@@ -210,13 +232,12 @@ struct HelperSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ArchifyPageHeader(
                     title: "Archify Helper",
-                    subtitle: "A small administrator component handles only the protected app changes that macOS does not allow Archify to make directly.",
-                    systemImage: "lock.shield"
+                    subtitle: "The helper can change apps in /Applications and move files they installed in /Library to the Trash."
                 )
 
                 ArchifyCard(
                     title: "Status",
-                    subtitle: "Only protected changes inside /Applications need administrator access.",
+                    subtitle: "Changes through the helper need administrator approval.",
                     systemImage: "heart.text.square"
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -257,7 +278,7 @@ struct HelperSettingsView: View {
                         } else if status == .notSetUp {
                             Divider()
                             HStack {
-                                Text("Set it up now so optimizing apps in /Applications doesn't stop to ask later.")
+                                Text("You can set up the helper now. macOS may still ask for your password when you change an app.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -281,7 +302,7 @@ struct HelperSettingsView: View {
                         title: "Full Disk Access",
                         subtitle: "macOS protects notarized apps you've opened from changes by other software. "
                             + "To optimize those apps, turn on \(HelperToolManager.appDisplayName) in Full Disk Access. "
-                            + "Archify asks only when macOS blocks a change, and uses it only on the apps you select.",
+                            + "Archify changes only what you select. With this access, its scans can also read folders macOS protects, such as other apps' data.",
                         systemImage: "hand.raised"
                     ) {
                         HStack {
@@ -430,14 +451,15 @@ struct AboutSettingsView: View {
         VStack(spacing: 18) {
             Spacer()
 
-            Image(systemName: "shippingbox.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.tint)
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+                .accessibilityHidden(true)
 
             VStack(spacing: 5) {
                 Text("Archify")
                     .font(.title.weight(.semibold))
-                Text("Simple macOS app optimization")
+                Text("Finds space on your Mac, clears what you choose, and makes apps smaller.")
                     .foregroundStyle(.secondary)
             }
 
@@ -452,13 +474,9 @@ struct AboutSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text(
-                "Inspect first, change only what you choose, and keep the original untouched when using Optimize a Copy."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 430)
+            Text("Free and open source, with no account, ads or analytics.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
 
             Spacer()
         }
@@ -537,7 +555,8 @@ struct HelperAccessSheet: View {
     @ObservedObject var access: HelperAccess
 
     /// Approval in Login Items is detected automatically; Full Disk Access
-    /// has no status API, so that path offers Try Again instead.
+    /// has no status API, so that path offers Try Again instead, if there is
+    /// something to try again.
     private let approvalPoll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -583,7 +602,7 @@ struct HelperAccessSheet: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Waiting for approval… Archify continues automatically.")
+                    Text(access.canRetry ? "Waiting for approval… Archify continues automatically." : "Waiting for approval…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -653,11 +672,11 @@ struct HelperAccessSheet: View {
     private var intro: String {
         switch issue {
         case .needsApproval:
-            return "Archify uses a small helper to change apps in /Applications. macOS asks you to allow it once."
+            return "Archify uses a helper to change apps in /Applications and move files they installed in /Library to the Trash."
         case .fullDiskAccessNeeded:
             return "macOS protects notarized apps you've opened from changes by other software. "
-                + "To thin them or remove their languages, Archify needs Full Disk Access. "
-                + "It uses it only on the apps you select. Nothing was changed."
+                + "To optimize them, remove their languages or uninstall them, Archify needs Full Disk Access. "
+                + "Check the results to see what changed. With this access, scans can also read folders macOS protects, such as other apps' data."
         case .unavailable(let message):
             return message
         }
@@ -669,7 +688,9 @@ struct HelperAccessSheet: View {
             return [
                 "Click Open Login Items.",
                 "Under Allow in the Background, turn on archify.",
-                "Come back here. Archify continues on its own."
+                access.canRetry
+                    ? "Come back here. Archify continues on its own."
+                    : "Come back here and try again."
             ]
         case .fullDiskAccessNeeded:
             let name = HelperToolManager.appDisplayName
@@ -677,7 +698,7 @@ struct HelperAccessSheet: View {
                 "Click Open Full Disk Access.",
                 "Turn on \(name). If it isn’t listed, click + below the list and choose \(name) in Applications.",
                 "If macOS offers to quit and reopen \(name), choose Later.",
-                "Come back here and click Try Again."
+                access.canRetry ? "Come back here and click Try Again." : "Come back here, close this, and do it again."
             ]
         case .unavailable:
             return []

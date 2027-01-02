@@ -3,9 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>Archify looks for installers on the Desktop that you no longer need.</string>
+	<string>Archify reads what is here to show what uses space, and to find duplicates, old installers, and files it can make smaller.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Archify looks for installers in Downloads that you no longer need.</string>
+	<string>Archify reads what is here to show what uses space, and to find duplicates, old installers, and files it can make smaller.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Archify reads what is here to show what uses space, and to find duplicates and files it can make smaller.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Archify reads what is here to show what uses space, and to find duplicates and files it can make smaller.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Archify reads what is here to show what uses space, and to find duplicates and files it can make smaller.</string>
 	<key>NSServices</key>
 	<array>
 		<dict>

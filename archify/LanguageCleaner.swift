@@ -20,6 +20,9 @@ struct AppLanguage: Identifiable {
     var folderSizes: [String: UInt64]
     /// Language keys the app or the user needs; never removed.
     var protectedLanguages: Set<String>
+    /// What the app was when it was scanned.
+    var revision: AppRevision?
+    var folderIdentities: [String: FileSystemIdentity] = [:]
 
     var languages: [String] { languagePaths.keys.sorted() }
 
@@ -39,12 +42,20 @@ struct LanguageSummary: Identifiable {
 }
 
 final class LanguageCleaner: ObservableObject {
-    private struct RemovalItem {
+    /// What one app loses, fixed when the person confirms it.
+    private struct Removal {
+        struct Folder {
+            let language: String
+            let identity: FileSystemIdentity?
+            let path: String
+            let size: UInt64
+        }
+
         let appID: UUID
         let appPath: String
-        let language: String
-        let path: String
-        let size: UInt64
+        let revision: AppRevision?
+        let folders: [Folder]
+        var size: UInt64 { folders.reduce(0) { $0 + $1.size } }
     }
 
     @Published private(set) var apps: [AppLanguage] = []
@@ -81,7 +92,8 @@ final class LanguageCleaner: ObservableObject {
         var appCounts: [String: Int] = [:]
         var sizes: [String: UInt64] = [:]
         for app in apps {
-            for language in app.languages where !isProtected(language, in: app) {
+            // Removing an empty one frees nothing, so it stays.
+            for language in app.languages where !isProtected(language, in: app) && app.size(of: language) > 0 {
                 appCounts[language, default: 0] += 1
                 sizes[language, default: 0] += app.size(of: language)
             }
@@ -136,7 +148,7 @@ final class LanguageCleaner: ObservableObject {
         apps.filter { removableSize(in: $0) > 0 }.count
     }
 
-    var selectedFolderCount: Int { selectedRemovalItems().count }
+    var selectedFolderCount: Int { selectedRemovals().reduce(0) { $0 + $1.folders.count } }
 
     func isProtected(_ language: String, in app: AppLanguage) -> Bool {
         isUserLanguage(language) || app.protectedLanguages.contains(language)
@@ -158,20 +170,20 @@ final class LanguageCleaner: ObservableObject {
         }
     }
 
-    func selectAllLanguages() {
-        selectedLanguages = Set(languageSummaries.map(\.key))
+    /// Changes only these, so a search never selects what it hides.
+    func setSelected(_ languages: [String], _ isSelected: Bool) {
+        if isSelected { selectedLanguages.formUnion(languages) } else { selectedLanguages.subtract(languages) }
     }
 
-    func clearLanguages() {
-        selectedLanguages.removeAll()
+    func setIncluded(_ apps: [UUID], _ isIncluded: Bool) {
+        if isIncluded { excludedApps.subtract(apps) } else { excludedApps.formUnion(apps) }
     }
 
-    func includeAllApps() {
-        excludedApps.removeAll()
-    }
-
-    func excludeAllApps() {
-        excludedApps = Set(affectedApps.map(\.id))
+    /// The names of the apps that would change now.
+    var selectedAppNames: [String] {
+        apps.filter { removableSize(in: $0) > 0 }
+            .map { URL(fileURLWithPath: $0.appName).deletingPathExtension().lastPathComponent }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     func toggleApp(_ id: UUID) {
@@ -203,10 +215,12 @@ final class LanguageCleaner: ObservableObject {
     /// Asks the open apps to quit, then removes. Apps that stay open (for
     /// example with unsaved work) are skipped, not changed.
     func quitAppsThenRemove(_ runningApps: [NSRunningApplication]) {
+        guard !isBusy else { return }
+        let removals = selectedRemovals()
         isQuittingApps = true
         RunningApplications.quit(runningApps) { [weak self] in
             self?.isQuittingApps = false
-            self?.removeSelected()
+            self?.remove(removals)
         }
     }
 
@@ -228,7 +242,7 @@ final class LanguageCleaner: ObservableObject {
     // MARK: - Scanning
 
     func scanForAppsAndLanguages() {
-        guard !isScanning, !isRemoving else { return }
+        guard !isBusy else { return }
         isScanning = true
         scanWasStopped = false
         control.begin()
@@ -237,6 +251,8 @@ final class LanguageCleaner: ObservableObject {
         selectedLanguages.removeAll()
         excludedApps.removeAll()
         lastRemoval = nil
+        notStartedCount = 0
+        removedFilesLog = ""
         removalFailures = []
 
         let excludedIdentifiers = Exclusions.shared.appIdentifiers
@@ -302,32 +318,46 @@ final class LanguageCleaner: ObservableObject {
         }
     }
 
-    private func scanApp(_ appPath: String) -> AppLanguage? {
+    private func scanApp(_ appPath: String, measures: Bool = true) -> AppLanguage? {
+        // First, so an update in the middle of this shows.
+        let revision = AppRevision(path: appPath)
         let folders = languageDiscovery.languageResources(inApplication: appPath)
         guard !folders.isEmpty else { return nil }
 
+        let preferredLanguageCodes = LanguageProtection.preferredLanguageCodes()
+        let kept = LanguageProtection.protectedFolders(
+            folders.values.flatMap { $0 }, inApplication: appPath, preferredLanguageCodes: preferredLanguageCodes
+        )
+        let protectedLanguages = LanguageProtection.protectedLanguages(
+            folders.keys.map(LanguageProtection.languageKey),
+            developmentLanguageCode: LanguageProtection.developmentLanguageCode(inApplication: appPath),
+            preferredLanguageCodes: preferredLanguageCodes
+        )
         var languagePaths: [String: [String]] = [:]
         var folderSizes: [String: UInt64] = [:]
+        var identities: [String: FileSystemIdentity] = [:]
         for (folderName, paths) in folders {
             let key = LanguageProtection.languageKey(folderName)
+            // Folders only a part of the app needs aren't offered. A
+            // language the whole app needs is still listed as kept.
+            let isKept = isUserLanguage(key) || protectedLanguages.contains(key)
+            let paths = isKept ? paths : paths.filter { !kept.contains($0) }
+            guard !paths.isEmpty else { continue }
             languagePaths[key, default: []].append(contentsOf: paths)
             for path in paths {
-                folderSizes[path] = allocatedSize(ofDirectory: path)
+                identities[path] = FileSystemUtilities.identity(atPath: path, requireDirectory: true)
+                if measures { folderSizes[path] = allocatedSize(ofDirectory: path) }
             }
         }
 
-        let languages = Array(languagePaths.keys)
         return AppLanguage(
             appName: URL(fileURLWithPath: appPath).lastPathComponent,
             appPath: appPath,
             languagePaths: languagePaths.mapValues { $0.sorted() },
             folderSizes: folderSizes,
-            protectedLanguages: LanguageProtection.protectedLanguages(
-                languages,
-                developmentLanguageCode: LanguageProtection
-                    .developmentLanguageCode(inApplication: appPath),
-                preferredLanguageCodes: preferredLanguageCodes
-            )
+            protectedLanguages: protectedLanguages,
+            revision: revision,
+            folderIdentities: identities
         )
     }
 
@@ -355,19 +385,21 @@ final class LanguageCleaner: ObservableObject {
 
     // MARK: - Removal
 
-    func removeSelected() {
-        let removalItems = selectedRemovalItems()
-        guard !removalItems.isEmpty, !isRemoving else { return }
+    private var isBusy: Bool { isScanning || isRemoving || isQuittingApps }
+
+    func removeSelected() { remove(selectedRemovals()) }
+
+    /// Removes exactly this, whatever is selected by the time it starts.
+    private func remove(_ removals: [Removal]) {
+        guard !removals.isEmpty, !isBusy else { return }
 
         // Apps under /Applications go through Archify Helper. If it still
         // needs setting up, show how and resume this removal afterwards.
-        let needsPrivilegedHelper = removalItems.contains {
-            applicationDiscovery.isWithinRoot($0.path, rootPath: "/Applications")
+        let needsPrivilegedHelper = removals.contains {
+            applicationDiscovery.isWithinRoot($0.appPath, rootPath: "/Applications")
         }
         if needsPrivilegedHelper,
-           !HelperAccess.shared.ensureReady(retry: { [weak self] in
-               self?.removeSelected()
-           }) {
+           !HelperAccess.shared.ensureReady(retry: { [weak self] in self?.remove(removals) }) {
             return
         }
 
@@ -378,115 +410,121 @@ final class LanguageCleaner: ObservableObject {
         lastRemoval = nil
         notStartedCount = 0
         control.begin()
-        removeNext(removalItems, index: 0, removedFiles: [], freedBytes: 0)
+        removeNext(removals, index: 0, removedFiles: [], freedBytes: 0)
     }
 
-    private func selectedRemovalItems() -> [RemovalItem] {
-        var items: [RemovalItem] = []
-        for app in apps where !excludedApps.contains(app.id) {
-            for language in app.languages
-            where selectedLanguages.contains(language) && !isProtected(language, in: app) {
-                for path in app.languagePaths[language] ?? [] {
-                    items.append(
-                        RemovalItem(
-                            appID: app.id,
-                            appPath: app.appPath,
-                            language: language,
-                            path: path,
-                            size: app.folderSizes[path] ?? 0
-                        )
-                    )
-                }
+    private func selectedRemovals() -> [Removal] {
+        apps.filter { !excludedApps.contains($0.id) }
+            .compactMap { app in
+                let folders = app.languages
+                    .filter { selectedLanguages.contains($0) && !isProtected($0, in: app) }
+                    .flatMap { language in
+                        // Only what the list and the question count.
+                        (app.languagePaths[language] ?? []).map {
+                            Removal.Folder(language: language, identity: app.folderIdentities[$0], path: $0, size: app.folderSizes[$0] ?? 0)
+                        }.filter { $0.size > 0 }
+                    }
+                return folders.isEmpty ? nil : Removal(
+                    appID: app.id, appPath: app.appPath, revision: app.revision, folders: folders.sorted { $0.path < $1.path }
+                )
             }
+            .sorted { $0.appPath < $1.appPath }
+    }
+
+    /// Why the app has to stay as it is, or nil. Looks up again what it
+    /// needs, as it may have been updated, or excluded in Settings, since.
+    private func refusal(for removal: Removal, excluded: Set<String>) -> String? {
+        if Exclusions.isExcluded(applicationAt: removal.appPath, in: excluded) { return "You left this app out in Settings." }
+        guard let revision = removal.revision, let app = scanApp(removal.appPath, measures: false), app.revision == revision else {
+            return SecureDirectoryRemover.appChangedMessage
         }
-        return items.sorted {
-            $0.appPath == $1.appPath ? $0.path < $1.path : $0.appPath < $1.appPath
-        }
+        let removable = Set(app.languagePaths.filter { !isProtected($0.key, in: app) }.values.joined())
+        return removal.folders.allSatisfy {
+            $0.identity != nil && app.folderIdentities[$0.path] == $0.identity && removable.contains($0.path)
+        } ? nil : SecureDirectoryRemover.appChangedMessage
     }
 
     private func removeNext(
-        _ items: [RemovalItem],
+        _ removals: [Removal],
         index: Int,
         removedFiles: [String],
         freedBytes: UInt64
     ) {
-        guard index < items.count else {
-            finishRemoval(removedFiles: removedFiles, freedBytes: freedBytes)
+        guard index < removals.count else {
+            finishRemoval(removals, removedFiles: removedFiles, freedBytes: freedBytes)
             return
         }
 
-        // Pause holds the removal here; Cancel ends it before this folder.
+        // Pause holds the removal here; Cancel ends it before this app. The
+        // app in progress always finishes.
         control.proceed({
-            self.removeItem(
+            self.removeFolders(
                 at: index,
-                of: items,
+                of: removals,
                 removedFiles: removedFiles,
                 freedBytes: freedBytes
             )
         }, orStop: {
-            self.notStartedCount = items.count - index
-            self.removedFilesLog += "Canceled. \(items.count - index) folders were not started and are unchanged.\n"
-            self.finishRemoval(removedFiles: removedFiles, freedBytes: freedBytes)
+            let left = removals[index...].reduce(0) { $0 + $1.folders.count }
+            self.notStartedCount = left
+            self.removedFilesLog += "Canceled. \(left) \(left == 1 ? "folder was" : "folders were") left unchanged.\n"
+            self.finishRemoval(removals, removedFiles: removedFiles, freedBytes: freedBytes)
         })
     }
 
-    private func removeItem(
+    private func removeFolders(
         at index: Int,
-        of items: [RemovalItem],
+        of removals: [Removal],
         removedFiles: [String],
         freedBytes: UInt64
     ) {
-        let item = items[index]
-        currentlyRemovingFile = "\(LanguageProtection.displayName(forKey: item.language)) · "
-            + URL(fileURLWithPath: item.appPath).deletingPathExtension().lastPathComponent
+        let removal = removals[index]
+        currentlyRemovingFile = URL(fileURLWithPath: removal.appPath).deletingPathExtension().lastPathComponent
+        let excluded = Exclusions.shared.appIdentifiers
 
-        // An app may have been opened since the removal started; never
-        // change an app while it runs.
-        let remove: (@escaping (Bool, String?) -> Void) -> Void = { completion in
-            if RunningApplications.isRunning(item.appPath) {
-                completion(false, RunningApplications.skippedWhileRunningMessage)
-            } else {
-                self.removeResource(item, completion: completion)
-            }
-        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let finish = { (success: Bool, errorString: String?) in
+                DispatchQueue.main.async {
+                    var removedFiles = removedFiles
+                    var freedBytes = freedBytes
+                    if success {
+                        removal.folders.forEach { self.applySuccessfulRemoval($0, from: removal) }
+                        removedFiles += removal.folders.map(\.path)
+                        freedBytes += removal.size
+                    } else {
+                        let reason = errorString ?? "unknown error"
+                        self.removalFailures.append((removal.appPath, reason))
+                        self.removedFilesLog += "Failed: \(removal.appPath): \(reason)\n"
+                    }
 
-        remove { success, errorString in
-            DispatchQueue.main.async {
-                var removedFiles = removedFiles
-                var freedBytes = freedBytes
-                if success {
-                    self.applySuccessfulRemoval(item)
-                    removedFiles.append(item.path)
-                    freedBytes += item.size
-                } else {
-                    let reason = errorString ?? "unknown error"
-                    self.removalFailures.append((item.path, reason))
-                    self.removedFilesLog += "Failed: \(item.path) — \(reason)\n"
+                    // Canceling the administrator prompt cancels the removal
+                    // rather than asking again for every remaining app.
+                    if errorString == HelperToolManager.authorizationCanceledMessage {
+                        self.control.cancel()
+                    }
+                    self.progress = Double(index + 1) / Double(removals.count)
+                    self.removeNext(removals, index: index + 1, removedFiles: removedFiles, freedBytes: freedBytes)
                 }
-
-                // Canceling the administrator prompt cancels the removal
-                // rather than asking again for every remaining folder.
-                if errorString == HelperToolManager.authorizationCanceledMessage {
-                    self.control.cancel()
-                }
-                self.progress = Double(index + 1) / Double(items.count)
-                self.removeNext(
-                    items,
-                    index: index + 1,
-                    removedFiles: removedFiles,
-                    freedBytes: freedBytes
-                )
             }
+            if let reason = self.refusal(for: removal, excluded: excluded) { return finish(false, reason) }
+            // An app may have been opened since the removal started; never
+            // change an app while it runs.
+            guard !RunningApplications.isRunning(removal.appPath) else {
+                return finish(false, RunningApplications.skippedWhileRunningMessage)
+            }
+            self.removeResources(removal, completion: finish)
         }
     }
 
-    private func removeResource(
-        _ item: RemovalItem,
-        completion: @escaping (Bool, String?) -> Void
-    ) {
-        if applicationDiscovery.isWithinRoot(item.path, rootPath: "/Applications") {
+    private func removeResources(_ removal: Removal, completion: @escaping (Bool, String?) -> Void) {
+        let paths = removal.folders.map(\.path)
+        let identities = removal.folders.compactMap(\.identity)
+        guard identities.count == paths.count, let revision = removal.revision else {
+            return completion(false, SecureDirectoryRemover.appChangedMessage)
+        }
+        if applicationDiscovery.isWithinRoot(removal.appPath, rootPath: "/Applications") {
             HelperToolManager.shared.interactWithHelperTool(
-                command: .removeLanguageResource(path: item.path),
+                command: .removeLanguageResources(paths: paths, application: removal.appPath, revision: revision.includingLanguages(identities)),
                 completion: completion
             )
             return
@@ -495,26 +533,26 @@ final class LanguageCleaner: ObservableObject {
         let userApplicationsRoot = fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Applications", isDirectory: true)
             .path
-        guard applicationDiscovery.isWithinRoot(item.appPath, rootPath: userApplicationsRoot),
-              let validatedPath = languageDiscovery.validatedLanguageResourcePath(
-                item.path,
-                inApplication: item.appPath
-              )
+        let validator = HelperPathValidator(allowedDirectories: [userApplicationsRoot])
+        let targets = paths.compactMap(validator.languageResourceTarget)
+        guard applicationDiscovery.isWithinRoot(removal.appPath, rootPath: userApplicationsRoot),
+              targets.count == paths.count,
+              paths.allSatisfy({ languageDiscovery.validatedLanguageResourcePath($0, inApplication: removal.appPath) != nil })
         else {
             completion(false, "Language resource is outside a supported application bundle.")
             return
         }
-
-        do {
-            try fileManager.removeItem(atPath: validatedPath)
-            completion(true, nil)
-        } catch {
-            completion(false, error.localizedDescription)
+        guard targets.map(\.identity) == identities else {
+            return completion(false, SecureDirectoryRemover.appChangedMessage)
         }
+        let folder = (removal.appPath as NSString).deletingLastPathComponent
+        let error = SecureDirectoryRemover(staging: URL(fileURLWithPath: folder, isDirectory: true), registry: .shared)
+            .remove(targets, fromApplication: removal.appPath) { AppRevision(path: removal.appPath) == revision }
+        completion(error == nil, error)
     }
 
-    private func applySuccessfulRemoval(_ item: RemovalItem) {
-        guard let appIndex = apps.firstIndex(where: { $0.id == item.appID }) else {
+    private func applySuccessfulRemoval(_ item: Removal.Folder, from removal: Removal) {
+        guard let appIndex = apps.firstIndex(where: { $0.id == removal.appID }) else {
             return
         }
         apps[appIndex].languagePaths[item.language]?.removeAll { $0 == item.path }
@@ -527,10 +565,10 @@ final class LanguageCleaner: ObservableObject {
         }
     }
 
-    private func finishRemoval(removedFiles: [String], freedBytes: UInt64) {
-        // Keep the selection only for languages that still have folders,
-        // so retrying removes exactly what failed.
-        selectedLanguages.formIntersection(Set(apps.flatMap(\.languages)))
+    private func finishRemoval(_ removals: [Removal], removedFiles: [String], freedBytes: UInt64) {
+        // Keep the selection only for languages that are still listed, so
+        // retrying removes exactly what failed.
+        selectedLanguages.formIntersection(languageSummaries.map(\.key))
         isRemoving = false
         control.finish()
         progress = 1
@@ -547,8 +585,9 @@ final class LanguageCleaner: ObservableObject {
         if removalFailures.contains(where: {
             HelperToolManager.isProtectedAppRefusal($0.reason)
         }) {
+            let refused = Set(removalFailures.filter { HelperToolManager.isProtectedAppRefusal($0.reason) }.map(\.path))
             HelperAccess.shared.present(.fullDiskAccessNeeded) { [weak self] in
-                self?.removeSelected()
+                self?.remove(removals.filter { refused.contains($0.appPath) })
             }
         }
     }

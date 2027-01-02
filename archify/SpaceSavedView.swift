@@ -43,6 +43,7 @@ struct SpaceSavedFooter: View {
 }
 
 private struct SpaceSavedDetails: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var spaceSaved: SpaceSaved
     @State private var isConfirmingReset = false
 
@@ -59,14 +60,16 @@ private struct SpaceSavedDetails: View {
             VStack(spacing: 6) {
                 row("Code for other Macs", spaceSaved.total(.optimizedApps))
                 row("Languages", spaceSaved.total(.languages))
-                row("Compression", spaceSaved.total(.compressedApps))
+                row("Compressed apps", spaceSaved.total(.compressedApps))
+                row("Merged duplicates", spaceSaved.total(.mergedDuplicates))
+                row("Compressed folders", spaceSaved.total(.compressedFolders))
                 Divider()
-                row("Saved", spaceSaved.saved, emphasized: true)
+                row("Estimated savings", spaceSaved.saved, emphasized: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 row("Moved to the Trash", spaceSaved.total(.movedToTrash))
-                Text("Apps, leftovers, and installers still use space until you empty the Trash, so they aren't counted as saved.")
+                Text("These are estimates. Files that share space save less. Items in the Trash don't count as saved.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -106,7 +109,7 @@ private struct SpaceSavedDetails: View {
             Text(FootprintFormat.size(bytes))
                 .font(emphasized ? .subheadline.weight(.semibold) : .subheadline)
                 .monospacedDigit()
-                .foregroundStyle(emphasized ? Color.green : Color.primary)
+                .foregroundStyle(emphasized ? (scheme == .dark ? Color.green : Color(hex: 0x006033)) : Color.primary)
         }
     }
 }

@@ -300,14 +300,44 @@ final class ArchitectureUtilitiesTests: XCTestCase {
         )
     }
 
-    func testPreferredSliceFallsBackToIntelForAppleSiliconTarget() {
-        XCTAssertEqual(
-            ArchitectureUtilities.preferredSlice(
-                from: ["i386", "x86_64"],
-                targetArchitecture: "arm64"
-            ),
-            "x86_64"
-        )
+    func testNeverPicksCodeForTheOtherKindOfMac() {
+        XCTAssertNil(ArchitectureUtilities.preferredSlice(from: ["i386", "x86_64"], targetArchitecture: "arm64"))
+        XCTAssertNil(ArchitectureUtilities.preferredSlice(from: ["arm64", "arm64e"], targetArchitecture: "x86_64"))
+    }
+
+    func testAnAppKeepsOneKindOfCodeThroughout() {
+        func kept(_ programs: [[String]], _ target: String = "arm64", loads: [[String]] = []) -> String? {
+            ArchitectureUtilities.keptArchitecture(
+                for: programs.map { .init(isProgram: true, architectures: $0) } + loads.map { .init(isProgram: false, architectures: $0) },
+                target: target
+            )
+        }
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["arm64"]]), "arm64")
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["arm64"]], "x86_64"), nil)
+        // Every program needs Intel code, so its libraries do as well.
+        XCTAssertEqual(kept([["x86_64"], ["i386", "x86_64"]]), "x86_64")
+        // One program needs it, and shares the libraries of the others.
+        XCTAssertNil(kept([["arm64", "x86_64"], ["x86_64"]]))
+        // Nothing runs i386 code any more.
+        XCTAssertEqual(kept([["arm64", "x86_64"], ["i386"]]), "arm64")
+        XCTAssertEqual(kept([]), "arm64")
+        // An Intel plug-in runs with Rosetta, and needs the Intel code of
+        // the app it is in.
+        XCTAssertNil(kept([["arm64", "x86_64"]], loads: [["x86_64"], ["arm64", "x86_64"]]))
+        XCTAssertNil(kept([["arm64", "x86_64"]], "x86_64", loads: [["arm64"]]))
+        XCTAssertNil(kept([["x86_64"]], loads: [["arm64"]]))
+        XCTAssertEqual(kept([["x86_64"]], loads: [["arm64", "x86_64"]]), "x86_64")
+        XCTAssertEqual(kept([["arm64", "x86_64"]], loads: [["i386"], ["arm64"]]), "arm64")
+        XCTAssertEqual(kept([], loads: [["x86_64"]]), "x86_64")
+        // Programs and libraries can't mix the two Apple silicon kinds.
+        XCTAssertEqual(kept([["arm64e", "x86_64"], ["arm64e"]]), "arm64e")
+        XCTAssertNil(kept([["arm64e", "x86_64"], ["arm64", "x86_64"]]))
+        XCTAssertEqual(kept([["arm64e", "arm64", "x86_64"], ["arm64", "x86_64"]]), "arm64")
+        // Nor can a program load a library that lacks what it keeps.
+        XCTAssertNil(kept([["x86_64", "arm64", "arm64e"]], loads: [["x86_64", "arm64e"]]))
+        XCTAssertNil(kept([["x86_64", "arm64"]], "x86_64", loads: [["x86_64h", "arm64"]]))
+        XCTAssertEqual(kept([["x86_64h", "arm64"]], "x86_64", loads: [["x86_64", "arm64"]]), "x86_64h")
+        XCTAssertEqual(kept([["x86_64", "arm64e"]], loads: [["x86_64", "arm64", "arm64e"]]), "arm64e")
     }
 
     func testPreferredSliceRejectsSingleArchitectureAndUnsupportedFallbacks() {
@@ -351,7 +381,7 @@ final class ArchitectureUtilitiesTests: XCTestCase {
         XCTAssertEqual(
             ArchitectureUtilities.removableSize(
                 architectureSizes: ["i386": 40, "x86_64": 100],
-                targetArchitecture: "arm64"
+                targetArchitecture: "x86_64"
             ),
             40
         )
@@ -525,7 +555,7 @@ final class OptimizationHistoryTests: XCTestCase {
         sandboxURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("archify-history-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: sandboxURL, withIntermediateDirectories: true)
-        suiteName = "archify-history-tests-\(UUID().uuidString)"
+        suiteName = UserDefaults.testSuiteName()
         defaults = UserDefaults(suiteName: suiteName)
     }
 
@@ -534,14 +564,15 @@ final class OptimizationHistoryTests: XCTestCase {
         try? FileManager.default.removeItem(at: sandboxURL)
     }
 
-    private func makeApp(_ name: String, bundleID: String, version: String) throws -> String {
+    private func makeApp(_ name: String, bundleID: String, version: String, build: String? = nil) throws -> String {
         let contents = sandboxURL.appendingPathComponent("\(name).app/Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         try PropertyListSerialization.data(
             fromPropertyList: [
                 "CFBundleIdentifier": bundleID,
-                "CFBundleShortVersionString": version
-            ],
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": build
+            ].compactMapValues { $0 },
             format: .xml,
             options: 0
         ).write(to: contents.appendingPathComponent("Info.plist"))
@@ -566,6 +597,46 @@ final class OptimizationHistoryTests: XCTestCase {
         )
         // Not in the scan means it has nothing to remove: not reported.
         XCTAssertEqual(history.updates(among: [other]), [])
+    }
+
+    func testAnUpdateThatChangesOnlyTheBuildIsReported() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let path = try makeApp("App", bundleID: "com.example.app", version: "3.0", build: "10")
+        history.record(path)
+        XCTAssertEqual(history.updates(among: [path]), [])
+        _ = try makeApp("App", bundleID: "com.example.app", version: "3.0", build: "11")
+        XCTAssertEqual(history.updates(among: [path]), [.init(path: path, previousVersion: "3.0 (10)", currentVersion: "3.0 (11)")])
+
+        // Records of Archify 1.7 don't have the build.
+        defaults.set([path: ["bundleID": "com.example.app", "version": "3.0"]], forKey: "OptimizedApps")
+        XCTAssertEqual(history.updates(among: [path]), [])
+    }
+
+    func testForgettingWhileOthersReadKeepsNothing() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let kept = try makeApp("Kept", bundleID: "com.example.kept", version: "1.0")
+        let removed = try makeApp("Removed", bundleID: "com.example.removed", version: "1.0")
+        for _ in 0..<20 {
+            _ = try makeApp("Removed", bundleID: "com.example.removed", version: "1.0")
+            [kept, removed].forEach(history.record)
+            try FileManager.default.removeItem(atPath: removed)
+            DispatchQueue.concurrentPerform(iterations: 4) { index in
+                if index == 0 { history.forgetAll() } else { _ = history.optimizedApps() }
+            }
+            XCTAssertTrue(history.isEmpty)
+        }
+    }
+
+    func testAnEmptyIdentifierCannotMatchAnAutomaticUpdate() throws {
+        let history = OptimizationHistory(defaults: defaults)
+        let path = try makeApp("Example", bundleID: "", version: "1.0")
+        history.record(path)
+        _ = try makeApp("Example", bundleID: "", version: "2.0")
+        XCTAssertEqual(history.updatedApps(), [])
+
+        // A record from an older version.
+        defaults.set([path: ["bundleID": "", "version": "1.0"]], forKey: "OptimizedApps")
+        XCTAssertEqual(history.updates(among: [path]), [])
     }
 
     func testDifferentAppAtTheSamePathIsNotReported() throws {

@@ -15,11 +15,13 @@ usage() {
 Usage: $0 [options]
 
 Options:
-  --output DIR            Output directory (default: ./dist)
+  --output DIR            Folder for builds (default: ./dist). Each build gets
+                          its own new folder inside; nothing is deleted
   --unsigned              Build an unsigned universal Release for CI validation
   --skip-notarization     Developer-ID sign, but do not submit to Apple
   --notary-profile NAME   notarytool Keychain profile
-  --generate-appcast      Update appcast.xml from the final release archive
+  --generate-appcast      Write the new appcast.xml beside the final archive
+                          (needs notarization)
   --tag TAG               GitHub release tag (default: v<version>)
 EOF
 }
@@ -63,19 +65,27 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-eval "$("$ROOT/scripts/project-version.py" --format shell)"
+VERSION_SETTINGS="$("$ROOT/scripts/project-version.py" --format shell)"
+eval "$VERSION_SETTINGS"
 if [[ -z "$RELEASE_TAG" ]]; then
     RELEASE_TAG="v$ARCHIFY_VERSION"
 fi
 
-if [[ "$GENERATE_APPCAST" -eq 1 && "$UNSIGNED" -eq 1 ]]; then
-    echo "Cannot generate a production appcast from an unsigned build." >&2
+if [[ "$GENERATE_APPCAST" -eq 1 && "$SKIP_NOTARIZATION" -eq 1 ]]; then
+    echo "Only a notarized build can go in the appcast." >&2
     exit 65
 fi
 
-rm -rf "$OUTPUT_DIR"
-mkdir -p "$OUTPUT_DIR/updates"
-DERIVED_DATA="$OUTPUT_DIR/DerivedData"
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
+BUILD_DIR="$(mktemp -d "$OUTPUT_DIR/Archify-$ARCHIFY_VERSION.XXXXXX")"
+mkdir "$BUILD_DIR/updates"
+DERIVED_DATA="$BUILD_DIR/DerivedData"
+echo "Build folder: $BUILD_DIR"
+
+# The app and its helper only trust each other when signed by this team.
+CLIENT_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archify\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+HELPER_REQUIREMENT="anchor apple generic and identifier \"com.oct4pie.archifyhelper\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
 
 IDENTITY=""
 if [[ "$UNSIGNED" -eq 0 ]]; then
@@ -104,6 +114,9 @@ build_args=(
     -destination "generic/platform=macOS"
     ARCHS="arm64 x86_64"
     ONLY_ACTIVE_ARCH=NO
+    DEPLOYMENT_POSTPROCESSING=YES
+    STRIP_INSTALLED_PRODUCT=YES
+    STRIP_STYLE=debugging
     MACOSX_DEPLOYMENT_TARGET=12.0
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO
 )
@@ -119,6 +132,8 @@ else
         CODE_SIGN_STYLE=Manual
         CODE_SIGN_IDENTITY="$IDENTITY"
         DEVELOPMENT_TEAM="$TEAM_ID"
+        ARCHIFY_CLIENT_CODE_REQUIREMENT="$CLIENT_REQUIREMENT"
+        ARCHIFY_HELPER_CODE_REQUIREMENT="$HELPER_REQUIREMENT"
     )
 fi
 
@@ -128,7 +143,6 @@ APP="$DERIVED_DATA/Build/Products/Release/archify.app"
 HELPER="$APP/Contents/Library/LaunchServices/com.oct4pie.archifyhelper"
 SPARKLE_FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 SPARKLE_BASE="$SPARKLE_FRAMEWORK/Versions/B"
-SPARKLE_BINARY="$SPARKLE_BASE/Sparkle"
 SPARKLE_UPDATER="$SPARKLE_BASE/Updater.app"
 SPARKLE_AUTOUPDATE="$SPARKLE_BASE/Autoupdate"
 SPARKLE_DOWNLOADER="$SPARKLE_BASE/XPCServices/Downloader.xpc"
@@ -141,7 +155,9 @@ for path in \
     "$SPARKLE_UPDATER" \
     "$SPARKLE_AUTOUPDATE" \
     "$SPARKLE_DOWNLOADER" \
-    "$SPARKLE_INSTALLER"
+    "$SPARKLE_INSTALLER" \
+    "$APP/Contents/Resources/LICENSE" \
+    "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 do
     if [[ ! -e "$path" ]]; then
         echo "Missing release artifact: $path" >&2
@@ -158,13 +174,7 @@ if [[ "$APP_VERSION" != "$ARCHIFY_VERSION" || "$APP_BUILD" != "$ARCHIFY_BUILD" ]
     exit 68
 fi
 
-for binary in "$APP/Contents/MacOS/archify" "$HELPER" "$SPARKLE_BINARY"; do
-    slices="$(lipo -archs "$binary")"
-    if [[ "$slices" != *arm64* || "$slices" != *x86_64* ]]; then
-        echo "Universal architecture check failed for $binary: $slices" >&2
-        exit 69
-    fi
-done
+"$ROOT/scripts/check-app.py" "$APP" --version "$ARCHIFY_VERSION" --build "$ARCHIFY_BUILD"
 
 if [[ "$UNSIGNED" -eq 0 ]]; then
     sign_release_item() {
@@ -220,8 +230,13 @@ if [[ "$UNSIGNED" -eq 0 ]]; then
     done
 
     for entitlement_target in "$APP" "$HELPER"; do
-        if codesign -d --entitlements :- "$entitlement_target" 2>/dev/null \
-            | grep -q 'com.apple.security.get-task-allow'
+        # Read in full first: grep stops at a match, and codesign could
+        # then fail.
+        entitlements="$(codesign -d --entitlements :- "$entitlement_target" 2>/dev/null)" || {
+            echo "Could not read the entitlements: $entitlement_target" >&2
+            exit 73
+        }
+        if grep -q 'com.apple.security.get-task-allow' <<<"$entitlements"
         then
             echo "Release artifact contains get-task-allow: $entitlement_target" >&2
             exit 73
@@ -230,14 +245,14 @@ if [[ "$UNSIGNED" -eq 0 ]]; then
 fi
 
 ARCHIVE_NAME="Archify-$ARCHIFY_VERSION.zip"
-SUBMISSION_ZIP="$OUTPUT_DIR/notarization-$ARCHIVE_NAME"
-FINAL_ZIP="$OUTPUT_DIR/updates/$ARCHIVE_NAME"
+SUBMISSION_ZIP="$BUILD_DIR/notarization-$ARCHIVE_NAME"
+FINAL_ZIP="$BUILD_DIR/updates/$ARCHIVE_NAME"
 
 /usr/bin/ditto -c -k --keepParent "$APP" "$SUBMISSION_ZIP"
 
 if [[ "$UNSIGNED" -eq 0 && "$SKIP_NOTARIZATION" -eq 0 ]]; then
     echo "Submitting to Apple notarization..."
-    NOTARY_RESULT="$OUTPUT_DIR/notary-result.json"
+    NOTARY_RESULT="$BUILD_DIR/notary-result.json"
     xcrun notarytool submit "$SUBMISSION_ZIP" \
         --keychain-profile "$NOTARY_PROFILE" \
         --wait \
@@ -255,8 +270,8 @@ if [[ "$UNSIGNED" -eq 0 && "$SKIP_NOTARIZATION" -eq 0 ]]; then
         echo "Notarization failed: $NOTARY_STATUS ($NOTARY_ID)" >&2
         xcrun notarytool log "$NOTARY_ID" \
             --keychain-profile "$NOTARY_PROFILE" \
-            > "$OUTPUT_DIR/notary-log.json" 2>&1 || true
-        cat "$OUTPUT_DIR/notary-log.json" >&2
+            > "$BUILD_DIR/notary-log.json" 2>&1 || true
+        cat "$BUILD_DIR/notary-log.json" >&2
         exit 74
     fi
 
@@ -265,14 +280,28 @@ if [[ "$UNSIGNED" -eq 0 && "$SKIP_NOTARIZATION" -eq 0 ]]; then
     spctl --assess --type execute --verbose=4 "$APP"
 fi
 
-rm -f "$FINAL_ZIP"
 /usr/bin/ditto -c -k --keepParent "$APP" "$FINAL_ZIP"
-shasum -a 256 "$FINAL_ZIP" > "$FINAL_ZIP.sha256"
+# Name only the archive, so the checksum also works after a download.
+(cd "$BUILD_DIR/updates" && shasum -a 256 "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256")
+
+if [[ "$UNSIGNED" -eq 0 ]]; then
+    # Check the app people will get, not the one that was archived.
+    /usr/bin/ditto -x -k "$FINAL_ZIP" "$BUILD_DIR/qualify"
+    qualify_args=()
+    if [[ "$SKIP_NOTARIZATION" -eq 0 ]]; then
+        qualify_args+=(--expect-notarized)
+    fi
+    ARCHIFY_RELEASE_TEAM_ID="$TEAM_ID" \
+        "$ROOT/scripts/qualify-release.sh" \
+        ${qualify_args[@]+"${qualify_args[@]}"} \
+        "$BUILD_DIR/qualify/archify.app"
+fi
 
 if [[ "$GENERATE_APPCAST" -eq 1 ]]; then
     ARCHIFY_SPARKLE_DERIVED_DATA="$DERIVED_DATA" \
+        ARCHIFY_RELEASE_TEAM_ID="$TEAM_ID" \
         "$ROOT/scripts/generate_appcast.sh" \
-        "$OUTPUT_DIR/updates" \
+        "$BUILD_DIR/updates" \
         "$RELEASE_TAG"
 fi
 

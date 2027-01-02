@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 final class SizeCalculation: ObservableObject {
     @Published var selectedAppPaths: [String] = []
     /// What optimizing each app would save. Compression is measured by
-    /// compressing in memory, so it is exact but slower than Optimize Apps.
+    /// compressing in memory, so it is closer but slower than Optimize Apps.
     @Published var results: [ScannedApp] = []
     @Published var showCalculationResult = false
     @Published var progress: Double = 0.0
@@ -29,6 +29,13 @@ final class SizeCalculation: ObservableObject {
 
     init() {
         systemArch = ProcessInfo.processInfo.machineArchitecture
+    }
+
+    /// Results of the apps in the list. A removed app takes its own along, so
+    /// adding it again measures it again.
+    func remove(_ path: String) {
+        selectedAppPaths.removeAll { $0 == path }
+        results.removeAll { $0.path == path }
     }
 
     func openPanel(
@@ -113,7 +120,10 @@ final class SizeCalculation: ObservableObject {
                     path: appPath,
                     totalSize: analysis.totalSize,
                     thinSize: analysis.removableSize,
-                    compressSize: analysis.compressibleSize
+                    compressSize: analysis.compressibleSize,
+                    needsAllCode: analysis.needsAllCode,
+                    sharesStorage: analysis.sharesStorage,
+                    isIncomplete: analysis.isIncomplete
                 ))
             }
 
@@ -134,6 +144,6 @@ final class SizeCalculation: ObservableObject {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(size))
+        return formatter.string(fromByteCount: Int64(clamping: size))
     }
 }

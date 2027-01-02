@@ -19,6 +19,9 @@ struct DeveloperFile: Identifiable, Hashable {
     /// Why it isn't selected by default, if it isn't.
     let caution: String?
 
+    /// Xcode, or a build, may be writing to it.
+    var belongsToXcode = false
+
     var isRecommended: Bool { caution == nil }
 }
 
@@ -108,9 +111,15 @@ struct DeveloperFileScanner {
             title: "pip cache",
             explanation: "pip downloads packages again when it needs them."
         ),
+        // The environments projects run with are next to these.
         Location(
-            path: "Library/Caches/pypoetry",
+            path: "Library/Caches/pypoetry/cache",
             title: "Poetry cache",
+            explanation: "Poetry downloads packages again when it needs them."
+        ),
+        Location(
+            path: "Library/Caches/pypoetry/artifacts",
+            title: "Poetry downloads",
             explanation: "Poetry downloads packages again when it needs them."
         ),
         Location(
@@ -175,7 +184,9 @@ struct DeveloperFileScanner {
         var result: [DeveloperFile] = []
         for location in Self.locations {
             let url = home.appendingPathComponent(location.path, isDirectory: true)
-            guard isRealDirectory(url.path) else { continue }
+            guard isRealDirectory(url.path),
+                  TrashPolicy.realPath(url.path) == TrashPolicy.resolvingHome(url.path, home: home.path)
+            else { continue }
 
             let runningCaution = location.appIdentifier.flatMap { identifier in
                 isRunning(identifier) ? "Xcode or a build is running" : nil
@@ -190,7 +201,7 @@ struct DeveloperFileScanner {
                 let newest = children.max { $0.compare($1, options: .numeric) == .orderedAscending }
                 entries = children.map { name in
                     let path = url.appendingPathComponent(name).path
-                    let modified = LeftoverScanner.latestModification(of: path, fileManager: fileManager)
+                    let modified = measurer.inspect(path: path, category: .caches).modified
                     let isStale = modified.map { now.timeIntervalSince($0) > Self.staleInterval } ?? true
                     let caution = name == newest ? "Newest version" : isStale ? nil : "Added in the last 3 months"
                     return (path, "\(location.title) · \(name)", caution)
@@ -209,7 +220,8 @@ struct DeveloperFileScanner {
                         explanation: location.explanation,
                         size: measured.size,
                         isComplete: measured.isComplete,
-                        caution: entry.caution
+                        caution: entry.caution,
+                        belongsToXcode: location.appIdentifier == "com.apple.dt.Xcode"
                     )
                 )
             }

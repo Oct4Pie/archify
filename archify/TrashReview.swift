@@ -61,6 +61,8 @@ struct TrashReview: Identifiable {
     /// Apps that must not be running while their files move.
     let appPaths: [String]
     let policy: TrashPolicy
+    /// What the items were when they were listed.
+    var reviewed: [String: ReviewedItem] = [:]
 
     /// The apps to quit for these items: those that use one of them.
     func appPaths(for paths: Set<String>) -> [String] {
@@ -74,64 +76,154 @@ struct TrashSummary {
     let moved: [TrashOutcome]
     let failed: [TrashOutcome]
     let freed: UInt64
+    /// Undo has what moved on its list.
+    var isUndoable = false
+    /// Undo doesn't have all of it.
+    var isMissingFromUndo = false
+    var wasCanceled = false
+    var note: String?
+
+    var needsRecovery: Bool { moved.contains(where: \.needsRecovery) || failed.contains(where: \.needsRecovery) }
 
     var title: String {
-        if moved.isEmpty { return "Nothing was moved to the Trash" }
+        if needsRecovery { return "Check the Trash before you empty it" }
+        if moved.isEmpty { return failed.isEmpty ? "Nothing was moved to the Trash" : "Couldn't complete the move to the Trash" }
         let items = moved.count == 1 ? "1 item" : "\(moved.count) items"
         return "Moved \(items) (\(FootprintFormat.size(freed))) to the Trash"
     }
 
     var message: String {
+        let missing = (isMissingFromUndo ? "\nThe Undo page doesn't list all of it. Use Put Back in Finder's Trash for the rest." : "")
+            + stillRunning + (note.map { "\n" + $0 } ?? "")
+        if needsRecovery {
+            let warnings = (moved + failed).filter(\.needsRecovery).compactMap(\.error)
+            let others = failed.filter { !$0.needsRecovery }.count
+            return warnings.joined(separator: "\n") + (others > 0 ? "\nOther items left in place: \(others)." : "") + missing
+        }
         guard !failed.isEmpty else {
-            return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it."
+            if moved.isEmpty { return "No items to put back." + missing }
+            return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it." + missing
         }
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }
         let more = failed.count > 4 ? "\n…and \(failed.count - 4) more." : ""
-        return lines.joined(separator: "\n") + more
+        return lines.joined(separator: "\n") + more + missing
+    }
+}
+
+extension TrashSummary {
+    /// Moving the file that starts a job and ending the job are two things.
+    private var stillRunning: String {
+        let names = moved.filter { $0.job == .stillLoaded || $0.job == .unknown }.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }
+        guard !names.isEmpty else { return "" }
+        return "\n\(ListFormatter.localizedString(byJoining: names)) may still be running in the background. Restart your Mac if needed."
     }
 }
 
 enum TrashAction {
     /// Quits the apps if needed, then moves the paths to the Trash on a
-    /// background queue. Nothing moves while one of the apps is still open.
+    /// background queue. Nothing moves while one of the apps is still open,
+    /// or when the person cancels the password prompt, which comes first.
+    ///
+    /// - Parameters:
+    ///   - reviewed: What each item was when it was listed. Anything that
+    ///     isn't that item anymore stays.
+    ///   - owners: The app an item belongs to. When that app was to move too
+    ///     and couldn't, its data stays with it.
+    ///   - users: The apps that use an item, if not all of `appPaths` do.
+    ///   - control: Lets the person stop before the next item.
+    ///   - check: Why items have to stay after all, asked once the apps have
+    ///     quit, and again right before each move.
     static func run(
         _ paths: [String],
+        reviewed: [String: ReviewedItem],
         sizes: [String: UInt64],
         policy: TrashPolicy,
         quitting appPaths: [String],
+        owners: [String: [String]] = [:],
+        users: [String: [String]] = [:],
+        control: RunControl? = nil,
+        keeping: KeepOnlyOne? = nil,
+        check: (([String]) -> [String: String])? = nil,
         completion: @escaping (TrashSummary) -> Void
     ) {
-        // Launch jobs go first so nothing they run is still starting while
-        // its files move; apps go last.
-        let privileged = paths
-            .filter(policy.canMoveWithHelper)
-            .sorted { Self.privilegedOrder($0) < Self.privilegedOrder($1) }
-        let direct = paths.filter { !privileged.contains($0) }
+        // An app goes before everything that belongs to it, whoever moves
+        // it. If it can't go, its jobs, tools and data stay too.
+        let ordered = paths.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map(\.element)
+        let privileged = Set(paths.filter(policy.canMoveWithHelper))
 
         let move = {
             // Archify Helper may need setting up or approval first.
-            let helperReady = privileged.isEmpty || HelperAccess.shared.ensureReady(retry: {})
+            let helperReady = privileged.isEmpty || HelperAccess.shared.ensureReady(retry: nil)
             DispatchQueue.global(qos: .userInitiated).async {
                 let stillOpen = RunningApplications.running(in: appPaths)
-                var outcomes: [TrashOutcome]
-                if stillOpen.isEmpty {
-                    outcomes = Trasher(policy: policy).moveToTrash(direct)
-                    outcomes += helperReady
-                        ? Self.moveWithHelper(privileged)
-                        : privileged.map {
-                            TrashOutcome(path: $0, trashedPath: nil, error: "Archify Helper isn't ready. Try again once it is set up.")
-                        }
+                var outcomes: [TrashOutcome] = []
+                var freed: UInt64 = 0
+                // Each move is on the Undo list as soon as it is done.
+                let journal = UndoJournal(.trash)
+                func leave(_ paths: [String], _ reason: String) {
+                    outcomes += paths.map { TrashOutcome(path: $0, trashedPath: nil, error: reason) }
+                }
+                if !stillOpen.isEmpty {
+                    leave(paths, "Quit \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: stillOpen))) and try again.")
+                } else if !helperReady {
+                    leave(paths, "Nothing was moved, because Archify Helper isn't ready. Try again once it is set up.")
+                } else if let reason = privileged.isEmpty ? nil : HelperToolManager.shared.prepareForChanges() {
+                    leave(paths, reason)
                 } else {
-                    let names = RunningApplications.names(of: stillOpen).joined(separator: ", ")
-                    outcomes = paths.map {
-                        TrashOutcome(path: $0, trashedPath: nil, error: "\(names) is still open.")
+                    let refused = check?(ordered) ?? [:]
+                    // Approval, a long review or a pause can make even
+                    // the first answer stale.
+                    func reasonNow(_ path: String) -> String? {
+                        let open = RunningApplications.running(in: users[path] ?? appPaths)
+                        guard open.isEmpty else { return "Quit \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: open))) and try again." }
+                        return check?([path])[path]
+                    }
+                    let trasher = Trasher(policy: policy, reviewed: reviewed, keeping: keeping)
+                    var stuckApps = Set<String>()
+                    // The helper stopped answering, or the password expired
+                    // and wasn't given again.
+                    var stopped: String?
+                    for path in ordered {
+                        guard control?.checkpoint() != false else { break }
+                        if let reason = refused[path] ?? reasonNow(path) {
+                            leave([path], reason)
+                            stuckApps.insert(path)
+                        } else if let stopped {
+                            leave([path], stopped)
+                        } else if let app = owners[path]?.first(where: stuckApps.contains), app != path {
+                            leave([path], "Left alone, because \((app as NSString).lastPathComponent) couldn't be moved.")
+                        } else {
+                            let pending = PendingMove(path, size: sizes[path] ?? 0)
+                            let original = pending?.original ?? TrashPolicy.location(of: path) ?? path
+                            let outcome = privileged.contains(path)
+                                ? moveWithHelper(path, reviewed[path], pending)
+                                : trasher.moveToTrash([path], originals: [path: original])[0]
+                            outcomes.append(outcome)
+                            if !outcome.succeeded {
+                                stuckApps.insert(path)
+                                // Without an answer, it may still move.
+                                if outcome.error != HelperToolManager.moveNotAnsweredMessage { pending?.finish() }
+                                if let error = outcome.error,
+                                   [HelperToolManager.authorizationCanceledMessage, HelperToolManager.moveNotAnsweredMessage].contains(error) {
+                                    stopped = error
+                                }
+                            } else if let place = outcome.trashedPath {
+                                freed += sizes[path] ?? 0
+                                if var item = TrashedItem(original: original, trashed: place, size: sizes[path] ?? 0, resolved: true) {
+                                    if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
+                                    if journal.add([item], size: freed, name: (path as NSString).lastPathComponent) { pending?.finish() }
+                                } else {
+                                    journal.noteMissing()
+                                }
+                            }
+                        }
                     }
                 }
-                let moved = outcomes.filter(\.succeeded)
+                journal.finish()
                 let summary = TrashSummary(
-                    moved: moved,
-                    failed: outcomes.filter { !$0.succeeded },
-                    freed: moved.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
+                    moved: outcomes.filter(\.succeeded), failed: outcomes.filter { !$0.succeeded }, freed: freed,
+                    isUndoable: journal.hasItems, isMissingFromUndo: journal.isMissingItems,
+                    wasCanceled: control?.isCanceled == true
                 )
                 DispatchQueue.main.async {
                     SpaceSaved.shared.record(summary.freed, as: .movedToTrash)
@@ -148,57 +240,76 @@ enum TrashAction {
         }
     }
 
-    private static func privilegedOrder(_ path: String) -> Int {
+    private static func order(_ path: String) -> Int {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
         switch parent {
-        case "LaunchDaemons", "LaunchAgents": return 0
-        case "PrivilegedHelperTools": return 1
-        default: return path.lowercased().hasSuffix(".app") ? 3 : 2
+        case "LaunchDaemons", "LaunchAgents": return 1
+        case "PrivilegedHelperTools": return 2
+        default: return path.lowercased().hasSuffix(".app") ? 0 : 3
         }
     }
 
-    /// Asks Archify Helper to move each item, one at a time. The
-    /// administrator password is asked once and reused for five minutes.
-    /// Runs off the main thread.
-    private static func moveWithHelper(_ paths: [String]) -> [TrashOutcome] {
-        var outcomes: [TrashOutcome] = []
-        for path in paths {
-            let done = DispatchSemaphore(value: 0)
-            var outcome = TrashOutcome(path: path, trashedPath: nil, error: "Archify Helper did not respond.")
-            HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path)) { success, message in
-                outcome = success
-                    ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
-                    : TrashOutcome(path: path, trashedPath: nil, error: message)
-                done.signal()
-            }
-            done.wait()
-            outcomes.append(outcome)
-            if HelperToolManager.isProtectedAppRefusal(outcome.error) {
-                DispatchQueue.main.async {
-                    HelperAccess.shared.present(.fullDiskAccessNeeded, retry: nil)
-                }
-            }
-            // A canceled password prompt means the user said no to the rest.
-            if outcome.error == HelperToolManager.authorizationCanceledMessage {
-                outcomes += paths.dropFirst(outcomes.count).map {
-                    TrashOutcome(path: $0, trashedPath: nil, error: outcome.error)
-                }
-                break
+    /// Asks Archify Helper to move the item. The administrator password is
+    /// asked once and reused for five minutes. Runs off the main thread.
+    private static func moveWithHelper(_ path: String, _ reviewed: ReviewedItem?, _ pending: PendingMove?) -> TrashOutcome {
+        guard let reviewed, reviewed.matches(path) else {
+            return TrashOutcome(path: path, trashedPath: nil, error: ReviewedItem.changedMessage)
+        }
+        if reviewed.protectsFolder(path) {
+            return TrashOutcome(path: path, trashedPath: nil, error: TrashPolicy.Refusal.importantFolder.message)
+        }
+        let reply = TrashMoveReply(findMove: {
+            guard let place = reviewed.currentPath, place != path, UndoStore.isTrashItem(place) else { return nil }
+            return place
+        }, lateMove: { trashed in
+            guard let item = TrashedItem(original: pending?.original ?? path, trashed: trashed, resolved: true) else { return }
+            let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0)
+            if UndoStore().add(record, items: [item]) { pending?.finish() }
+        })
+        // The helper ends a job once its file has moved.
+        let folder = (path as NSString).deletingLastPathComponent
+        let isDaemon = folder == "/Library/LaunchDaemons"
+        let label = isDaemon || folder == "/Library/LaunchAgents" ? NSDictionary(contentsOfFile: path)?["Label"] as? String : nil
+        let wasLoaded = label.flatMap { LaunchControl.isLoaded($0, isDaemon: isDaemon) }
+        let done = DispatchSemaphore(value: 0)
+        var outcome = TrashOutcome(path: path, trashedPath: nil, error: nil)
+        HelperToolManager.shared.interactWithHelperTool(command: .moveItemToTrash(path: path, token: reviewed.token, reply: reply)) { success, message in
+            outcome = success
+                ? TrashOutcome(path: path, trashedPath: message ?? path, error: nil)
+                : TrashOutcome(path: path, trashedPath: nil, error: message ?? "Archify Helper couldn't move it.",
+                               needsRecovery: message?.hasPrefix(SecureTrashMover.recoveryWarning) == true)
+            done.signal()
+        }
+        // The helper has a deadline of its own, once the password is in.
+        done.wait()
+        if outcome.succeeded, let label {
+            if let wasLoaded {
+                outcome.job = !wasLoaded ? .wasNotLoaded : LaunchControl.isGone(label, isDaemon: isDaemon) ? .stopped : .stillLoaded
+            } else {
+                outcome.job = .unknown
             }
         }
-        return outcomes
+        if HelperToolManager.isProtectedAppRefusal(outcome.error) {
+            DispatchQueue.main.async {
+                HelperAccess.shared.present(.fullDiskAccessNeeded, retry: nil)
+            }
+        }
+        return outcome
     }
 }
 
-struct TrashReviewSheet: View {
+/// Lists what would move to the Trash, to pick from.
+struct TrashReviewScreen: View {
+    @Environment(\.colorScheme) private var scheme
     let review: TrashReview
+    let back: () -> Void
     let onConfirm: ([String]) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String>
     @State private var isAskingAgain = false
 
-    init(review: TrashReview, onConfirm: @escaping ([String]) -> Void) {
+    init(review: TrashReview, back: @escaping () -> Void, onConfirm: @escaping ([String]) -> Void) {
         self.review = review
+        self.back = back
         self.onConfirm = onConfirm
         _selection = State(initialValue: Set(
             review.items.filter { $0.isPreselected && $0.refusal == nil }.map(\.path)
@@ -209,60 +320,76 @@ struct TrashReviewSheet: View {
         RunningApplications.running(in: review.appPaths(for: selection))
     }
 
+    /// An app on the list that stays while something it uses goes.
+    private var keptApp: TrashReviewItem? {
+        let using = Set(review.items.filter { selection.contains($0.path) }.flatMap(\.appPaths))
+        return review.items.first { $0.path.lowercased().hasSuffix(".app") && using.contains($0.path) && !selection.contains($0.path) }
+    }
+
+    /// Roughly how tall all the rows are. Notes take a line of their own.
+    private var listHeight: CGFloat {
+        review.items.reduce(12) { height, item in
+            let lines = (item.refusal != nil || item.warning != nil ? 1 : 0) + (item.refusal == nil && item.note != nil ? 1 : 0)
+            return height + 54 + CGFloat(lines) * 18
+        }
+    }
+
+    private var movable: [String] { review.items.filter { $0.refusal == nil }.map(\.path) }
+
     private var selectedSize: UInt64 {
         review.items.filter { selection.contains($0.path) }.reduce(0) { $0 + ($1.size ?? 0) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(review.title)
-                    .font(.title3.weight(.semibold))
-                Text(review.message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !openApps.isEmpty {
-                ArchifyNotice(
-                    title: "\(RunningApplications.names(of: openApps).joined(separator: ", ")) is open",
-                    message: "Archify will ask it to quit first. If it doesn't quit, nothing is moved.",
-                    kind: .warning
-                )
-            }
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(review.items) { item in
-                        row(for: item)
-                        Divider()
-                    }
+        ArchifyReviewScreen(title: review.title, message: review.message, back: back) {
+            VStack(alignment: .leading, spacing: 14) {
+                if !openApps.isEmpty {
+                    ArchifyNotice(
+                        title: "Archify will ask \(ListFormatter.localizedString(byJoining: RunningApplications.names(of: openApps))) to quit",
+                        message: "If any apps stay open, nothing moves.",
+                        kind: .warning
+                    )
                 }
-            }
-            .frame(minHeight: 160, maxHeight: 340)
 
-            HStack {
-                Text("\(selection.count) selected · \(FootprintFormat.size(selectedSize))")
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel", role: .cancel) {
-                    dismiss()
+                if let app = keptApp {
+                    ArchifyNotice(
+                        title: "“\(app.title)” stays",
+                        message: app.refusal == nil
+                            ? "You didn't select the app, only its data. It may lose settings or documents, or stop working."
+                            : "Archify can't move the app, so only the data you select goes. The app may lose settings or documents, or stop working.",
+                        kind: .warning
+                    )
                 }
-                .keyboardShortcut(.cancelAction)
+
+                // A short list ends below its last row.
+                ArchifyRowList(data: review.items, fills: true, isFixed: true) { row(for: $0) }
+                    .frame(maxHeight: max(listHeight, 120))
+            }
+        } bar: {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(selection.isEmpty ? "Nothing is selected" : "\(FootprintFormat.size(selectedSize)) selected")
+                        .font(.headline)
+                    Text("\(selection.count.formatted()) of \(review.items.count.formatted()) items")
+                        .font(.caption)
+                        .foregroundStyle(Color.primary.opacity(0.78))
+                }
+                .monospacedDigit()
+                if selection.count < movable.count {
+                    Button("Select All") { selection = Set(movable) }
+                }
+                Spacer(minLength: 0)
                 Button(openApps.isEmpty ? review.actionTitle : "Quit and \(review.actionTitle)") {
                     if risky.isEmpty { confirm() } else { isAskingAgain = true }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(ArchifyMainButtonStyle())
                 .disabled(selection.isEmpty)
             }
         }
-        .padding(22)
-        .frame(width: 600)
         .alert(
-            risky.count == 1 ? "Are you sure you want to move “\(risky[0].title)” to the Trash?" : "Are you sure you want to move these to the Trash?",
+            selection.count == 1 && risky.count == 1
+                ? "Move “\(risky[0].title)” to the Trash?"
+                : "Move all \(selection.count.formatted()) selected items to the Trash?",
             isPresented: $isAskingAgain
         ) {
             Button("Move to Trash", role: .destructive, action: confirm)
@@ -278,15 +405,14 @@ struct TrashReviewSheet: View {
     }
 
     private var reasons: String {
-        if risky.count == 1 { return risky[0].warning ?? "" }
-        var lines = risky.prefix(5).map { "“\($0.title)”: \($0.warning ?? "")" }
+        var lines = risky.prefix(5).map { "“\($0.title)” in \(SpaceFormat.location($0.path))\n\($0.warning ?? "")" }
         if risky.count > 5 { lines.append("And \(risky.count - 5) more, marked in the list.") }
         return lines.joined(separator: "\n\n")
     }
 
     private func confirm() {
         let paths = review.items.map(\.path).filter(selection.contains)
-        dismiss()
+        back()
         onConfirm(paths)
     }
 
@@ -300,32 +426,32 @@ struct TrashReviewSheet: View {
             ))
             .labelsHidden()
             .disabled(item.refusal != nil)
-            .accessibilityLabel(item.title)
+            .accessibilityLabel("\(item.title), \(item.detail)")
+            .accessibilityHint(item.path)
 
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.path))
                 .resizable()
-                .frame(width: 20, height: 20)
+                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
-                    .font(.subheadline)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(item.detail)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.78))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let message = item.refusal?.message ?? item.warning {
                     Text(message)
                         .font(.caption)
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(scheme == .dark ? Color.orange : Color(hex: 0x863600))
                 }
                 if item.refusal == nil, let note = item.note {
                     Text(note)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.78))
                 }
             }
             .help(item.path)
@@ -333,9 +459,7 @@ struct TrashReviewSheet: View {
             Spacer(minLength: 8)
 
             Text(item.size.map(FootprintFormat.size) ?? "No access")
-                .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
 
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
@@ -344,9 +468,9 @@ struct TrashReviewSheet: View {
             }
             .buttonStyle(.borderless)
             .help("Show in Finder")
+            .accessibilityLabel("Show \(item.title), \(item.detail) in Finder")
         }
         .padding(.vertical, 7)
-        .opacity(item.refusal == nil ? 1 : 0.6)
     }
 }
 

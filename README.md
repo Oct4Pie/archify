@@ -4,7 +4,7 @@
 
 <h1 align="center">Archify</h1>
 
-<p align="center">Get your Mac's storage back: smaller apps, a map of what fills your disk, and a clean way to remove the rest.<br>Free and open source.</p>
+<p align="center">Get your Mac's storage back: smaller apps, merged duplicates, a map of what fills your disk, and a clean way to remove the rest.<br>Free and open source, with no account and no subscription.</p>
 
 <p align="center">
 <a href="https://github.com/Oct4Pie/archify/releases/latest"><img src="https://img.shields.io/github/v/release/Oct4Pie/archify" alt="Latest release"></a>
@@ -12,17 +12,21 @@
 <img src="https://img.shields.io/github/stars/Oct4Pie/archify" alt="GitHub stars">
 </p>
 
-<p align="center"><img width="946" alt="Optimize Apps listing how much space each app can save" src="docs/archify.png"></p>
+<p align="center"><img width="946" alt="Overview showing how much space can be freed, split into apps, identical files, large files, caches, and leftovers" src="docs/overview.webp"></p>
 
-<p align="center"><em>On this Mac, 71 apps could save up to 15.95 GB.</em></p>
+<p align="center"><em>Real apps, with example files.</em></p>
 
-Archify gets space back in three ways:
+Most cleaners free space by deleting files. Archify can also free it without deleting any of yours:
 
-- **It makes apps smaller, and you keep using them.** Many apps contain two copies of their code, one for Apple silicon and one for Intel, and your Mac runs only one. Archify removes the other and stores the app's files compressed, using macOS's own compression. Compressing alone can save hundreds of megabytes per app, even in apps that have no extra code. The app's signature stays valid.
-- **It shows what fills your disk.** Storage is a map of every folder, sized by the space it takes, that you can click through down to a single file. It also finds big files you haven't touched in years.
-- **It cleans up what's left behind.** Uninstall apps together with their data, and remove leftovers, old installers, and developer caches.
+- **Apps can get smaller.** Many apps contain code for both Apple silicon and Intel. Archify can remove the code your Mac doesn't need and compress the app's files, and the app's signature stays valid.
+- **Identical files share one place on the disk.** Every file stays where it is, and changing one doesn't change the others.
+- **Folders you rarely change take less room.** macOS keeps the files compressed and unpacks them as an app reads them.
 
-<p align="center"><img width="946" alt="Storage showing a home folder as a map of colored blocks sized by the space they take" src="docs/storage.png"></p>
+It also shows what fills your disk and clears what you don't need: caches, leftovers from apps you removed, old installers, and big files you forgot about.
+
+<p align="center"><img width="946" alt="Optimize Apps listing how much space each app can save by removing code for other Macs and by compressing" src="docs/archify.webp"></p>
+
+<p align="center"><em>On this Mac, 64 apps could save up to 12.22 GB.</em></p>
 
 ## Install
 
@@ -30,28 +34,49 @@ Archify gets space back in three ways:
 2. Unzip it and move **Archify** to your Applications folder.
 3. Open Archify.
 
-It needs macOS 12 Monterey or later, on Apple silicon or Intel. Releases are signed and notarized by Apple, and Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
+Archify runs on macOS 12 Monterey or later, on Apple silicon and Intel. The developer signs releases and Apple notarizes them. Archify 1.5 and later can update itself. If you have 1.4 or earlier, install the latest version by hand once.
 
 ## What it does
 
-- **Optimize Apps** shows how much each app can save, by removing code and by compressing, and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
-- **Optimize a Copy** makes a smaller copy of one app and never changes the original.
-- **Space Savings** estimates what you would free, without changing anything.
-- **Languages** removes languages you don't read. Yours are always kept, along with any the app needs.
-- **Storage** maps your disk or any folder. **List** adds each item's share and when it was last changed and opened, and **Forgotten Files** finds big files you no longer use.
+**Overview** estimates how much space you could free in apps, caches and possible leftovers. With Full Disk Access, it also looks for identical and large files. Before you confirm, you can leave out anything on the list.
+
+### Clean
+
+- **Storage** maps your disk or any folder, down to a single file. **Forgotten Files** finds big files with no sign of recent use, and **What Grew** compares a scan with an earlier one.
+- **Cleanup** lists possible leftovers, old installers, developer files, caches and logs. Review the files first. Archives and logs may be your only copies.
+- **System Data** breaks down space used by macOS, apps and other files. Its totals can differ from System Settings.
+
+<p align="center"><img width="946" alt="Storage showing a home folder as colored bubbles sized by the space they take" src="docs/storage.webp"></p>
+
+### Shrink
+
+- **Merge Duplicates** lets identical files share their storage. No file is deleted. To keep a single file instead, choose which one stays and move the others to the Trash.
+- **Compress Folders** compresses files you haven't changed for 30 days. They open as usual, though very large ones open a little slower.
+
+### Apps
+
 - **Applications** shows the space each app takes, including its data and caches, and helps you uninstall or reset it.
-- **Cleanup** finds data left by apps you removed, old installers, and files developer tools can make again.
+- **Optimize Apps** shows how much each app can save and makes the ones you choose smaller. If an app updates itself and puts the extra code back, Archify points it out.
+- **Optimize a Copy** makes a smaller copy of one app and never changes the original.
+- **Languages** removes translations you select. Your preferred languages and each app's main language are kept. If you chose another language for a single app, check for it before you confirm.
+
+### Safety
+
+- **Safety Check** lists startup items, running apps, their signatures and the status of macOS protections. It doesn't scan for malware.
+- **Undo** can put files back from the Trash and make merged or compressed files full size again.
 
 You can exclude apps from optimizing, or select apps in Finder and choose **Services → Optimize with Archify**.
 
 ## Is it safe?
 
-- **All or nothing.** New files are prepared and checked first, then swapped in. If anything fails, the app is put back exactly as it was.
-- **Signatures stay valid.** Files an app's signature seals are left alone, and the signature is checked again after the change. If it no longer passes, the change is undone.
-- **Open apps are left alone.** Archify offers to quit an app first, or skips it.
-- **Uninstall, Reset, Cleanup and Storage use the Trash**, so you can put things back. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
+- **Archify checks each step.** Removing code and compressing are separate steps. Archify prepares and checks new files before swapping them in. If a change fails, it tries to restore the app. After an interruption, reopen Archify with the disk connected and check Optimize Apps for unfinished repairs.
+- **Archify checks signatures again.** If a change breaks a previously valid signature, Archify tries to undo that step. Optimizing an app does not fix an invalid signature.
+- **Apps that need different kinds of code keep all of it.** Some have a helper, library or plug-in made only for Intel or only for Apple silicon, or for another kind of Apple silicon code. Archify compresses those apps and removes no code.
+- **Open apps are left alone.** Archify offers to quit an app first, or skips it. It also skips an app with a program running in the background.
+- **Your files are compared byte by byte** before they are merged or compressed. Files that are open, or that changed since the scan, are left alone. So are folders Archify can tell are synced, such as iCloud Drive, Dropbox, and Nextcloud. It can't recognize every sync service.
+- **Files and apps you remove go to the Trash**, so you can put them back until you empty it. Code and languages taken out of an app don't, so reinstall the app to get them back. Storage only removes your own files and folders. It leaves app data, macOS, folders such as Documents, and photo and media libraries alone, and asks again before moving things like virtual machines and synced folders.
 
-Two things can't be undone in Archify. To get back a language, or the code for other Macs, reinstall the app.
+Undo keeps up to 60 entries. Connect the disk first. You may need free space to undo a merge or compression. If Archify couldn't save a move, look in the Trash in Finder before you empty it. To restore an optimized app or a removed language, reinstall the app.
 
 Some apps check their own files, use copy protection, or have their own updaters, and may object to being changed even though macOS accepts them. If you're unsure, try **Optimize a Copy** first, which works on a copy.
 
@@ -59,55 +84,72 @@ Found an app that breaks? Please [open an issue](https://github.com/Oct4Pie/arch
 
 ## Permissions
 
-Apps in /Applications belong to the system, so Archify uses a small helper to change them:
+Archify uses a helper for changes that need administrator access.
 
-- **Helper.** The first time you change an app in /Applications, macOS asks you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you and continues once you approve. The helper runs only while it has work to do.
-- **Administrator password.** Every change in /Applications needs an administrator's approval, just as it would in Finder. The approval is reused for five minutes.
-- **Full Disk Access (macOS 13 and later).** macOS protects apps that have been opened at least once. To change one of them, Archify needs Full Disk Access. Archify asks only when macOS actually blocks a change, and links straight to the right setting. App Management alone is not enough, because the helper acts for all users of the Mac.
+- **Helper.** On macOS 13 and later, macOS may ask you to allow Archify in the background. Archify opens **System Settings → General → Login Items** for you. Optimizing and removing languages continue once you approve. To move an app to the Trash, try again after you approve.
+- **On macOS 12**, macOS asks for an administrator password to install the helper instead, and again when an update of Archify brings a new one.
+- **Administrator password.** The helper asks for approval before making changes. It can reuse that approval for five minutes.
+- **Full Disk Access (macOS 13 and later).** macOS may block changes to an app you've opened. Archify links to Full Disk Access in System Settings if you need it. This also lets Archify read more of your files.
 
-Apps in ~/Applications belong to you and need none of these.
+Apps in your own Applications folder usually need no helper.
 
-Storage needs no permission of its own, but macOS may ask before it looks in folders such as Documents. With Full Disk Access it doesn't ask, and the map is complete.
+macOS may ask before Archify reads folders such as Documents. Some folders can stay out of reach even with Full Disk Access.
 
-The helper can do only three things: optimize an app in /Applications, remove a language folder inside one, and move an app or its system files to the Trash of the user who asked. It never moves a part of macOS or Archify itself. It accepts requests only from Archify signed by the same developer, checks every path without following symbolic links, and never leaves the app it was asked to change.
+The helper can optimize apps in /Applications, remove languages inside them, and move selected apps and related files in /Library to your Trash. It also handles interrupted changes. The helper only takes requests from a copy of Archify signed by its developer.
+
+## Privacy
+
+Archify has no account, ads or analytics. It checks online for updates unless you turn off automatic checks in Settings. During Safety Check, macOS may ask Apple whether a developer's certificate is still valid.
+
+To compare scans and to undo changes, it keeps the names and sizes of folders from up to 24 scans per location, and the paths of files you merged, compressed, or moved to the Trash. To tell you when an app you optimized has updated, it keeps that app's path, identifier, version, and build number. It also counts the space you saved. All of this stays on your Mac. You can remove earlier scans under **What Grew**, each change on the **Undo** page, the list of optimized apps in **Settings → Updates**, and the count at the bottom of the sidebar.
+
+Messages from Archify and its helper can include file paths in local logs. The Terminal tool can also save messages to a file if you use `-L`. Check logs for private names and paths before sharing them.
 
 ## How it works
 
 Universal binaries hold one slice of code per architecture, and each slice carries its own signature. Archify keeps the slice your Mac needs, byte for byte, so that signature still matches.
 
-The files that remain are stored with macOS's transparent compression, the format Apple's own installers use. Apps read them unchanged; they only take less space on disk. Archify always shows sizes as space on disk.
+The files that remain are stored with macOS's own compression where that saves space. Apps read the same contents. Sizes shown before a change are estimates. Files that share space with a copy free less.
+
+Merged files are APFS clones, the same thing Finder makes when you duplicate a file. Both files use the same blocks on disk until one of them changes. A copy on another disk takes its full size.
 
 ## Advanced options
 
-Under **Advanced** in Optimize a Copy:
+Optimize a Copy needs room for a second app. It prepares the copy in a hidden folder. If the copy is still running, quit it and reopen Archify so it can clean up. The following options are under **Advanced**.
 
-- **Open the copied app once before optimizing** lets the copy finish its first-launch setup.
+- **Open the copied app once before optimizing** lets the copy finish its first-launch setup. If the copy doesn't quit afterwards, Archify stops and tells you.
 - **Use arm64e target** keeps the arm64e code instead of arm64. Use it only when the app contains an arm64e slice.
 - **Signature handling** is **Preserve signature** by default. **Re-sign locally** (ad-hoc) and **Use LDID** are for an app that will not open after optimizing. Re-signing changes the app's identity and can affect Keychain access, updates, or copy protection, so use them only when needed. **Use LDID** needs [`ldid`](https://formulae.brew.sh/formula/ldid), for example from `brew install ldid`.
 
 ## Command-line tool
 
-`archify.py` offers the same safe, transactional optimization from Terminal. It always works on a copy and never overwrites an existing app. Run it as your own user; it refuses to run as root or with `sudo`, which it never needs. The output folder must be one that other users can't change, such as a folder in your home folder.
+`archify.py` optimizes copies from Terminal. It leaves existing apps in place. If one app fails, any copies already finished stay in the output folder. Run it as your own user. It refuses to run as root or with `sudo`. Choose an output folder other users can't change, such as a folder in your home folder.
 
     python3 archify.py -app APP [APP ...] [-o OUTPUT_DIR] [-arch ARCH]
-                       [-ld LDID] [-Ns] [-Ne] [-cs] [-l] [-Nc]
+                       [-ld LDID] [-Ns] [-Ne] [-cs] [--launch | -l]
+                       [-L LOG_FILE] [-n] [-Nc]
 
 | Option | Meaning |
 | --- | --- |
 | `-app`, `--app_dir` | One or more apps to copy and optimize |
-| `-o`, `--output_dir` | Folder for the optimized copies |
+| `-o`, `--output_dir` | Existing folder for the copies. Defaults to the current folder |
 | `-arch`, `--arch` | Architecture to keep (default: this Mac's, even under Rosetta) |
 | `-ld`, `--ldid` | Path to an `ldid` executable |
 | `-Ns`, `--no_sign` | Don't sign with `ldid` |
-| `-Ne`, `--no_entitlements` | Don't reuse entitlements when signing |
-| `-cs`, `--codesign` | Ad-hoc sign the copy with `codesign` |
-| `-l`, `--no_launch` | Don't launch the copy before optimizing |
-| `-n`, `--dry_run` | Only list the binaries that would be thinned and the space it would free; nothing is copied or changed |
-| `-Nc`, `--no_compress` | Don't compress the thinned binaries |
+| `-Ne`, `--no_entitlements` | Don't reuse entitlements when signing, with `ldid` or `codesign` |
+| `-cs`, `--codesign` | Ad-hoc sign the copy with `codesign` instead of `ldid` |
+| `--launch` | Open the copy for about 10 seconds before optimizing, then send SIGTERM. Don't work in the copy. It may close without asking you to save. If it may still be open, the tool stops work on that copy and tells you where it is |
+| `-l`, `--no_launch` | Don't open the copy before optimizing (the default) |
+| `-L`, `--log_file` | Also save the messages to a new file. They can include private paths (default: no log) |
+| `-n`, `--dry_run` | List which binaries would change and estimate the space saved by removing code. No app is copied or changed |
+| `-Nc`, `--no_compress` | Don't compress the binaries |
 
-Example:
+If the original app's signature is missing, not valid or can't be checked, `archify.py` says so and still makes the copy. Open the copy before you delete the original.
 
-    python3 archify.py -app "/Applications/Example.app" -o "$HOME/Desktop/Archified" -Ns -l
+This example saves a copy of Example.app in a folder on your Desktop.
+
+    mkdir -p "$HOME/Desktop/Archified"
+    python3 archify.py -app "/Applications/Example.app" -o "$HOME/Desktop/Archified" -Ns
 
 ## Building from source
 
@@ -117,7 +159,7 @@ Open `archify.xcodeproj` in Xcode, or build and test from Terminal:
     xcodebuild -project archify.xcodeproj -scheme archifyTests test
     python3 -m unittest discover -s tests -p 'test_*.py'
 
-Debug builds are ad-hoc signed and do everything except install the privileged helper, which only trusts apps signed by the release team. To test the helper with your own Apple team, use `ARCHIFY_DEBUG_TEAM_ID=<team id> scripts/build-privileged-debug.sh`. Release builds are produced with `scripts/build-release.sh`.
+Debug builds use ad-hoc signing by default. The release helper only accepts apps signed by the release team. To test the helper with your own Apple team, use `ARCHIFY_DEBUG_TEAM_ID=<team id> scripts/build-privileged-debug.sh`. For release builds, run `scripts/build-release.sh`. Each build gets a new folder in `dist`. With `--generate-appcast`, the script puts the new feed next to the build. Copy it to the published feed after you upload the release.
 
 See [CHANGELOG.md](CHANGELOG.md) for what's new, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 

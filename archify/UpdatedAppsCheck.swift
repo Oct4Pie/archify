@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Combine
 import SwiftUI
 
 /// When Archify opens, looks at the apps Optimize Apps changed before and
@@ -20,8 +21,14 @@ final class UpdatedAppsCheck: ObservableObject {
     var count: Int { paths.count }
     @Published private(set) var isDismissed = false
 
+    private var forgetting: AnyCancellable?
     private var hasRun = false
     private var hasTakenPaths = false
+
+    private init() {
+        forgetting = NotificationCenter.default.publisher(for: OptimizationHistory.wasForgotten)
+            .sink { [weak self] _ in self?.paths = [] }
+    }
 
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
@@ -50,7 +57,8 @@ final class UpdatedAppsCheck: ObservableObject {
                     )
             }
             DispatchQueue.main.async {
-                self.paths = updated
+                // The person may have had them forgotten in the meantime.
+                self.paths = OptimizationHistory().isEmpty ? [] : updated
             }
         }
     }
@@ -104,6 +112,91 @@ struct UpdatedAppsBanner: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(0.08))
+        }
+    }
+}
+
+/// Files someone saved while Archify was replacing them. Shown above every
+/// page until the person has looked at them, also after a restart.
+final class KeptVersionsList: ObservableObject {
+    static let shared = KeptVersionsList()
+    @Published private(set) var versions: [KeptVersion] = []
+    private var changes: [AnyCancellable] = []
+
+    private init() {
+        changes = [KeptVersions.changed, NSApplication.didBecomeActiveNotification].map { name in
+            NotificationCenter.default.publisher(for: name).sink { [weak self] _ in self?.refresh() }
+        }
+        refresh()
+    }
+
+    private func refresh() {
+        DispatchQueue.global(qos: .utility).async {
+            let versions = KeptVersions().all()
+            DispatchQueue.main.async { if self.versions != versions { self.versions = versions } }
+        }
+    }
+
+    /// Leaves the file where it is.
+    func forget(_ version: KeptVersion) { KeptVersions().remove(version) }
+}
+
+struct KeptVersionsBanner: View {
+    @ObservedObject private var list = KeptVersionsList.shared
+
+    var body: some View {
+        if !list.versions.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(
+                    list.versions.count == 1 ? "1 file has two versions" : "\(list.versions.count) files have two versions",
+                    systemImage: "doc.on.doc"
+                )
+                .font(.subheadline.weight(.semibold))
+                Text("They were saved while Archify was replacing them, so it kept both. Compare the two and keep the one you want.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if list.versions.count > 3 {
+                    ScrollView { rows }.frame(height: 120)
+                } else {
+                    rows
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.1))
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 6) {
+            ForEach(list.versions) { version in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text((version.original as NSString).lastPathComponent)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("Other version: " + version.place.abbreviatedPath)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(version.place)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Show Both") {
+                        let paths = [version.original, version.place].filter { FileManager.default.fileExists(atPath: $0) }
+                        NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
+                    }
+                    .accessibilityLabel("Show both versions of \((version.original as NSString).lastPathComponent)")
+                    Button("Done") { list.forget(version) }
+                        .help("Take this off the list. Both files stay where they are.")
+                        .accessibilityLabel("Done with \((version.original as NSString).lastPathComponent)")
+                }
+                .controlSize(.small)
+            }
         }
     }
 }

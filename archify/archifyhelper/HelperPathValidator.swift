@@ -8,126 +8,278 @@ struct ValidatedHelperPath {
     let identity: FileSystemIdentity
 }
 
+/// Removes folders from an app, all of them or none. They move out of the app
+/// first, one step each, so the app never has part of a folder. Only once all
+/// are out are they deleted. What goes where is written down before, so a
+/// removal that was cut short is put back.
 struct SecureDirectoryRemover {
-    static let partialRemovalMessage =
-        "Some files in the language folder could not be removed. The folder was partly removed."
+    static let appChangedMessage =
+        "The app changed after the scan, so it was left alone. Scan again to see what it needs now."
+    static let wouldBreakSignatureMessage =
+        "Removing these languages would break the app's signature, so they were left as they were."
+    static let stagingPrefix = ".archify-languages-"
+    private static let recordName = "removal.plist"
 
-    func remove(_ target: ValidatedHelperPath) -> String? {
-        let rootFD = target.rootPath.withCString { pointer in
-            Darwin.open(
-                pointer,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-            )
-        }
-        guard rootFD >= 0 else {
-            return "Unable to open the allowed root safely."
-        }
-        defer { close(rootFD) }
-
-        guard let parent = openParentDirectory(
-            rootFD: rootFD,
-            components: target.relativeComponents
-        ) else {
-            return "Unable to open the target parent safely."
-        }
-        defer { close(parent.fd) }
-
-        guard FileSystemUtilities.identity(
-            atDirectoryFD: parent.fd,
-            name: parent.leaf,
-            requireDirectory: true
-        ) == target.identity else {
-            return "The language directory changed before removal."
+    /// What a removal takes out. It exists from before the first move until
+    /// all are out and checked.
+    private struct Record: Codable {
+        struct Folder: Codable {
+            /// Its place in the app.
+            let path: [String]
+            let staged: String
+            let inode: UInt64
         }
 
-        let claimedName = ".archify-remove-" + UUID().uuidString
-        guard renameEntry(
-            directoryFD: parent.fd,
-            fromName: parent.leaf,
-            toName: claimedName
-        ) else {
-            if Self.isNotPermitted(errno) {
-                return ApplicationThinner.changeNotPermittedMessage
+        let application: String
+        let inode: UInt64
+        let folders: [Folder]
+    }
+
+    /// A folder on the app's disk. The helper's own, which no other user can
+    /// change, or the one the app is in.
+    let staging: URL
+    /// Remembers work outside the helper's own folder.
+    var registry: TransactionRegistry?
+    /// Tests replace this one.
+    var isRunning: (_ app: String, _ patience: TimeInterval) -> Bool = OpenFiles.isRunning
+
+    /// Nil when done, otherwise why nothing was removed. `isCurrent` runs once
+    /// the folders are out and nothing is deleted yet.
+    func remove(_ targets: [ValidatedHelperPath], fromApplication application: String, isCurrent: () -> Bool = { true }) -> String? {
+        let applicationFD = open(application, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard applicationFD >= 0 else { return "Unable to open the app safely." }
+        defer { close(applicationFD) }
+        guard flock(applicationFD, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK else {
+            return ApplicationThinner.alreadyChangingMessage
+        }
+        guard recoverWork(forApplication: application) else { return ApplicationThinner.interruptedChangeMessage }
+        // It may have been opened while the person typed their password.
+        guard !isRunning(application, 3) else { return ApplicationThinner.runningMessage }
+        let signature = ApplicationThinner.signatureStrength(ofApplication: application)
+
+        let place = staging.appendingPathComponent(Self.stagingPrefix + UUID().uuidString, isDirectory: true)
+        guard mkdir(place.path, 0o700) == 0 else { return "Unable to prepare the removal." }
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else {
+            rmdir(place.path)
+            return "Unable to prepare the removal."
+        }
+        defer { close(placeFD) }
+        registry?.add(place)
+        // Held until the end, so nothing takes this for interrupted work.
+        guard flock(placeFD, LOCK_EX | LOCK_NB) == 0,
+              Self.write(targets, ofApplication: application, to: placeFD) else {
+            Self.empty(place, registry: registry)
+            return "Unable to prepare the removal."
+        }
+
+        var moved: [(parent: Int32, name: String, staged: String)] = []
+        defer { moved.forEach { close($0.parent) } }
+        func undo(_ reason: String) -> String {
+            var lost: [String] = []
+            for item in moved.reversed() where renameatx_np(placeFD, item.staged, item.parent, item.name, UInt32(RENAME_EXCL)) != 0 {
+                lost.append(item.name)
             }
-            return "Unable to claim the language directory for safe removal."
-        }
-
-        guard FileSystemUtilities.identity(
-            atDirectoryFD: parent.fd,
-            name: claimedName,
-            requireDirectory: true
-        ) == target.identity else {
-            _ = restoreClaimedDirectory(
-                parentFD: parent.fd,
-                claimedName: claimedName,
-                originalName: parent.leaf
-            )
-            return "The language directory changed during removal."
-        }
-
-        let directoryFD = claimedName.withCString { pointer in
-            openat(
-                parent.fd,
-                pointer,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-            )
-        }
-        guard directoryFD >= 0,
-              FileSystemUtilities.identity(
-                ofFileDescriptor: directoryFD,
-                requireDirectory: true
-              ) == target.identity
-        else {
-            if directoryFD >= 0 {
-                close(directoryFD)
+            guard lost.isEmpty else {
+                return "\(reason) \(lost.joined(separator: ", ")) couldn't be put back. Installing the app again fixes this."
             }
-            _ = restoreClaimedDirectory(
-                parentFD: parent.fd,
-                claimedName: claimedName,
-                originalName: parent.leaf
-            )
-            return "Unable to open the language directory safely."
+            Self.empty(place, registry: registry)
+            return reason
         }
 
-        var removedEntries = 0
-        let removalError = removeContents(
-            ofDirectoryFD: directoryFD,
-            removedEntries: &removedEntries
-        )
-        close(directoryFD)
-
-        guard removalError == 0 else {
-            _ = restoreClaimedDirectory(
-                parentFD: parent.fd,
-                claimedName: claimedName,
-                originalName: parent.leaf
-            )
-            // Files deleted before the failure cannot be restored, so only
-            // promise that nothing changed when nothing did.
-            if removedEntries > 0 {
-                return Self.partialRemovalMessage
+        for (index, target) in targets.enumerated() {
+            let rootFD = open(target.rootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard rootFD >= 0 else { return undo("Unable to open the folder safely.") }
+            defer { close(rootFD) }
+            guard let parent = Self.openParentDirectory(rootFD: rootFD, components: target.relativeComponents) else {
+                return undo("Unable to open the folder safely.")
             }
-            if Self.isNotPermitted(removalError) {
-                return ApplicationThinner.changeNotPermittedMessage
+            let staged = String(index)
+            guard FileSystemUtilities.identity(atDirectoryFD: parent.fd, name: parent.leaf, requireDirectory: true) == target.identity else {
+                close(parent.fd)
+                return undo(Self.appChangedMessage)
             }
-            return "Failed to remove all files from the language directory."
+            guard renameatx_np(parent.fd, parent.leaf, placeFD, staged, UInt32(RENAME_EXCL)) == 0 else {
+                let error = errno
+                close(parent.fd)
+                return undo(
+                    error == EPERM || error == EACCES
+                        ? ApplicationThinner.changeNotPermittedMessage
+                        : "A language folder couldn't be removed: \(String(cString: strerror(error)))."
+                )
+            }
+            moved.append((parent.fd, parent.leaf, staged))
+            guard FileSystemUtilities.identity(atDirectoryFD: placeFD, name: staged, requireDirectory: true) == target.identity else {
+                return undo(Self.appChangedMessage)
+            }
         }
-
-        guard claimedName.withCString({
-            unlinkat(parent.fd, $0, AT_REMOVEDIR)
-        }) == 0 else {
-            _ = restoreClaimedDirectory(
-                parentFD: parent.fd,
-                claimedName: claimedName,
-                originalName: parent.leaf
-            )
-            return "Failed to remove the empty language directory."
+        guard ApplicationThinner.keepsSignature(ofApplication: application, strength: signature) else {
+            return undo(Self.wouldBreakSignatureMessage)
         }
+        guard isCurrent() else { return undo(Self.appChangedMessage) }
+        guard !isRunning(application, 0) else { return undo(ApplicationThinner.runningMessage) }
 
+        // The app is done. What can't be deleted now is, the next time.
+        guard unlinkat(placeFD, Self.recordName, 0) == 0 else { return undo("Unable to finish the removal.") }
+        _ = fcntl(placeFD, F_FULLFSYNC)
+        Self.empty(place, registry: registry)
         return nil
     }
 
-    func openParentDirectory(
+    private static func write(_ targets: [ValidatedHelperPath], ofApplication application: String, to placeFD: Int32) -> Bool {
+        guard let inode = FileSystemUtilities.identity(atPath: application, requireDirectory: true)?.inode,
+              targets.allSatisfy({ $0.path.hasPrefix(application + "/") }) else { return false }
+        let record = Record(application: application, inode: inode, folders: targets.enumerated().map { index, target in
+            Record.Folder(
+                path: target.path.dropFirst(application.count + 1).split(separator: "/").map(String.init),
+                staged: String(index), inode: target.identity.inode
+            )
+        })
+        guard let data = try? PropertyListEncoder().encode(record) else { return false }
+        let fd = openat(placeFD, recordName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == data.count
+            && (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0) && fsync(placeFD) == 0
+    }
+
+    // MARK: - Interrupted removals
+
+    private enum Reading {
+        case none
+        case unreadable
+        case found(Record)
+    }
+
+    private static func record(in placeFD: Int32) -> Reading {
+        let fd = openat(placeFD, recordName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return errno == ENOENT ? .none : .unreadable }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard let data = try? handle.readToEnd(), let record = try? PropertyListDecoder().decode(Record.self, from: data) else {
+            return .unreadable
+        }
+        return .found(record)
+    }
+
+    /// The app a removal that was cut short took folders out of.
+    static func interruptedApplication(at place: URL) -> String? {
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else { return errno == ENOENT ? nil : InterruptedWork.unknown }
+        defer { close(placeFD) }
+        switch record(in: placeFD) {
+        case .found(let record): return record.application
+        case .unreadable: return InterruptedWork.unknown
+        case .none: return nil
+        }
+    }
+
+    /// Puts back what earlier removals were cut short in, and deletes what
+    /// finished ones left behind.
+    func recoverLeftovers() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+        for name in names where name.hasPrefix(Self.stagingPrefix) {
+            Self.recover(at: staging.appendingPathComponent(name, isDirectory: true), registry: registry)
+        }
+    }
+
+    private func recoverWork(forApplication application: String) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+        return names.filter { $0.hasPrefix(Self.stagingPrefix) }
+            .map { staging.appendingPathComponent($0, isDirectory: true) }
+            .filter { Self.interruptedApplication(at: $0) == application }
+            .allSatisfy { Self.recover(at: $0, registry: registry, holdsApplication: true) }
+    }
+
+    /// Returns false, and keeps everything, when a folder can't go back now.
+    @discardableResult
+    static func recover(at place: URL, registry: TransactionRegistry? = nil, holdsApplication: Bool = false) -> Bool {
+        guard place.lastPathComponent.hasPrefix(stagingPrefix) else { return false }
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else {
+            guard errno == ENOENT, registry?.canFind(place) != false else { return false }
+            registry?.remove(place)
+            return true
+        }
+        defer { close(placeFD) }
+        guard flock(placeFD, LOCK_EX | LOCK_NB) == 0 else { return false }
+
+        let found: Record
+        switch record(in: placeFD) {
+        case .none:
+            // Nothing was moved yet, or all of it was and the app is done.
+            empty(place, registry: registry)
+            return true
+        case .unreadable:
+            NSLog("Couldn't read what a language removal took out: %@", place.path)
+            return false
+        case .found(let record): found = record
+        }
+
+        guard let device = FileSystemUtilities.identity(ofFileDescriptor: placeFD, requireDirectory: true)?.device else { return false }
+        var application: Int32 = -1
+        // The app may have been renamed since.
+        for path in [found.application, "/.vol/\(device)/\(found.inode)"] where application < 0 {
+            let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else {
+                guard [ENOENT, ENOTDIR, ELOOP].contains(errno) else { return false }
+                continue
+            }
+            if FileSystemUtilities.identity(ofFileDescriptor: fd, requireDirectory: true) == FileSystemIdentity(device: device, inode: found.inode) {
+                application = fd
+            } else {
+                close(fd)
+            }
+        }
+        // It was deleted or replaced, so these have nothing to go back to.
+        guard application >= 0 else {
+            empty(place, registry: registry)
+            return true
+        }
+        defer { close(application) }
+        guard holdsApplication || flock(application, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK else { return false }
+
+        var isComplete = true
+        for folder in found.folders.reversed() {
+            var info = stat()
+            guard fstatat(placeFD, folder.staged, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                // Never moved, or back already.
+                if errno != ENOENT { isComplete = false }
+                continue
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR, UInt64(info.st_ino) == folder.inode else {
+                isComplete = false
+                continue
+            }
+            guard let parent = openParentDirectory(rootFD: application, components: folder.path) else {
+                isComplete = false
+                continue
+            }
+            // A new folder with the same name may have different contents.
+            if renameatx_np(placeFD, folder.staged, parent.fd, parent.leaf, UInt32(RENAME_EXCL)) != 0 { isComplete = false }
+            close(parent.fd)
+        }
+        guard isComplete, unlinkat(placeFD, recordName, 0) == 0 else {
+            NSLog("Couldn't put back all languages of an interrupted removal: %@", place.path)
+            return false
+        }
+        NSLog("Put back the languages of an interrupted removal.")
+        empty(place, registry: registry)
+        return true
+    }
+
+    private static func empty(_ place: URL, registry: TransactionRegistry?) {
+        let placeFD = open(place.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard placeFD >= 0 else { return }
+        let error = SecureDirectoryRemover(staging: place).removeContents(ofDirectoryFD: placeFD)
+        close(placeFD)
+        guard error == 0, rmdir(place.path) == 0 else {
+            NSLog("Couldn't delete all removed language folders: %s", strerror(error == 0 ? errno : error))
+            return
+        }
+        registry?.remove(place)
+    }
+
+    static func openParentDirectory(
         rootFD: Int32,
         components: [String]
     ) -> (fd: Int32, leaf: String)? {
@@ -158,16 +310,8 @@ struct SecureDirectoryRemover {
         return (currentFD, leaf)
     }
 
-    private static func isNotPermitted(_ error: Int32) -> Bool {
-        error == EPERM || error == EACCES
-    }
-
     /// Returns 0 on success, otherwise the `errno` of the first failure.
-    /// `removedEntries` counts what was deleted before any failure.
-    private func removeContents(
-        ofDirectoryFD directoryFD: Int32,
-        removedEntries: inout Int
-    ) -> Int32 {
+    private func removeContents(ofDirectoryFD directoryFD: Int32) -> Int32 {
         let streamFD = dup(directoryFD)
         guard streamFD >= 0,
               let directory = fdopendir(streamFD)
@@ -231,10 +375,8 @@ struct SecureDirectoryRemover {
                     close(childFD)
                     return EBUSY
                 }
-                let childError = removeContents(
-                    ofDirectoryFD: childFD,
-                    removedEntries: &removedEntries
-                )
+                _ = fchflags(childFD, 0)
+                let childError = removeContents(ofDirectoryFD: childFD)
                 close(childFD)
                 guard childError == 0 else {
                     return childError
@@ -244,14 +386,20 @@ struct SecureDirectoryRemover {
                 }) == 0 else {
                     return errno
                 }
-                removedEntries += 1
             } else {
+                // Locked files can move with their folder, but not go.
+                if type == mode_t(S_IFREG), info.st_flags != 0, info.st_nlink == 1 {
+                    let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                    if fd >= 0 {
+                        _ = fchflags(fd, 0)
+                        close(fd)
+                    }
+                }
                 guard name.withCString({
                     unlinkat(directoryFD, $0, 0)
                 }) == 0 else {
                     return errno
                 }
-                removedEntries += 1
             }
         }
 
@@ -271,41 +419,6 @@ struct SecureDirectoryRemover {
                 String(cString: $0)
             }
         }
-    }
-
-    private func renameEntry(
-        directoryFD: Int32,
-        fromName: String,
-        toName: String
-    ) -> Bool {
-        fromName.withCString { fromPointer in
-            toName.withCString { toPointer in
-                renameat(
-                    directoryFD,
-                    fromPointer,
-                    directoryFD,
-                    toPointer
-                ) == 0
-            }
-        }
-    }
-
-    private func restoreClaimedDirectory(
-        parentFD: Int32,
-        claimedName: String,
-        originalName: String
-    ) -> Bool {
-        guard FileSystemUtilities.identity(
-            atDirectoryFD: parentFD,
-            name: originalName
-        ) == nil else {
-            return false
-        }
-        return renameEntry(
-            directoryFD: parentFD,
-            fromName: claimedName,
-            toName: originalName
-        )
     }
 }
 
@@ -344,6 +457,7 @@ struct HelperPathValidator {
               !URL(fileURLWithPath: target.path).deletingLastPathComponent().pathComponents.contains(where: {
                   $0.lowercased().hasSuffix(".app")
               }),
+              !RunningArchify.isAt(target.path),
               FileSystemUtilities.identity(
                 atPath: target.path,
                 requireDirectory: true
@@ -557,7 +671,7 @@ enum PrivilegedTrashRules {
         let rootFD = open(target.rootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard rootFD >= 0 else { return nil }
         defer { close(rootFD) }
-        guard let parent = SecureDirectoryRemover().openParentDirectory(
+        guard let parent = SecureDirectoryRemover.openParentDirectory(
             rootFD: rootFD,
             components: target.relativeComponents
         ) else { return nil }
@@ -630,6 +744,7 @@ struct SecureTrashMover {
         case failed(String)
     }
 
+    static let recoveryWarning = "Check the Trash before you empty it."
     static let otherVolumeMessage =
         "This item is on another disk. Move it to the Trash in Finder."
 
@@ -648,7 +763,7 @@ struct SecureTrashMover {
         }
         defer { close(rootFD) }
 
-        guard let parent = SecureDirectoryRemover().openParentDirectory(
+        guard let parent = SecureDirectoryRemover.openParentDirectory(
             rootFD: rootFD,
             components: target.relativeComponents
         ) else {
@@ -688,10 +803,13 @@ struct SecureTrashMover {
                 // Something swapped the item in after it was checked: put
                 // it back where it was.
                 guard FileSystemUtilities.identity(atDirectoryFD: trashFD, name: candidate) == target.identity else {
-                    _ = candidate.withCString { from in
+                    let restored = candidate.withCString { from in
                         parent.leaf.withCString { to in
                             renameatx_np(trashFD, from, parent.fd, to, UInt32(RENAME_EXCL))
                         }
+                    }
+                    if restored != 0 {
+                        return .failed(Self.recoveryWarning + " Look for “\(candidate)” in Finder. Archify couldn't put it back.")
                     }
                     return .failed("The item changed before it could be moved.")
                 }

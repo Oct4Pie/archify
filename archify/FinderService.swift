@@ -33,7 +33,9 @@ final class FinderService: NSObject, ObservableObject {
         }
 
         DispatchQueue.main.async {
-            self.pendingApps = apps
+            // Those sent while Archify was busy still wait.
+            let waiting = self.pendingApps ?? []
+            self.pendingApps = waiting + apps.filter { !waiting.contains($0) }
             // Opening Archify again brings its window forward, or opens one
             // when macOS started it just for this; the window picks up the
             // apps when it appears.
@@ -53,7 +55,14 @@ final class FinderService: NSObject, ObservableObject {
     }
 }
 
+extension Notification.Name {
+    static let archifyUndoRecovered = Notification.Name("ArchifyUndoRecovered")
+}
+
 final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
+    /// One disk after another.
+    private let recovery = DispatchQueue(label: "archify.recovery", qos: .utility)
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = FinderService.shared
         NSUpdateDynamicServices()
@@ -61,10 +70,46 @@ final class ArchifyAppDelegate: NSObject, NSApplicationDelegate {
         // Puts back changes and removes copies a crash cut short. The list
         // is read now, before anything new can start.
         let unfinished = TransactionRegistry.shared.paths
-        if !unfinished.isEmpty {
-            DispatchQueue.global(qos: .utility).async {
-                ApplicationThinner.recoverRegisteredWork(unfinished, in: .shared)
-            }
+        recover(unfinished)
+        // Some of it may be on a disk that is connected later.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.recover(unfinished)
+        }
+    }
+
+    private func recover(_ unfinished: [String]) {
+        recovery.async {
+            FileSwap.recover()
+            UndoStore().recoverMoves()
+            NotificationCenter.default.post(name: .archifyUndoRecovered, object: nil)
+            let left = Set(TransactionRegistry.shared.paths)
+            let paths = unfinished.filter(left.contains)
+            guard !paths.isEmpty else { return }
+            ApplicationThinner.recoverRegisteredWork(paths, in: .shared)
+            InterruptedChanges.shared.refresh()
+        }
+    }
+}
+
+/// Apps with a change that was cut short and couldn't be put back yet.
+final class InterruptedChanges: ObservableObject {
+    static let shared = InterruptedChanges()
+    @Published private(set) var apps: [String] = []
+    private var own: [String] = [] { didSet { update() } }
+    /// Those Archify Helper was changing.
+    private var helpers: [String] = [] { didSet { update() } }
+
+    private func update() { apps = Array(Set(own + helpers)).sorted() }
+
+    func setFromHelper(_ apps: [String]) { DispatchQueue.main.async { self.helpers = apps } }
+
+    /// Call when nothing is changing apps. May be called from any thread.
+    func refresh() {
+        DispatchQueue.global(qos: .utility).async {
+            let apps = TransactionRegistry.shared.paths
+                .map { URL(fileURLWithPath: $0, isDirectory: true) }
+                .compactMap(InterruptedWork.application)
+            DispatchQueue.main.async { self.own = apps }
         }
     }
 }

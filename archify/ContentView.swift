@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum UtilityType: String, CaseIterable {
+    case overview = "Overview"
     case appProcessor = "Optimize a Copy"
     case sizeCalculation = "Space Savings"
     case langCleaner = "Languages"
@@ -9,9 +10,15 @@ enum UtilityType: String, CaseIterable {
     case applications = "Applications"
     case leftovers = "Cleanup"
     case storage = "Storage"
+    case systemData = "System Data"
+    case duplicates = "Merge Duplicates"
+    case folders = "Compress Folders"
+    case safetyCheck = "Safety Check"
+    case undo = "Undo"
 
     var icon: String {
         switch self {
+        case .overview: return "pyramid"
         case .appProcessor: return "doc.on.doc"
         case .sizeCalculation: return "ruler"
         case .langCleaner: return "globe"
@@ -19,41 +26,63 @@ enum UtilityType: String, CaseIterable {
         case .applications: return "square.grid.2x2"
         case .leftovers: return "trash"
         case .storage: return "chart.pie"
+        case .systemData: return "gearshape.2"
+        case .duplicates: return "square.on.square"
+        case .folders: return "arrow.down.right.and.arrow.up.left"
+        case .safetyCheck: return "checkmark.shield"
+        case .undo: return "arrow.uturn.backward"
         }
     }
 
     var summary: String {
         switch self {
+        case .overview:
+            return "Check for ways to free space"
         case .appProcessor:
             return "Create a smaller copy of one app"
         case .sizeCalculation:
-            return "See exactly how much optimizing would save"
+            return "Estimate how much optimizing could save"
         case .langCleaner:
             return "Remove unused localization files"
         case .batchProcessor:
             return "Make installed apps smaller in place"
         case .applications:
-            return "See everything each app stores on your Mac"
+            return "Uninstall or reset apps, and see the files Archify could match to them"
         case .leftovers:
-            return "Remove leftovers, old installers, and developer caches"
+            return "Remove leftovers, old installers, caches, and logs"
         case .storage:
-            return "See what fills your disk and find files you forgot about"
+            return "See what fills your disk, what grew, and files you forgot about"
+        case .systemData:
+            return "Explore files that can count as System Data"
+        case .duplicates:
+            return "Free the space identical files take without deleting any"
+        case .folders:
+            return "Make files you rarely change take less space"
+        case .safetyCheck:
+            return "See what starts by itself and who made it"
+        case .undo:
+            return "Take back what Archify moved, merged, or compressed"
         }
     }
 
-    static let optimizeTools: [UtilityType] = [
-        .batchProcessor,
-        .appProcessor
-    ]
+    /// The color of what the page is about.
+    var tone: ArchifyTone {
+        switch self {
+        case .storage, .systemData: return .amber
+        case .duplicates, .folders: return .teal
+        case .leftovers: return .rose
+        default: return .blue
+        }
+    }
 
-    static let manageTools: [UtilityType] = [
-        .storage,
+    static let cleanTools: [UtilityType] = [.storage, .leftovers, .systemData]
+
+    static let shrinkTools: [UtilityType] = [.duplicates, .folders]
+
+    static let appTools: [UtilityType] = [
         .applications,
-        .leftovers
-    ]
-
-    static let utilityTools: [UtilityType] = [
-        .sizeCalculation,
+        .batchProcessor,
+        .appProcessor,
         .langCleaner
     ]
 }
@@ -62,7 +91,7 @@ struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var batchProcessing: BatchProcessing
     @ObservedObject private var helperAccess = HelperAccess.shared
-    @State private var selectedUtility: UtilityType? = .batchProcessor
+    @State private var selectedUtility = UtilityType.overview
 
     var body: some View {
         NavigationView {
@@ -123,73 +152,115 @@ struct ContentView: View {
             .padding(.bottom, 10)
 
             List(selection: sidebarSelection) {
-                sidebarSection("Optimize", UtilityType.optimizeTools)
-                sidebarSection("Manage", UtilityType.manageTools)
-                sidebarSection("Tools", UtilityType.utilityTools)
+                sidebarRow(.overview)
+                sidebarSection("Clean", UtilityType.cleanTools)
+                sidebarSection("Shrink", UtilityType.shrinkTools)
+                sidebarSection("Apps", UtilityType.appTools)
+                sidebarSection("Safety", [.safetyCheck])
             }
             .listStyle(.sidebar)
+            .archifyClearList()
 
             Divider()
 
+            undoRow
             SpaceSavedFooter()
         }
         .frame(minWidth: 205, idealWidth: 220, maxWidth: 250)
+        .background(Color.primary.opacity(0.04).background(ArchifyBackdrop()).ignoresSafeArea())
     }
 
     /// Clicking below the last row clears a list's selection. The page
     /// that is open stays open.
     private var sidebarSelection: Binding<UtilityType?> {
         Binding(
-            get: { selectedUtility },
+            // Space Savings belongs to Optimize Apps and has no row.
+            get: { selectedUtility == .sizeCalculation ? .batchProcessor : selectedUtility },
             set: { if let utility = $0 { selectedUtility = utility } }
         )
     }
 
     private func sidebarSection(_ title: String, _ utilities: [UtilityType]) -> some View {
         Section(title) {
-            ForEach(utilities, id: \.self) { utility in
-                // Not a Label: macOS makes the open row's label bold, and
-                // leaves the first one bold after another row is opened.
-                HStack(spacing: 8) {
-                    Image(systemName: utility.icon)
-                        .foregroundStyle(.tint)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    Text(utility.rawValue)
-                        .font(.body.weight(.regular))
-                }
-                .help(utility.summary)
-            }
+            ForEach(utilities, id: \.self) { sidebarRow($0) }
         }
+    }
+
+    /// Below the list, where it stays in view whatever page is open.
+    private var undoRow: some View {
+        let isOpen = selectedUtility == .undo
+        return Button { selectedUtility = .undo } label: {
+            HStack(spacing: 10) {
+                Image(systemName: UtilityType.undo.icon)
+                    .foregroundStyle(.tint)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(UtilityType.undo.rawValue)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(isOpen ? 0.12 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .padding(.top, 8)
+        .help(UtilityType.undo.summary)
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
+    }
+
+    private func sidebarRow(_ utility: UtilityType) -> some View {
+        // Not a Label: macOS makes the open row's label bold, and leaves
+        // the first one bold after another row is opened.
+        HStack(spacing: 8) {
+            Image(systemName: utility.icon)
+                .foregroundStyle(.tint)
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            Text(utility.rawValue)
+                .font(.body.weight(.regular))
+        }
+        .padding(.vertical, 2)
+        .help(utility.summary)
+        .tag(utility)
     }
 
     private var mainContent: some View {
         Group {
-            if let selectedUtility {
-                destinationView(for: selectedUtility)
-                    .id(selectedUtility)
-            } else {
-                welcomeView
-            }
+            destinationView(for: selectedUtility)
+                .id(selectedUtility)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ArchifyBackdrop())
         .safeAreaInset(edge: .top, spacing: 0) {
-            if selectedUtility != .batchProcessor {
-                UpdatedAppsBanner {
-                    selectedUtility = .batchProcessor
-                    batchProcessing.startCalculatingSizes()
+            VStack(spacing: 0) {
+                KeptVersionsBanner()
+                if selectedUtility != .batchProcessor {
+                    UpdatedAppsBanner {
+                        selectedUtility = .batchProcessor
+                        batchProcessing.startCalculatingSizes()
+                    }
                 }
             }
         }
         .onAppear { UpdatedAppsCheck.shared.runOnce() }
-        .onReceive(FinderService.shared.$pendingApps) { _ in takeFinderApps() }
-        .onReceive(UpdatedAppsCheck.shared.$paths) { _ in optimizeUpdatedAppsIfWanted() }
+        .onReceive(UndoViewModel.shared.$isRequested.receive(on: DispatchQueue.main)) { isRequested in
+            guard isRequested else { return }
+            selectedUtility = .undo
+            UndoViewModel.shared.isRequested = false
+        }
+        // A published value is stored only after its subscribers get it.
+        .onReceive(FinderService.shared.$pendingApps.receive(on: DispatchQueue.main)) { _ in takeFinderApps() }
+        .onReceive(UpdatedAppsCheck.shared.$paths.receive(on: DispatchQueue.main)) { _ in optimizeUpdatedAppsIfWanted() }
         .onChange(of: batchProcessing.isScanning) { isScanning in
             // A scan lists the updated apps in Optimize Apps.
             if isScanning { UpdatedAppsCheck.shared.dismiss() }
             whenOptimizeAppsIsFree()
         }
         .onChange(of: batchProcessing.isProcessing) { _ in whenOptimizeAppsIsFree() }
+        // Quitting can end without anything starting.
+        .onChange(of: batchProcessing.isQuittingApps) { _ in whenOptimizeAppsIsFree() }
     }
 
     /// Apps from Finder wait while Optimize Apps is busy, rather than being
@@ -219,39 +290,35 @@ struct ContentView: View {
         }
     }
 
-    private var welcomeView: some View {
-        ArchifyPage {
-            ArchifyPageHeader(
-                title: "Welcome to Archify",
-                subtitle: "Choose a tool from the sidebar to inspect or optimize your macOS applications.",
-                systemImage: "shippingbox"
-            )
-
-            ArchifyNotice(
-                title: "Built around safe defaults",
-                message: "Archify previews what it can save, preserves signatures when possible, and uses Archify Helper only for protected changes inside /Applications.",
-                kind: .info
-            )
-        }
-    }
-
     @ViewBuilder
     private func destinationView(for utility: UtilityType) -> some View {
         switch utility {
+        case .overview:
+            OverviewView { selectedUtility = $0 }
         case .appProcessor:
             AppProcessingView()
         case .sizeCalculation:
-            SizeCalculationView()
+            SizeCalculationView { selectedUtility = .batchProcessor }
         case .langCleaner:
             LanguageCleanerView()
         case .batchProcessor:
-            BatchProcessingView()
+            BatchProcessingView { selectedUtility = .sizeCalculation }
         case .applications:
             ApplicationsView()
         case .leftovers:
             LeftoversView()
         case .storage:
             SpaceMapView()
+        case .systemData:
+            SystemDataView { selectedUtility = $0 }
+        case .duplicates:
+            DuplicatesView()
+        case .folders:
+            FoldersView()
+        case .safetyCheck:
+            SafetyCheckView()
+        case .undo:
+            UndoView()
         }
     }
 }
@@ -311,5 +378,11 @@ struct ContentView_Previews: PreviewProvider {
             .environmentObject(SizeCalculation())
             .environmentObject(ApplicationsViewModel())
             .environmentObject(LeftoversViewModel())
+            .environmentObject(SpaceMapViewModel())
+            .environmentObject(OverviewModel())
+            .environmentObject(DuplicatesViewModel())
+            .environmentObject(FoldersViewModel())
+            .environmentObject(SystemDataViewModel())
+            .environmentObject(SafetyCheckViewModel())
     }
 }

@@ -8,7 +8,10 @@
 import SwiftUI
 
 struct SizeCalculationView: View {
+    @Environment(\.colorScheme) private var scheme
+    private var savingsColor: Color { scheme == .dark ? .green : Color(hex: 0x006033) }
     @EnvironmentObject var sizeCalculation: SizeCalculation
+    let goBack: () -> Void
 
     var body: some View {
         ArchifyPage(fillsHeight: !sizeCalculation.selectedAppPaths.isEmpty) {
@@ -47,9 +50,12 @@ struct SizeCalculationView: View {
         HStack(alignment: .top, spacing: 14) {
             ArchifyPageHeader(
                 title: "Space Savings",
-                subtitle: "Measure exactly how much optimizing would save. Nothing is changed.",
-                systemImage: UtilityType.sizeCalculation.icon
+                subtitle: "Measure how much optimizing would save. Nothing is changed.",
+                tone: UtilityType.sizeCalculation.tone
             )
+
+            Button("Back to Optimize Apps", action: goBack)
+                .buttonStyle(.bordered)
 
             if !sizeCalculation.selectedAppPaths.isEmpty {
                 Button {
@@ -109,7 +115,9 @@ struct SizeCalculationView: View {
         ArchifyCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 4) {
-                    Text("Optimizing would save")
+                    Text(measuredCount == sizeCalculation.selectedAppPaths.count
+                         ? "Optimizing would save about"
+                         : "Optimizing \(measuredCount) of these \(sizeCalculation.selectedAppPaths.count) apps would save about")
                         .font(.headline)
                     measuringInfo
                 }
@@ -117,7 +125,7 @@ struct SizeCalculationView: View {
                     ArchifyMetric(
                         title: "Total",
                         value: sizeCalculation.humanReadableSize(totalThin + totalCompress),
-                        emphasis: .green
+                        emphasis: savingsColor
                     )
                     ArchifyMetric(title: "Code for other Macs", value: sizeCalculation.humanReadableSize(totalThin))
                     ArchifyMetric(title: "Compressing", value: sizeCalculation.humanReadableSize(totalCompress))
@@ -135,15 +143,15 @@ struct SizeCalculationView: View {
                 : "Click Measure to see what each app would save.",
             systemImage: "square.grid.2x2"
         ) {
-            ArchifyRowList(data: orderedApps.map(MeasuredApp.init), fills: true) { app in
-                appRow(app.path)
+            let results = self.results
+            ArchifyRowList(data: orderedApps(results).map(MeasuredApp.init), fills: true, isFixed: true) { app in
+                appRow(app.path, result: results[app.path])
             }
         }
     }
 
-    private func appRow(_ path: String) -> some View {
-        let result = results[path]
-        return HStack(spacing: 10) {
+    private func appRow(_ path: String, result: ScannedApp?) -> some View {
+        HStack(spacing: 10) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: path))
                 .resizable()
                 .frame(width: 32, height: 32)
@@ -167,7 +175,7 @@ struct SizeCalculationView: View {
                          ? "Nothing"
                          : sizeCalculation.humanReadableSize(result.thinSize + result.compressSize))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(result.thinSize + result.compressSize == 0 ? Color.secondary : Color.green)
+                        .foregroundStyle(result.thinSize + result.compressSize == 0 ? Color.primary.opacity(0.84) : savingsColor)
                         .monospacedDigit()
                     Text("of \(sizeCalculation.humanReadableSize(result.totalSize))")
                         .font(.caption)
@@ -177,7 +185,7 @@ struct SizeCalculationView: View {
             }
 
             Button {
-                sizeCalculation.selectedAppPaths.removeAll { $0 == path }
+                sizeCalculation.remove(path)
             } label: {
                 Image(systemName: "xmark.circle.fill")
             }
@@ -199,7 +207,7 @@ struct SizeCalculationView: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(hasResults
-                     ? "Saves \(sizeCalculation.humanReadableSize(totalThin + totalCompress))"
+                     ? "Saves about \(sizeCalculation.humanReadableSize(totalThin + totalCompress))"
                      : "Ready to measure")
                     .font(.headline)
                     .monospacedDigit()
@@ -213,7 +221,7 @@ struct SizeCalculationView: View {
 
             Menu {
                 Picker("Apps' files measured at once", selection: $sizeCalculation.maxConcurrentProcesses) {
-                    ForEach([1, 2, 4, 8, 16], id: \.self) { count in
+                    ForEach([1, 2, 4, 8].filter { $0 == 1 || $0 <= ProcessInfo.processInfo.activeProcessorCount }, id: \.self) { count in
                         Text("\(count)").tag(count)
                     }
                 }
@@ -222,6 +230,8 @@ struct SizeCalculationView: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("Files measured at once")
+            .accessibilityValue("\(sizeCalculation.maxConcurrentProcesses)")
             .help("How many files are measured at once. More is faster but uses more of your Mac.")
             .disabled(sizeCalculation.isCalculating)
 
@@ -241,14 +251,15 @@ struct SizeCalculationView: View {
         Dictionary(sizeCalculation.results.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    private var measuredCount: Int { sizeCalculation.results.count }
+
     private var hasResults: Bool {
         sizeCalculation.showCalculationResult && !sizeCalculation.results.isEmpty
     }
 
     /// Measured apps by what they'd save, then the rest by name.
-    private var orderedApps: [String] {
-        let results = self.results
-        return sizeCalculation.selectedAppPaths.sorted { lhs, rhs in
+    private func orderedApps(_ results: [String: ScannedApp]) -> [String] {
+        sizeCalculation.selectedAppPaths.sorted { lhs, rhs in
             let left = results[lhs].map { $0.thinSize + $0.compressSize }
             let right = results[rhs].map { $0.thinSize + $0.compressSize }
             switch (left, right) {
@@ -264,7 +275,11 @@ struct SizeCalculationView: View {
 
     private func breakdown(_ app: ScannedApp) -> String {
         guard app.thinSize + app.compressSize > 0 else {
-            return "Already as small as it can be"
+            if app.isIncomplete { return "Some of it couldn't be read" }
+            if app.sharesStorage { return "A copy of it shares its storage, so removing code won't free space" }
+            return app.needsAllCode
+                ? "Part of it needs the code for other Macs"
+                : "Nothing to save"
         }
         var parts: [String] = []
         if app.thinSize > 0 {
@@ -273,6 +288,8 @@ struct SizeCalculationView: View {
         if app.compressSize > 0 {
             parts.append("\(sizeCalculation.humanReadableSize(app.compressSize)) by compressing")
         }
+        if app.sharesStorage { parts.append("a copy shares some of its storage") }
+        if app.isIncomplete { parts.append("some of it couldn't be read") }
         return parts.joined(separator: " · ")
     }
 
@@ -317,7 +334,7 @@ private struct MeasuredApp: Identifiable {
 
 struct SizeCalculationView_Previews: PreviewProvider {
     static var previews: some View {
-        SizeCalculationView()
+        SizeCalculationView {}
             .environmentObject(SizeCalculation())
     }
 }

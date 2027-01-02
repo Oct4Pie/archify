@@ -2,7 +2,7 @@ import Combine
 import Darwin
 import Foundation
 
-struct FileSystemIdentity: Equatable {
+struct FileSystemIdentity: Hashable {
     let device: UInt64
     let inode: UInt64
 }
@@ -329,6 +329,29 @@ enum MachOInspector {
         return result.isEmpty ? nil : result
     }
 
+    /// Code macOS starts, or loads into a program.
+    struct Image {
+        let isProgram: Bool
+        let architectures: [String]
+    }
+
+    /// Nil for object files, debug symbols, static libraries and anything
+    /// else that never runs.
+    static func image(atPath path: String) -> Image? {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard let slices = slices(ofFileDescriptor: fd), let first = slices.first,
+              first.offset <= UInt64(off_t.max)
+        else { return nil }
+        let header = readStart(of: fd, length: 16, offset: off_t(first.offset))
+        guard case .thin(let order) = headerKind(in: header),
+              let type = readUInt32(header, offset: 12, order: order),
+              [UInt32(MH_EXECUTE), UInt32(MH_DYLIB), UInt32(MH_BUNDLE)].contains(type)
+        else { return nil }
+        return Image(isProgram: type == UInt32(MH_EXECUTE), architectures: slices.map(\.architecture))
+    }
+
     /// Whether every architecture in a universal file is code. Those in a
     /// universal static library are archives, which stay as they are.
     static func holdsOnlyCode(atPath path: String) -> Bool {
@@ -599,12 +622,58 @@ enum ArchitectureUtilities {
             return "x86_64h"
         }
 
-        if ["arm64", "arm64e"].contains(targetArchitecture),
-           architectures.contains("x86_64") {
-            return "x86_64"
-        }
-
         return nil
+    }
+
+    /// The code to keep in a whole app, or nil when nothing can be removed:
+    /// a program, library or plug-in in it lacks the kind the others would
+    /// keep. A program and what it loads need the same kind, so the choice
+    /// is made once for the app, never file by file.
+    static func keptArchitecture(for images: [MachOInspector.Image], target: String) -> String? {
+        func isApple(_ image: MachOInspector.Image) -> Bool {
+            image.architectures.contains { $0.hasPrefix("arm64") && $0 != "arm64_32" }
+        }
+        func isIntel(_ image: MachOInspector.Image) -> Bool {
+            image.architectures.contains { $0 == "x86_64" || $0 == "x86_64h" }
+        }
+        // macOS can't run i386 or PowerPC code, so it doesn't count.
+        let images = images.filter { isApple($0) || isIntel($0) }
+        let programs = images.filter(\.isProgram)
+        let wantsApple = target.hasPrefix("arm64")
+        let has = wantsApple ? isApple : isIntel
+        // An app only for the other kind of Mac keeps that kind throughout.
+        let isForOther = !images.isEmpty && !(programs.isEmpty ? images : programs).contains(where: has)
+        guard images.allSatisfy(isForOther ? (wantsApple ? isIntel : isApple) : has) else { return nil }
+        let target = !isForOther ? target : wantsApple ? "x86_64" : "arm64"
+        // Which of the kind each program would keep. A program can't load a
+        // library that lacks it, and nothing shows who loads what, so all of
+        // the app has to have the same one.
+        let kept = Set((programs.isEmpty ? images : programs).compactMap {
+            preferredSlice(from: $0.architectures + ["none"], targetArchitecture: target)
+        })
+        guard kept.count < 2 else { return nil }
+        let choice = kept.first ?? target
+        // Intel code for newer processors also loads the general kind.
+        return images.allSatisfy { image in
+            image.architectures.contains(choice) || choice == "x86_64h" && image.architectures.contains("x86_64")
+        } ? choice : nil
+    }
+
+    /// `keptArchitecture` for the files of an app.
+    static func keptArchitecture(forFiles paths: [String], target: String) -> String? {
+        let lock = NSLock()
+        var images: [MachOInspector.Image] = []
+        // A few hundred at a time, so each step is worth a thread.
+        let step = 256
+        DispatchQueue.concurrentPerform(iterations: (paths.count + step - 1) / step) { index in
+            let found = paths[(index * step)..<min((index + 1) * step, paths.count)]
+                .compactMap(MachOInspector.image)
+            guard !found.isEmpty else { return }
+            lock.lock()
+            images += found
+            lock.unlock()
+        }
+        return keptArchitecture(for: images, target: target)
     }
 
     static func executableSupportsHost(
@@ -680,6 +749,9 @@ struct OptimizationHistory {
     }
 
     private static let key = "OptimizedApps"
+    /// Records are read, changed and stored as one step, so a check that was
+    /// under way never brings back what someone had forgotten.
+    private static let lock = NSRecursiveLock()
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -688,11 +760,20 @@ struct OptimizationHistory {
 
     func record(_ appPath: String) {
         guard let bundleID = Self.bundleID(of: appPath) else { return }
+        change {
+            $0[appPath] = [
+                "bundleID": bundleID,
+                "version": Self.version(of: appPath) ?? "",
+                "build": Self.build(of: appPath) ?? ""
+            ]
+        }
+    }
+
+    private func change(_ update: (inout [String: [String: String]]) -> Void) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         var records = storedRecords()
-        records[appPath] = [
-            "bundleID": bundleID,
-            "version": Self.version(of: appPath) ?? ""
-        ]
+        update(&records)
         defaults.set(records, forKey: Self.key)
     }
 
@@ -700,7 +781,10 @@ struct OptimizationHistory {
     /// replaced by a different one at the same path is not included.
     func optimizedApps() -> [String] {
         currentRecords()
-            .filter { $0.value["bundleID"] == Self.bundleID(of: $0.key) }
+            .filter { path, record in
+                guard let identifier = Self.bundleID(of: path) else { return false }
+                return record["bundleID"] == identifier
+            }
             .keys
             .sorted()
     }
@@ -720,19 +804,22 @@ struct OptimizationHistory {
     func updates(among scannedPaths: [String]) -> [Update] {
         let records = currentRecords()
         return scannedPaths.compactMap { path in
-            guard let record = records[path],
-                  record["bundleID"] == Self.bundleID(of: path)
+            guard let record = records[path], let identifier = Self.bundleID(of: path),
+                  record["bundleID"] == identifier
             else {
                 return nil
             }
             let previous = record["version"].flatMap { $0.isEmpty ? nil : $0 }
             let current = Self.version(of: path)
-            guard previous != current else { return nil }
-            return Update(
-                path: path,
-                previousVersion: previous,
-                currentVersion: current
-            )
+            // Archify 1.7 didn't write down the build.
+            let build = Self.build(of: path)
+            let isNewBuild = record["build"].map { $0 != build ?? "" } ?? false
+            // It may have been forgotten since.
+            guard previous != current || isNewBuild, storedRecords()[path] != nil else { return nil }
+            guard previous == current, let version = current, let old = record["build"], let build else {
+                return Update(path: path, previousVersion: previous, currentVersion: current)
+            }
+            return Update(path: path, previousVersion: "\(version) (\(old))", currentVersion: "\(version) (\(build))")
         }
     }
 
@@ -740,17 +827,25 @@ struct OptimizationHistory {
         storedRecords().isEmpty
     }
 
+    static let wasForgotten = Notification.Name("ArchifyOptimizedAppsWereForgotten")
+
+    /// Call on the main thread.
+    func forgetAll() {
+        Self.lock.lock()
+        defaults.removeObject(forKey: Self.key)
+        Self.lock.unlock()
+        NotificationCenter.default.post(name: Self.wasForgotten, object: nil)
+    }
+
     /// Stored records, after dropping those of apps that are gone.
     private func currentRecords() -> [String: [String: String]] {
-        var records = storedRecords()
-        let missing = records.keys.filter {
+        let records = storedRecords()
+        let missing = Set(records.keys.filter {
             !FileManager.default.fileExists(atPath: $0)
-        }
-        if !missing.isEmpty {
-            missing.forEach { records.removeValue(forKey: $0) }
-            defaults.set(records, forKey: Self.key)
-        }
-        return records
+        })
+        // Only what is still stored: some of it may have been forgotten.
+        if !missing.isEmpty { change { $0 = $0.filter { !missing.contains($0.key) } } }
+        return records.filter { !missing.contains($0.key) }
     }
 
     private func storedRecords() -> [String: [String: String]] {
@@ -787,8 +882,12 @@ struct OptimizationHistory {
     }
 
     private static func bundleID(of appPath: String) -> String? {
-        infoValue("CFBundleIdentifier", of: appPath)
+        guard let identifier = infoValue("CFBundleIdentifier", of: appPath),
+              !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return identifier
     }
+
+    private static func build(of appPath: String) -> String? { infoValue("CFBundleVersion", of: appPath) }
 
     private static func version(of appPath: String) -> String? {
         infoValue("CFBundleShortVersionString", of: appPath)

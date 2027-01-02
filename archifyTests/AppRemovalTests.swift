@@ -11,6 +11,22 @@ private final class RecordingFileManager: FileManager {
     }
 }
 
+/// Something else takes the item's name right before it moves, and its name
+/// again right after.
+private final class ReplacingFileManager: FileManager {
+    var trash = ""
+    var fillsAgain = false
+
+    override func trashItem(at url: URL, resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?) throws {
+        let place = trash + "/" + url.lastPathComponent
+        rename(url.path, trash + "/first")
+        try Data("someone else's".utf8).write(to: url)
+        rename(url.path, place)
+        if fillsAgain { try Data("newer".utf8).write(to: url) }
+        outResultingURL?.pointee = NSURL(fileURLWithPath: place)
+    }
+}
+
 final class TrashPolicyTests: XCTestCase {
     private var root: URL!
     private var caches: URL!
@@ -33,6 +49,70 @@ final class TrashPolicyTests: XCTestCase {
             }
         }
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testAReplacementThatCannotGoBackIsNotReportedAsMoved() throws {
+        for fillsAgain in [false, true] {
+            let folder = caches.appendingPathComponent("run-\(fillsAgain)"), trash = root.appendingPathComponent("trash-\(fillsAgain)")
+            for url in [folder, trash] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+            let path = folder.appendingPathComponent("data").path
+            try Data("reviewed".utf8).write(to: URL(fileURLWithPath: path))
+            let manager = ReplacingFileManager()
+            manager.trash = trash.path
+            manager.fillsAgain = fillsAgain
+            var trasher = Trasher(policy: TrashPolicy(allowedDirectories: [folder.path]), fileManager: manager)
+            trasher.reviewed = ReviewedItem.all([path])
+            let outcome = trasher.moveToTrash([path])[0]
+            XCTAssertFalse(outcome.succeeded)
+            XCTAssertNil(outcome.job)
+            let place = trash.appendingPathComponent("data").path
+            XCTAssertEqual(outcome.error, fillsAgain ? ReviewedItem.replacedMessage(in: place) : ReviewedItem.changedMessage)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), fillsAgain ? "newer" : "someone else's")
+            XCTAssertEqual(FileManager.default.fileExists(atPath: place), fillsAgain)
+        }
+    }
+
+    func testALateReplyRecordsTheMoveOnlyOnce() {
+        for found in [true, false] {
+            var answers = 0, moves: [String] = []
+            let reply = TrashMoveReply(findMove: { found ? "moved" : nil }, lateMove: { moves.append($0) })
+            func report(_ success: Bool, _ message: String?) {
+                answers += 1
+                XCTAssertEqual(success, found)
+                if success, let message { moves.append(message) }
+            }
+            reply.receive(false, "timeout", report: report)
+            reply.receive(true, "moved", report: report)
+            XCTAssertEqual(answers, 1)
+            XCTAssertEqual(moves, ["moved"])
+        }
+
+        var answers = 0
+        let reply = TrashMoveReply(findMove: { XCTFail(); return nil }, lateMove: { _ in XCTFail() })
+        reply.receive(true, "moved") { success, _ in
+            XCTAssertTrue(success)
+            answers += 1
+        }
+        reply.receive(false, "timeout") { _, _ in XCTFail() }
+        XCTAssertEqual(answers, 1)
+    }
+
+    func testDocumentsMovedToAnotherDiskSinceReviewStayThere() throws {
+        let previous = ArchifySupport.home
+        ArchifySupport.home = root.path
+        defer { ArchifySupport.home = previous }
+        let target = caches.appendingPathComponent("New Location")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let policy = TrashPolicy(allowedDirectories: [caches.path])
+        XCTAssertNil(policy.refusal(for: target.path))
+        let reviewed = ReviewedItem.all([target.path])
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Documents"), withDestinationURL: target
+        )
+        let recorder = RecordingFileManager()
+        let mover = Trasher(policy: policy, fileManager: recorder, reviewed: reviewed)
+        XCTAssertEqual(mover.moveToTrash([target.path]).first?.error, TrashPolicy.Refusal.importantFolder.message)
+        XCTAssertTrue(recorder.trashed.isEmpty)
     }
 
     func testImportantFoldersNeverMove() throws {
@@ -130,6 +210,91 @@ final class TrashPolicyTests: XCTestCase {
         XCTAssertEqual(policy.refusal(for: locked.path), .needsAdministrator)
     }
 
+    func testAnAppWithABackgroundProgramCannotMove() throws {
+        let app = applications.appendingPathComponent("Tool.app")
+        try makeDirectory(app)
+        let program = app.appendingPathComponent("Background")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/cat"), to: program)
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", program.path]
+        try sign.run()
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
+        let pipe = Pipe(), child = Process()
+        child.executableURL = program
+        child.standardInput = pipe
+        try child.run()
+        defer { child.endTestProgram(input: pipe) }
+        XCTAssertTrue(OpenFiles.isRunning(in: app.path))
+        let manager = RecordingFileManager()
+        let result = Trasher(policy: policy, fileManager: manager).moveToTrash([app.path])
+        XCTAssertFalse(result[0].succeeded)
+        XCTAssertTrue(manager.trashed.isEmpty)
+    }
+
+    func testAFailedJobLookupDoesNotMeanTheJobStopped() {
+        XCTAssertNil(LaunchControl.isLoaded("test", query: { _ in -1 }))
+        XCTAssertNil(LaunchControl.isLoaded("test", query: { _ in 1 }))
+        XCTAssertEqual(LaunchControl.isLoaded("test", query: { _ in 0 }), true)
+        XCTAssertEqual(LaunchControl.isLoaded("test", query: { _ in 113 }), false)
+    }
+
+    func testRefreshingASettingsFileNeverPicksAReplacementFolder() throws {
+        let url = caches.appendingPathComponent("com.example.Tool.plist")
+        try Data("old".utf8).write(to: url)
+        let file = try XCTUnwrap(ReviewedItem(path: url.path))
+        try Data("new settings".utf8).write(to: url, options: .atomic)
+        XCTAssertTrue(try XCTUnwrap(file.updated(url.path)).matches(url.path))
+
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        try Data("draft".utf8).write(to: url.appendingPathComponent("Draft.txt"))
+        XCTAssertNil(file.updated(url.path))
+    }
+
+    func testHelperGetsTheIdentityThatWasReviewed() throws {
+        let item = caches.appendingPathComponent("example")
+        try Data("first".utf8).write(to: item)
+        let reviewed = try XCTUnwrap(ReviewedItem(path: item.path))
+        let expected = try XCTUnwrap(ItemToken.of(item.path))
+        XCTAssertTrue(reviewed.matches(item.path))
+        try Data("later".utf8).write(to: item, options: .atomic)
+        XCTAssertNotEqual(ItemToken.of(item.path), expected)
+        let submitted = reviewed.token
+        XCTAssertEqual(submitted, expected)
+    }
+
+    func testOnlyTheItemThatWasReviewedMoves() throws {
+        let manager = RecordingFileManager()
+        var paths: [String: String] = [:]
+        for name in ["same", "replaced", "edited", "folder"] {
+            let url = caches.appendingPathComponent(name)
+            if name == "folder" {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            } else {
+                try Data(name.utf8).write(to: url)
+            }
+            paths[name] = url.path
+        }
+        let reviewed = ReviewedItem.all(Array(paths.values))
+        try FileManager.default.moveItem(atPath: paths["replaced"]!, toPath: paths["replaced"]! + "-old")
+        try Data("replaced".utf8).write(to: URL(fileURLWithPath: paths["replaced"]!))
+        try Data("something longer".utf8).write(to: URL(fileURLWithPath: paths["edited"]!))
+        try Data("x".utf8).write(to: URL(fileURLWithPath: paths["folder"]! + "/new"))
+        let trasher = Trasher(
+            policy: TrashPolicy(allowedDirectories: [caches.path]), fileManager: manager,
+            reviewed: reviewed, stopLaunchAgent: { _ in .wasNotLoaded }
+        )
+
+        let outcomes = trasher.moveToTrash(["same", "replaced", "edited", "folder"].map { paths[$0]! })
+
+        XCTAssertEqual(manager.trashed, [paths["same"]!, paths["folder"]!])
+        XCTAssertEqual(outcomes[1].error, ReviewedItem.changedMessage)
+        XCTAssertEqual(outcomes[2].error, ReviewedItem.changedMessage)
+        XCTAssertEqual(reviewed[paths["replaced"]!]?.currentPath, paths["replaced"]! + "-old")
+    }
+
     func testTrasherMovesOnlyAllowedItemsAndStopsLaunchAgents() throws {
         let allowed = caches.appendingPathComponent("com.example.App")
         try makeDirectory(allowed)
@@ -137,7 +302,10 @@ final class TrashPolicyTests: XCTestCase {
         var stopped: [String] = []
         var trasher = Trasher(policy: policy)
         trasher.fileManager = fileManager
-        trasher.stopLaunchAgent = { stopped.append($0) }
+        trasher.stopLaunchAgent = {
+            stopped.append($0)
+            return .stopped
+        }
 
         let outcomes = trasher.moveToTrash([allowed.path, "/etc/hosts"])
 
@@ -200,6 +368,17 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertFalse(LeftoverScanner.isKnown("com.example.Application", known: known))
     }
 
+    func testCatalystAppsKeepTheirDataWithEitherIdentifier() throws {
+        try make("Containers/maccatalyst.com.example.App", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
+        let scanner = LeftoverScanner(homeLibrary: library)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: ["com.example.app"]).isEmpty)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: ["maccatalyst.com.example.app"]).isEmpty)
+        XCTAssertTrue(scanner.leftovers(knownIdentifiers: [], isInstalled: { $0 == "maccatalyst.com.example.App" }).isEmpty)
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.App.Helper", known: ["maccatalyst.com.example.app"]))
+        XCTAssertTrue(LeftoverScanner.isKnown("com.example.Suite", known: ["maccatalyst.com.example.suite.editor"]))
+        XCTAssertEqual(scanner.leftovers(knownIdentifiers: []).map(\.identifier), ["com.example.App"])
+    }
+
     func testFindsDataOfRemovedAppsAndMarksRecentChanges() throws {
         let old = Date(timeIntervalSinceNow: -60 * 24 * 60 * 60)
         try make("Preferences/com.gone.App.plist", modified: old)
@@ -225,6 +404,36 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(byID["com.cli.tool"]?.isRecommended, false)
     }
 
+    func testARecentOrPersonalFileDeepInsideKeepsAFolderUnselected() throws {
+        let old = Date(timeIntervalSinceNow: -60 * 24 * 60 * 60)
+        for (id, file, date) in [
+            ("com.gone.Quiet", "Data/Library/Caches/b/state.db", old),
+            ("com.gone.Active", "Data/Library/Caches/b/state.db", Date()),
+            ("com.gone.Writer", "Data/Documents/a/Novel.docx", old)
+        ] {
+            try make("Containers/\(id)/\(file)", modified: date)
+            var folder = "Containers/\(id)/\(file)"
+            while folder.contains("/") {
+                folder = (folder as NSString).deletingLastPathComponent
+                try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: library.appendingPathComponent(folder).path)
+            }
+        }
+
+        let groups = LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: [])
+        let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.identifier, $0) })
+
+        XCTAssertEqual(byID["com.gone.Quiet"]?.isRecommended, true)
+        XCTAssertEqual(byID["com.gone.Active"]?.cautions, ["Changed recently"])
+        XCTAssertEqual(byID["com.gone.Writer"]?.cautions, ["May hold your documents"])
+        // Another reason never hides that one.
+        let related = LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: ["com.gone.other"], now: old)
+        XCTAssertEqual(related.first { $0.identifier == "com.gone.Writer" }?.cautions, [
+            "May hold your documents", "Changed recently", "Same developer as an installed app"
+        ])
+        let quiet = try XCTUnwrap(byID["com.gone.Quiet"])
+        XCTAssertNil(quiet.without(Set(quiet.items.map(\.path))))
+    }
+
     func testRegisteredAppsAreNeverLeftovers() throws {
         try make("Containers/com.registered.App", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
 
@@ -245,6 +454,22 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(groups.map(\.identifier), ["com.registered.Other"])
     }
 
+    func testAnInstalledAppsXPCServiceKeepsItsOwnContainer() throws {
+        let app = library.deletingLastPathComponent().appendingPathComponent("Example.app")
+        let service = app.appendingPathComponent("Contents/XPCServices/Worker.xpc")
+        for (bundle, identifier) in [(app, "com.example.App"), (service, "org.engine.Worker")] {
+            let contents = bundle.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier], format: .xml, options: 0
+            ).write(to: contents.appendingPathComponent("Info.plist"))
+        }
+        try make("Containers/org.engine.Worker", directory: true, modified: Date(timeIntervalSinceNow: -9_999_999))
+
+        let known = KnownApplications.find(including: [app.path], spotlightPaths: [app.path])
+        XCTAssertTrue(LeftoverScanner(homeLibrary: library).leftovers(knownIdentifiers: known.identifiers).isEmpty)
+    }
+
     func testFindsIdentifiersOfWrappedIPhoneApps() throws {
         let app = library.deletingLastPathComponent().appendingPathComponent("Phone.app")
         let inner = app.appendingPathComponent("Wrapper/Runner.app")
@@ -261,6 +486,12 @@ final class LeftoverScannerTests: XCTestCase {
         XCTAssertEqual(KnownApplications.bundleIdentifiers(inApplication: app.path), ["com.example.phone"])
     }
 
+    func testSpotlightPathsKeepLineBreaksAndMixedCase() {
+        let apps = ["One.APP", "Two\nParts.app", "Three.App"]
+        let data = Data((apps.joined(separator: "\0") + "\0").utf8)
+        XCTAssertEqual(KnownApplications.applicationPaths(in: data), apps)
+    }
+
     func testAppsArchifyFindsAreKnownWithoutSpotlight() throws {
         let app = library.deletingLastPathComponent().appendingPathComponent("Found.app/Contents")
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
@@ -269,7 +500,9 @@ final class LeftoverScannerTests: XCTestCase {
         )
         try info.write(to: app.appendingPathComponent("Info.plist"))
 
-        let known = KnownApplications.find(including: [app.deletingLastPathComponent().path])
+        let known = KnownApplications.find(including: [app.deletingLastPathComponent().path], spotlightPaths: [])
+
+        XCTAssertFalse(known.includesSpotlight)
 
         XCTAssertTrue(known.identifiers.contains("com.example.found"))
     }
@@ -302,6 +535,29 @@ final class InstallerScannerTests: XCTestCase {
         XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "Archive.dmg", appNames: ["Arc"]))
         XCTAssertNil(InstallerScanner.matchingApp(forInstaller: "Pages-export.dmg", appNames: ["Pages"]))
         XCTAssertEqual(InstallerScanner.matchingApp(forInstaller: "Arc-1.2.3-universal.dmg", appNames: ["Arc"]), "Arc")
+    }
+
+    func testFoldersWithDiskImageAndArchiveNamesAreNotInstallers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for folder in ["Project.dmg", "Notes.xip"] {
+            let directory = root.appendingPathComponent(folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("Draft".utf8).write(to: directory.appendingPathComponent("draft.txt"))
+        }
+        try Data().write(to: root.appendingPathComponent("Installer.dmg"))
+        XCTAssertEqual(InstallerScanner(roots: [root]).installers(installedAppNames: []).map(\.name), ["Installer.dmg"])
+    }
+
+    func testAnInstallerWithAnotherLinkDoesNotPromiseFreeSpace() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("Tool.dmg")
+        try Data(repeating: 1, count: 120_000).write(to: file)
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("kept"))
+        let found = InstallerScanner(roots: [root]).installers(installedAppNames: [])
+        XCTAssertEqual(found.first?.size, 0)
     }
 
     func testFindsInstallersInTheRootAndOneFolderDown() throws {
@@ -377,6 +633,16 @@ final class DeveloperFileScannerTests: XCTestCase {
                        "Compared as numbers, so 18 is newer than 9")
     }
 
+    func testPoetryEnvironmentsAreNeverListed() throws {
+        try make("Library/Caches/pypoetry/virtualenvs/project-py3.12/bin")
+        XCTAssertEqual(DeveloperFileScanner(home: home).files().map(\.title), [])
+        try make("Library/Caches/pypoetry/artifacts/ab")
+        try make("Library/Caches/pypoetry/cache/repositories")
+        XCTAssertEqual(Set(DeveloperFileScanner(home: home).files().map(\.path)), [
+            home.path + "/Library/Caches/pypoetry/artifacts", home.path + "/Library/Caches/pypoetry/cache"
+        ])
+    }
+
     func testBuildFilesAreNotSelectedWhileXcodeIsOpen() throws {
         try make("Library/Developer/Xcode/DerivedData/App-abc")
 
@@ -421,5 +687,16 @@ final class DeveloperFileScannerTests: XCTestCase {
         )
 
         XCTAssertTrue(DeveloperFileScanner(home: home).files().isEmpty)
+    }
+}
+
+extension Process {
+    /// A program still being checked by macOS may never read EOF.
+    func endTestProgram(input: Pipe, file: StaticString = #filePath, line: UInt = #line) {
+        input.fileHandleForWriting.closeFile()
+        if isRunning { terminate() }
+        let deadline = DispatchTime.now() + 5
+        while isRunning && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(isRunning, "Test program did not exit", file: file, line: line)
     }
 }

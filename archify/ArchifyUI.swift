@@ -39,7 +39,6 @@ struct ArchifyPage<Content: View>: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var stack: some View {
@@ -68,22 +67,21 @@ extension EnvironmentValues {
 struct ArchifyPageHeader: View {
     let title: String
     let subtitle: String
-    let systemImage: String
+    var tone = ArchifyTone.blue
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: systemImage)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(.tint)
-                .frame(width: 34, height: 34)
-                .accessibilityHidden(true)
+            ArchifyPyramid(tone: tone)
+                .frame(width: 46, height: 46)
+                .padding(.top, -2)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.title2.weight(.semibold))
+                    .font(.title.weight(.bold))
+                    .archifyWide()
                 Text(subtitle)
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -131,7 +129,7 @@ struct ArchifyCard<Content: View>: View {
                         if let subtitle {
                             Text(subtitle)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.primary.opacity(0.84))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -144,7 +142,7 @@ struct ArchifyCard<Content: View>: View {
         .padding(18)
         .background(
             RoundedRectangle(cornerRadius: ArchifyUI.cardRadius, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(Color.primary.opacity(0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: ArchifyUI.cardRadius, style: .continuous)
@@ -184,6 +182,8 @@ struct ArchifyNotice: View {
     var kind: ArchifyNoticeKind = .info
     /// Shows a close button when set.
     var onDismiss: (() -> Void)?
+    /// Offers a way to the Undo page.
+    var canUndo = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -196,11 +196,16 @@ struct ArchifyNotice: View {
                     .font(.subheadline.weight(.semibold))
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 0)
+
+            if canUndo {
+                Button("Undo…") { UndoViewModel.shared.isRequested = true }
+                    .controlSize(.small)
+            }
 
             if let onDismiss {
                 Button(action: onDismiss) {
@@ -238,7 +243,7 @@ struct ArchifyEmptyState: View {
                 .font(.headline)
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 430)
         }
@@ -290,7 +295,7 @@ struct ArchifyProgressCard: View {
                     if let progress {
                         Text(String(format: "%.0f%%", progress * 100))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.primary.opacity(0.84))
                     }
                     if let control {
                         RunControlButtons(control: control)
@@ -305,7 +310,7 @@ struct ArchifyProgressCard: View {
                 if !stateDetail.isEmpty {
                     Text(stateDetail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.84))
                         .lineLimit(2)
                         .truncationMode(.middle)
                 }
@@ -373,9 +378,13 @@ struct ArchifyStatusPill: View {
     let color: Color
 
     var body: some View {
-        Label(text, systemImage: systemImage)
+        // Colored text this small is hard to read on a light background.
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: systemImage).foregroundStyle(color)
+        }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
@@ -394,7 +403,7 @@ struct ArchifyMetric: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
             Text(value)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
@@ -480,7 +489,7 @@ struct ArchifyLogView: View {
         .frame(minHeight: 110, maxHeight: 210)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(Color.primary.opacity(0.06))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -496,7 +505,7 @@ struct ArchifyLabeledValue: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.84))
                 .frame(width: 120, alignment: .leading)
             Text(value)
                 .textSelection(.enabled)
@@ -523,7 +532,7 @@ struct ArchifySearchField: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .textBackgroundColor))
+                .fill(Color.primary.opacity(0.06))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -560,7 +569,7 @@ struct ArchifyPathSelector: View {
 
                 Text(path.isEmpty ? help : displayName)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -578,6 +587,7 @@ struct ArchifyPathSelector: View {
 
             Button(path.isEmpty ? "Choose…" : "Change…", action: choose)
                 .buttonStyle(.bordered)
+                .accessibilityLabel(path.isEmpty ? "Choose \(title)" : "Change \(title)")
         }
     }
 }
@@ -605,7 +615,7 @@ struct ArchifyInfoButton: View {
                     .font(.headline)
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
@@ -628,10 +638,10 @@ struct ArchifyOptionToggle: View {
     }
 }
 
-/// How many cores optimizing may use, from one to all but one.
+/// How many files optimizing works on at once.
 struct ArchifySpeedControl: View {
     @AppStorage(OptimizeSpeed.key) private var parallelFiles = ApplicationThinner.defaultParallelFiles
-    private let cores = ProcessInfo.processInfo.activeProcessorCount
+    private func description(_ value: Int) -> String { value == 1 ? "1 file at once" : "\(value) files at once" }
 
     var body: some View {
         let range = OptimizeSpeed.range
@@ -647,18 +657,19 @@ struct ArchifySpeedControl: View {
                 in: Double(range.lowerBound)...Double(max(range.upperBound, range.lowerBound + 1)),
                 step: 1
             )
-            .frame(width: 140)
+            .frame(minWidth: 72, idealWidth: 140, maxWidth: 140)
             .disabled(range.upperBound == range.lowerBound)
-            .accessibilityValue("\(value) of \(cores) cores")
-            Text("\(value) of \(cores) cores")
+            .accessibilityLabel("Speed")
+            .accessibilityValue(description(value))
+            Text(description(value))
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 72, alignment: .leading)
+                .foregroundStyle(Color.primary.opacity(0.84))
+                .frame(minWidth: 84, alignment: .leading)
             ArchifyInfoButton(
                 title: "Speed",
-                message: "How many of your Mac's cores Archify uses while it optimizes. "
-                    + "More is faster but leaves less for other work. One core is always left free. "
+                message: "How many files Archify works on at the same time while it optimizes. "
+                    + "More is faster but leaves less of your Mac for other work. "
                     + "A change applies from the next app, so you can adjust it during a run."
             )
         }
@@ -674,6 +685,10 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
     var fills = false
     /// Roughly how tall each row is, to size a short list's box.
     var rowHeight: CGFloat = 46
+    /// The rows don't come and go by themselves, so only those in view are
+    /// made. A native list first prepares all of them, which takes half a
+    /// second for a few thousand.
+    var isFixed = false
     @ViewBuilder let row: (Data.Element) -> Row
     @Environment(\.archifyPageFills) private var pageFills
 
@@ -704,7 +719,7 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                        .fill(Color.primary.opacity(0.03))
                 )
             }
         }
@@ -717,13 +732,41 @@ struct ArchifyRowList<Data: RandomAccessCollection, Row: View>: View where Data.
 
     /// A native list, which keeps its scroll position steady while rows
     /// change.
+    @ViewBuilder
     private var scrollingList: some View {
+        if isFixed { fixedList } else { nativeList }
+    }
+
+    private var fixedList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(data) { element in
+                    row(element)
+                        .padding(.horizontal, 14)
+                        .overlay(alignment: .bottom) {
+                            if element.id != data.last?.id { Divider().padding(.horizontal, 14) }
+                        }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .background(Color.primary.opacity(0.03))
+    }
+
+    private var nativeList: some View {
         List {
             ForEach(data) { element in
-                row(element)
+                if #available(macOS 13, *) {
+                    // Otherwise a line starts at the first label in its row.
+                    row(element).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                } else {
+                    row(element)
+                }
             }
         }
         .listStyle(.inset)
+        .archifyClearList()
+        .background(Color.primary.opacity(0.03))
     }
 }
 
@@ -741,9 +784,73 @@ extension View {
                         .padding(.vertical, 12)
                         .frame(maxWidth: .infinity)
                 }
-                .background(.bar)
+                .background(ArchifyBarBackground())
             }
         }
+    }
+}
+
+/// A step that takes the whole page, such as choosing what goes. Its title
+/// and the bar with its one action stay put; the content gets the rest.
+struct ArchifyReviewScreen<Content: View, Bar: View>: View {
+    let title: String
+    let message: String
+    let back: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let bar: () -> Bar
+    @AccessibilityFocusState private var isTitleFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button(action: back) {
+                Label("Back", systemImage: "chevron.left")
+            }
+            .buttonStyle(.bordered)
+            .keyboardShortcut(.cancelAction)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.title.weight(.bold))
+                    .archifyWide()
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($isTitleFocused)
+                Text(message)
+                    .foregroundStyle(Color.primary.opacity(0.84))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            content()
+                .environment(\.archifyPageFills, true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .frame(maxWidth: ArchifyUI.contentWidth)
+        .padding(.horizontal, ArchifyUI.pagePadding)
+        .padding(.top, 20)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .archifyActionBar(bar)
+        .onAppear { isTitleFocused = true }
+    }
+}
+
+extension View {
+    /// Shows a review in place of the page. The page keeps its state
+    /// underneath, so Back returns to it as it was.
+    func archifyReview<Item: Identifiable, Screen: View>(
+        item: Binding<Item?>, @ViewBuilder screen: (Item) -> Screen
+    ) -> some View {
+        let isOpen = item.wrappedValue != nil
+        return opacity(isOpen ? 0 : 1)
+            .disabled(isOpen)
+            .allowsHitTesting(!isOpen)
+            .accessibilityHidden(isOpen)
+            .overlay {
+                if let item = item.wrappedValue { screen(item).id(item.id) }
+            }
+            // Another page was opened. What is listed may not hold later.
+            .onDisappear { if item.wrappedValue != nil { item.wrappedValue = nil } }
     }
 }
 

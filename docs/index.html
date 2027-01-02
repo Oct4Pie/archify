@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Archify, a free Mac cleaner that makes your apps smaller</title>
+<meta name="description" content="Archify is a free, open source Mac app. It makes your apps smaller, lets identical files share space, and shows you what else you can clear.">
+<meta name="theme-color" content="#f6faff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14213f" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://oct4pie.github.io/archify/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://oct4pie.github.io/archify/">
+<meta property="og:title" content="Get your Mac’s storage back">
+<meta property="og:description" content="Archify is a free, open source Mac app that makes your apps smaller and shows you what else you can clear.">
+<meta property="og:image" content="https://oct4pie.github.io/archify/site/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Archify’s pyramid, with a colored layer for each kind of space">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="site/icon.png" type="image/png">
+<link rel="apple-touch-icon" href="site/icon.png">
+<script src="site/theme.js"></script>
+<link rel="stylesheet" href="site/style.css">
+<script type="module" src="site/page.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <a class="name" href="#main"><img src="site/icon.png" alt="" width="34" height="34">Archify</a>
+  <nav aria-label="Page">
+    <a class="wide-only" href="#apps">What it does</a>
+    <a class="wide-only" href="#safe">Is it safe?</a>
+    <a href="https://github.com/Oct4Pie/archify">GitHub</a>
+  </nav>
+  <button class="look" id="look" type="button" aria-label="Use the dark look" hidden>
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5Z" fill="currentColor"/></svg>
+  </button>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="lead">
+      <h1>Get your Mac’s storage back.</h1>
+      <p class="intro">Archify makes your apps smaller, lets identical files share space, and shows you what else you can clear.</p>
+      <div class="row">
+        <a class="main" href="https://github.com/Oct4Pie/archify/releases/download/v2.0.0/Archify-2.0.0.zip">Download for Mac</a>
+        <a class="side" href="#get">How to install</a>
+      </div>
+      <p class="small">Free and open source, for macOS 12 or later.</p>
+    </div>
+
+    <canvas class="big" id="overview" role="img" aria-label="A pyramid with a layer for each kind of space one scan found. Large files are the thickest layer."></canvas>
+    <noscript><img class="plain" src="overview.webp" width="1896" height="1291" alt="Archify’s Overview, with a pyramid that has a layer for each kind of space it found"></noscript>
+
+    <div class="found">
+      <h2>One scan found 69.61&nbsp;GB</h2>
+      <ul id="layers">
+        <li><a href="#large"><i class="amber"></i><span>Large files you don’t open</span><b>37.5&nbsp;GB</b></a></li>
+        <li><a href="#apps"><i class="blue"></i><span>Apps that can be smaller</span><b>12.22&nbsp;GB</b></a></li>
+        <li><a href="#identical"><i class="teal"></i><span>Identical files</span><b>9.8&nbsp;GB</b></a></li>
+        <li><a href="#clear"><i class="violet"></i><span>Caches and developer files</span><b>9.04&nbsp;GB</b></a></li>
+        <li><a href="#clear"><i class="rose"></i><span>Leftovers and installers</span><b>1.05&nbsp;GB</b></a></li>
+      </ul>
+      <p class="small">Real apps, with example files. Your Mac will differ.</p>
+    </div>
+  </section>
+
+  <section id="apps">
+    <div class="head">
+      <canvas class="mark" data-tone="blue" aria-hidden="true"></canvas>
+      <h2>Your apps carry code your Mac never runs.</h2>
+      <p>Many apps ship twice in one: once for Apple silicon and once for Intel. Archify removes the half your Mac doesn’t need and compresses the rest. The app keeps its original signature.</p>
+    </div>
+
+    <div class="inside" id="inside">
+      <canvas id="app" role="img" aria-label="The app as a pyramid, with a layer for each part"></canvas>
+      <div class="parts">
+        <h3 id="app-name">Firefox 154</h3>
+        <p class="size"><output id="app-size">528</output> <span id="app-unit">MB</span></p>
+        <dl>
+          <div id="cut-row"><dt><i class="blue"></i><span id="cut-name">Code for Intel Macs</span></dt><dd id="cut">221&nbsp;MB</dd></div>
+          <div><dt><i class="sky"></i>Code your Mac runs</dt><dd id="code">204&nbsp;MB</dd></div>
+          <div><dt><i class="slate"></i>Everything else in the app</dt><dd id="other">103&nbsp;MB</dd></div>
+        </dl>
+        <fieldset class="choice"><legend>Your Mac has</legend>
+          <label><input type="radio" name="mac" value="arm64" checked><span>Apple silicon</span></label>
+          <label><input type="radio" name="mac" value="x86_64"><span>Intel</span></label>
+        </fieldset>
+        <button class="side" id="take" type="button" aria-pressed="false">Take out the extra code</button>
+        <p class="note" id="app-note" role="status">You can drag one of your own apps onto this page. Your browser reads it here, and nothing is uploaded.</p>
+      </div>
+    </div>
+
+    <figure class="window">
+      <div class="pane">
+        <img class="on-dark" src="archify.webp" width="1896" height="1291" loading="lazy" alt="Optimize Apps in Archify, a list of apps with a bar for what stays, code for other Macs and space saved by compressing">
+        <img class="on-light" src="archify-light.webp" width="1896" height="1291" loading="lazy" alt="Optimize Apps in Archify, a list of apps with a bar for what stays, code for other Macs and space saved by compressing">
+      </div>
+      <figcaption>Optimize Apps shows what each app can save before you choose. Here, 64 apps could save up to 12.22&nbsp;GB.</figcaption>
+    </figure>
+  </section>
+
+  <section id="identical" class="split">
+    <div class="head">
+      <canvas class="mark" data-tone="teal" aria-hidden="true"></canvas>
+      <h2>Identical files can share one place.</h2>
+      <p>Merge Duplicates keeps every file where it is and stores the contents once. If you change one later, the others stay as they are.</p>
+      <p>Compress Folders shrinks files you haven’t changed for 30 days. They open as usual, though very large ones open a little slower.</p>
+    </div>
+    <div class="copies" id="copies" data-step="two">
+      <fieldset class="choice"><legend>Two copies of a 4.8&nbsp;GB video</legend>
+        <label><input type="radio" name="step" value="two" checked><span>As they are</span></label>
+        <label><input type="radio" name="step" value="merged"><span>Merged</span></label>
+        <label><input type="radio" name="step" value="edited"><span>One edited</span></label>
+      </fieldset>
+      <div class="pair">
+        <div><h3>Final cut.mov</h3><p>Desktop</p><div class="blocks" aria-hidden="true"></div></div>
+        <div><h3>Final cut.mov</h3><p>Movies, Wedding edit</p><div class="blocks" aria-hidden="true"></div></div>
+      </div>
+      <p class="size"><output id="copies-size">9.6</output> <span>GB on disk</span></p>
+      <p class="note" id="copies-note" role="status">Each file takes its own space.</p>
+    </div>
+  </section>
+
+  <section id="large">
+    <div class="head">
+      <canvas class="mark" data-tone="amber" aria-hidden="true"></canvas>
+      <h2>See what fills your disk.</h2>
+      <p>The bigger the bubble, the more space it takes. Click one to look inside, down to a single file. Forgotten Files lists big ones with no sign of recent use, and What Grew compares two scans.</p>
+    </div>
+    <figure class="window">
+      <div class="pane">
+        <img class="on-dark" src="storage.webp" width="1896" height="1291" loading="lazy" alt="Storage in Archify, a home folder as colored bubbles sized by the space they take">
+        <img class="on-light" src="storage-light.webp" width="1896" height="1291" loading="lazy" alt="Storage in Archify, a home folder as colored bubbles sized by the space they take">
+      </div>
+      <figcaption>An example home folder. Orange is your files, blue is apps, and green is what apps and tools keep.</figcaption>
+    </figure>
+  </section>
+
+  <section id="clear" class="split">
+    <div class="head">
+      <canvas class="mark" data-tone="violet" aria-hidden="true"></canvas>
+      <h2>Clear what apps leave behind.</h2>
+      <p>Cleanup lists it and you choose. Look through the list first, because an old archive or log can be your only copy.</p>
+    </div>
+    <dl class="lines">
+      <div><dt>Caches and logs</dt><dd>What apps saved to load faster, and the reports they wrote.</dd></div>
+      <div><dt>Developer files</dt><dd>Build folders and package caches that tools can usually make again.</dd></div>
+      <div><dt>Possible leftovers</dt><dd>Files that look like they belong to apps you removed.</dd></div>
+      <div><dt>Old installers</dt><dd>Disk images and packages still sitting in Downloads.</dd></div>
+      <div><dt>Whole apps</dt><dd>Uninstall one along with its settings and data.</dd></div>
+      <div><dt>Languages</dt><dd>Translations inside apps that you never use.</dd></div>
+    </dl>
+  </section>
+
+  <section id="safe">
+    <div class="head">
+      <h2>What happens if something goes wrong?</h2>
+    </div>
+    <dl class="answers">
+      <div><dt>I removed the wrong file</dt><dd>Files and apps you remove go to the Trash. Undo can usually put them back, and so can you in Finder, until you empty it.</dd></div>
+      <div><dt>I want my merged files apart again</dt><dd>Undo can also reverse merging and compressing folders, if the files haven’t changed since and your disk has room.</dd></div>
+      <div><dt>An app stops opening</dt><dd>Archify checks the signature again after each change and tries to put the app back if it broke. Some apps check their own files and can still object. Reinstall the app, or try Optimize a Copy first.</dd></div>
+      <div><dt>I want the other code or a language back</dt><dd>Those don’t go to the Trash. Reinstall the app to get them back.</dd></div>
+      <div><dt>My Mac turns off halfway</dt><dd>Archify keeps a record while it changes an app. When you open it again, it tries to put back what was cut short.</dd></div>
+      <div><dt>Will it find viruses?</dt><dd>No. Safety Check shows what starts by itself and who signed it. Archify isn’t an antivirus.</dd></div>
+    </dl>
+    <p class="private">Archify has no account, ads or analytics. It goes online to check for updates, and you can turn that off.</p>
+  </section>
+
+  <section id="get">
+    <canvas class="end" id="end" aria-hidden="true"></canvas>
+    <div>
+      <h2>Get Archify</h2>
+      <ol>
+        <li>Download Archify and unzip it.</li>
+        <li>Move it to your Applications folder.</li>
+        <li>Open it and choose Scan This Mac.</li>
+      </ol>
+      <div class="row">
+        <a class="main" href="https://github.com/Oct4Pie/archify/releases/download/v2.0.0/Archify-2.0.0.zip">Download Archify 2.0.0</a>
+        <a class="side" href="https://github.com/Oct4Pie/archify/releases/latest">Release notes</a>
+      </div>
+      <p class="small">6.8&nbsp;MB, for Apple silicon and Intel. Signed by its developer and notarized by Apple. There’s also a <a href="https://github.com/Oct4Pie/archify#command-line-tool">command-line tool</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Archify is free software under the <a href="https://github.com/Oct4Pie/archify/blob/main/LICENSE">GPLv3</a>.</p>
+  <ul>
+    <li><a href="https://github.com/Oct4Pie/archify">Source code</a></li>
+    <li><a href="https://github.com/Oct4Pie/archify/blob/main/CHANGELOG.md">What’s new</a></li>
+    <li><a href="https://github.com/Oct4Pie/archify/issues/new/choose">Report a problem</a></li>
+    <li><a href="https://github.com/Oct4Pie/archify/blob/main/SECURITY.md">Security</a></li>
+  </ul>
+</footer>
+<div class="drop" id="drop" aria-hidden="true"><p>Let go to look inside</p></div>
+</body>
+</html>

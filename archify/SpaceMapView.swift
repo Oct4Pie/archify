@@ -8,42 +8,63 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension SpaceKind {
-    /// Three hues that stay apart for people with color blindness, checked
-    /// against each background, and gray for what is not the user's to change.
-    func color(_ scheme: ColorScheme) -> Color {
-        let dark = scheme == .dark
+    /// Three hues that stay apart for people with color blindness, and gray
+    /// for what is not the user's to change.
+    var tone: ArchifyTone {
         switch self {
-        case .yours: return Color(hex: dark ? 0xE76624 : 0xF47230)
-        case .apps: return Color(hex: dark ? 0x338CED : 0x257DE0)
-        case .appData: return Color(hex: dark ? 0x00A888 : 0x00B894)
-        case .system: return Color(hex: dark ? 0x7C7C80 : 0x9A9A9E)
+        case .yours: return .amber
+        case .apps: return .blue
+        case .appData: return .teal
+        case .system: return .slate
         }
     }
 
-    /// The color of a block, and of everything that explains or repeats the
-    /// map, so they match. Soft enough to read the names drawn on it.
-    func fill(_ scheme: ColorScheme) -> Color {
-        color(scheme).opacity(scheme == .dark ? 0.65 : 0.8)
-    }
-}
-
-private extension Color {
-    init(hex: UInt32) {
-        self.init(
-            .sRGB,
-            red: Double(hex >> 16 & 0xFF) / 255,
-            green: Double(hex >> 8 & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255
-        )
+    /// Dark enough to read on the light part of its tone.
+    var ink: Color {
+        switch self {
+        case .yours: return Color(hex: 0x3A1B02)
+        case .apps: return Color(hex: 0x04193F)
+        case .appData: return Color(hex: 0x02302A)
+        case .system: return Color(hex: 0x141C2C)
+        }
     }
 }
 
 private extension SpaceNode {
-    var isApp: Bool { isDirectory && name.hasSuffix(".app") }
+    var isApp: Bool { isDirectory && name.lowercased().hasSuffix(".app") }
 
     /// Without ".app", as Finder shows apps.
     var shortName: String {
         isApp ? String(finderName.dropLast(4)) : finderName
+    }
+
+    /// Nothing is in it but one folder.
+    var holdsOneFolder: Bool { children.count == 1 && smallerSize == 0 && children[0].canOpen }
+
+    /// A picture of what it is, for everything that has no icon of its own.
+    var symbol: String {
+        if isDirectory {
+            switch name {
+            case "Movies": return "film"
+            case "Pictures", "Photos": return "photo.on.rectangle"
+            case "Music": return "music.note"
+            case "Downloads": return "arrow.down.circle"
+            case "Documents": return "doc.on.doc"
+            case "Desktop": return "menubar.dock.rectangle"
+            case "Applications": return "square.grid.2x2"
+            case "Library": return "books.vertical"
+            case "Users": return "person.2"
+            case "System": return "gearshape"
+            default: return "folder"
+            }
+        }
+        guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else { return "doc" }
+        if type.conforms(to: .diskImage) { return "externaldrive" }
+        if type.conforms(to: .archive) { return "archivebox" }
+        if type.conforms(to: .movie) { return "film" }
+        if type.conforms(to: .audio) { return "music.note" }
+        if type.conforms(to: .image) { return "photo" }
+        return "doc"
     }
 }
 
@@ -119,16 +140,17 @@ struct SpaceMapView: View {
                 }
             }
         }
-        .sheet(item: $viewModel.review) { review in
-            TrashReviewSheet(review: review) { viewModel.moveToTrash($0, policy: review.policy) }
+        .archifyReview(item: $viewModel.review) { review in
+            TrashReviewScreen(review: review, back: { viewModel.review = nil }) { viewModel.moveToTrash($0, review: review) }
         }
+        .onDisappear { viewModel.forgetReview() }
     }
 
     private var header: some View {
         ArchifyPageHeader(
             title: "Storage",
             subtitle: "See what fills your disk, down to the file, and find big files you forgot about.",
-            systemImage: UtilityType.storage.icon
+            tone: UtilityType.storage.tone
         )
     }
 
@@ -138,7 +160,7 @@ struct SpaceMapView: View {
         VStack(alignment: .leading, spacing: ArchifyUI.sectionSpacing) {
             ArchifyCard(
                 title: "Choose what to scan",
-                subtitle: "Scanning reads names, sizes, and dates. They stay on your Mac, and nothing is changed."
+                subtitle: "Scanning reads names, sizes, and dates. They stay on your Mac, and nothing is changed. Archify notes the sizes of large folders to show what grew."
             ) {
                 VStack(spacing: 0) {
                     ForEach(viewModel.sources) { source in
@@ -166,7 +188,7 @@ struct SpaceMapView: View {
                 HStack(spacing: 12) {
                     ArchifyNotice(
                         title: "macOS may ask before Archify looks in some folders",
-                        message: "To skip the questions and see everything, turn on Archify in Full Disk Access, then open Archify again.",
+                        message: "To let Archify read more folders, turn it on in Full Disk Access, then reopen it.",
                         kind: .info
                     )
                     Button("Open Full Disk Access") {
@@ -209,28 +231,31 @@ struct SpaceMapView: View {
 
     private func results(folder: SpaceNode, root: SpaceNode) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Picker("", selection: $viewModel.view) {
+            HStack(spacing: 8) {
+                Picker("Storage view", selection: $viewModel.view) {
                     ForEach(SpaceMapViewModel.ViewKind.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .fixedSize()
-                Spacer()
+                Spacer(minLength: 0)
                 Button {
                     viewModel.scan(root.path, returningTo: folder)
                 } label: {
                     Label("Scan Again", systemImage: "arrow.clockwise")
                 }
+                .fixedSize()
                 Button("Change Location") { viewModel.close() }
+                    .fixedSize()
             }
+            .controlSize(.small)
 
             if let summary = viewModel.lastSummary {
                 ArchifyNotice(
                     title: summary.title,
                     message: summary.message,
                     kind: summary.failed.isEmpty ? .success : .warning,
-                    onDismiss: { viewModel.dismissSummary() }
+                    onDismiss: { viewModel.dismissSummary() },
+                    canUndo: summary.isUndoable
                 )
             }
 
@@ -241,7 +266,7 @@ struct SpaceMapView: View {
                     emptyFolder(folder)
                 } else {
                     HStack(alignment: .top, spacing: 12) {
-                        SpaceTreemap(folder: folder, viewModel: viewModel)
+                        SpaceBubbleMap(folder: folder, viewModel: viewModel)
                         SpaceSideList(folder: folder, viewModel: viewModel)
                             .frame(width: 250)
                     }
@@ -261,13 +286,14 @@ struct SpaceMapView: View {
                 }
             case .forgotten:
                 ForgottenFilesView(viewModel: viewModel)
+            case .grew:
+                WhatGrewView(viewModel: viewModel)
             }
         }
         .padding(.horizontal, 20)
         .padding(.top, 28)
         .padding(.bottom, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .windowBackgroundColor))
         .disabled(viewModel.isBusy)
         .overlay {
             if let activity = viewModel.activity {
@@ -286,7 +312,7 @@ struct SpaceMapView: View {
 
     private func emptyFolder(_ folder: SpaceNode) -> some View {
         ArchifyEmptyState(
-            title: "Nothing here takes up space",
+            title: folder.isIncomplete ? "Couldn’t read everything here" : "Nothing here takes up space",
             message: folder.isIncomplete
                 ? "macOS doesn't let Archify read this folder. Turning on Archify in Full Disk Access may help."
                 : folder.fileCount > 0 || folder.cloudFolderCount > 0
@@ -331,9 +357,7 @@ struct SpaceMapView: View {
             }
             Spacer(minLength: 8)
 
-            Text(FootprintFormat.size(folder.size))
-                .font(.headline)
-                .monospacedDigit()
+            ArchifyBigSize(folder.size, size: 22)
                 .fixedSize()
             Text(SpaceFormat.files(folder.fileCount))
                 .font(.subheadline)
@@ -416,11 +440,10 @@ struct SpaceMapView: View {
 
 private struct SpaceSwatch: View {
     let kind: SpaceKind
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 2.5)
-            .fill(kind.fill(scheme))
+        Circle()
+            .fill(LinearGradient(colors: [kind.tone.top, kind.tone.left], startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: 10, height: 10)
             .accessibilityHidden(true)
     }
@@ -477,7 +500,7 @@ private struct SpaceSourceRow: View {
 
 // MARK: - Map
 
-private struct SpaceTreemap: View {
+private struct SpaceBubbleMap: View {
     let folder: SpaceNode
     @ObservedObject var viewModel: SpaceMapViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -486,177 +509,181 @@ private struct SpaceTreemap: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                SpaceTreemapLevel(folder: folder, size: geometry.size, revision: viewModel.revision, viewModel: viewModel) { anchor in
-                    zoomAnchor = anchor
-                }
+                SpaceBubbles(
+                    folder: folder,
+                    size: geometry.size,
+                    bubbles: viewModel.bubbles(of: folder, in: geometry.size),
+                    viewModel: viewModel
+                ) { zoomAnchor = $0 }
                 .id(folder.id)
                 .transition(reduceMotion ? .opacity : .asymmetric(
-                    insertion: .scale(scale: viewModel.isGoingIn ? 0.35 : 1.08, anchor: viewModel.isGoingIn ? zoomAnchor : .center)
+                    insertion: .scale(scale: viewModel.isGoingIn ? 0.3 : 1.15, anchor: viewModel.isGoingIn ? zoomAnchor : .center)
                         .combined(with: .opacity),
                     removal: .opacity
                 ))
             }
-            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.24), value: folder.id)
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.28), value: folder.id)
         }
         .frame(minHeight: 220)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Map of \(folder.displayName). The list beside it has the same items.")
     }
 }
 
-/// One folder's blocks, drawn together so thousands of folders stay quick.
-private struct SpaceTreemapLevel: View {
+/// One folder's bubbles.
+private struct SpaceBubbles: View {
     let folder: SpaceNode
     let size: CGSize
+    let bubbles: [BubbleLayout.Bubble]
     @ObservedObject var viewModel: SpaceMapViewModel
     let onZoom: (UnitPoint) -> Void
-    private let blocks: [TreemapLayout.Block]
-    /// The kind of what is too small to draw. Gray where kinds are mixed.
-    private let smallerKind: SpaceKind
     @Environment(\.colorScheme) private var scheme
     @State private var pointer: CGPoint?
 
-    init(
-        folder: SpaceNode,
-        size: CGSize,
-        revision: Int,
-        viewModel: SpaceMapViewModel,
-        onZoom: @escaping (UnitPoint) -> Void
-    ) {
-        self.folder = folder
-        self.size = size
-        self.viewModel = viewModel
-        self.onZoom = onZoom
-        blocks = TreemapLayout.blocks(for: folder, in: CGRect(origin: .zero, size: size))
-        smallerKind = SpaceKind.isMixed(folder.path) ? .system : folder.kind
-    }
-
     var body: some View {
-        let hit = pointer.flatMap { TreemapLayout.hit($0, in: blocks) }
-        let target = hit.flatMap { $0.inner?.node ?? $0.outer.node }
+        let hit = pointer.flatMap { BubbleLayout.hit($0, in: bubbles) }
 
         ZStack(alignment: .topLeading) {
-            Canvas { context, _ in draw(in: &context) }
-            Canvas { context, _ in
-                for block in blocks {
-                    outline(block, in: &context)
-                    block.inner.forEach { outline($0, in: &context) }
+            Canvas { context, _ in bubbles.forEach { draw($0, in: context) } }
+                .overlay {
+                    // A right-click need not be preceded by a mouse move.
+                    ForEach(bubbles, id: \.node?.id) { bubble in
+                        if let node = bubble.node {
+                            Color.clear
+                                .frame(width: bubble.radius * 2, height: bubble.radius * 2)
+                                .contentShape(Circle())
+                                .contextMenu { SpaceItemMenu(node: node, viewModel: viewModel) }
+                                .position(bubble.center)
+                        }
+                    }
                 }
-            }
-            .allowsHitTesting(false)
             PointerTracker { point in
                 pointer = point
-                let hit = point.flatMap { TreemapLayout.hit($0, in: blocks) }
-                viewModel.hover(hit.flatMap { $0.inner?.node ?? $0.outer.node })
+                viewModel.hover(point.flatMap { BubbleLayout.hit($0, in: bubbles) }?.node)
             }
             if let pointer, let hit {
-                tooltip(for: hit.inner ?? hit.outer)
+                tooltip(for: hit)
                     .offset(tooltipOffset(at: pointer))
                     .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onEnded { value in
-            guard abs(value.translation.width) < 4, abs(value.translation.height) < 4,
-                  let hit = TreemapLayout.hit(value.location, in: blocks)
-            else { return }
-            guard let node = hit.inner?.node ?? hit.outer.node else {
+            guard abs(value.translation.width) < 4, abs(value.translation.height) < 4 else { return }
+            guard let bubble = BubbleLayout.hit(value.location, in: bubbles) else {
+                viewModel.select(nil)
+                return
+            }
+            guard let node = bubble.node else {
                 // The list has the smaller items the map has no room for.
                 viewModel.view = .list
                 return
             }
-            let rect = (hit.inner ?? hit.outer).rect
-            onZoom(UnitPoint(x: rect.midX / max(size.width, 1), y: rect.midY / max(size.height, 1)))
+            onZoom(UnitPoint(x: bubble.center.x / max(size.width, 1), y: bubble.center.y / max(size.height, 1)))
             viewModel.choose(node)
         })
-        .contextMenu {
-            if let target { SpaceItemMenu(node: target, viewModel: viewModel) }
-        }
-    }
-
-    private func draw(in context: inout GraphicsContext) {
-        for block in blocks {
-            let rect = block.rect.insetBy(dx: 1, dy: 1)
-            guard rect.width > 0, rect.height > 0 else { continue }
-            let shape = Path(roundedRect: rect, cornerRadius: min(5, min(rect.width, rect.height) / 3))
-            let kind = block.node?.kind ?? smallerKind
-            context.fill(shape, with: .color(block.inner.isEmpty ? kind.fill(scheme) : kind.color(scheme).opacity(0.2)))
-            label(block, in: rect, isHeader: !block.inner.isEmpty, context: &context)
-            for inner in block.inner {
-                let rect = inner.rect.insetBy(dx: 1, dy: 1)
-                guard rect.width > 0, rect.height > 0 else { continue }
-                let shape = Path(roundedRect: rect, cornerRadius: min(4, min(rect.width, rect.height) / 3))
-                let kind = inner.node?.kind ?? block.node?.kind ?? .system
-                context.fill(shape, with: .color(inner.node == nil ? kind.color(scheme).opacity(0.3) : kind.fill(scheme)))
-                label(inner, in: rect, isHeader: false, context: &context)
+        .onChange(of: size) { _ in
+            if pointer != nil {
+                pointer = nil
+                viewModel.hover(nil)
             }
         }
     }
 
-    private func label(_ block: TreemapLayout.Block, in rect: CGRect, isHeader: Bool, context: inout GraphicsContext) {
-        guard rect.width >= 46, rect.height >= 18 else { return }
-        var context = context
-        context.clip(to: Path(rect.insetBy(dx: 4, dy: 0)))
-        let name = block.node?.shortName ?? smallerTitle(block)
-        var rect = rect
-        if let icon = block.node.flatMap(viewModel.icon), rect.width >= 74 {
-            context.draw(Image(nsImage: icon), in: CGRect(x: rect.minX + 5, y: rect.minY + 3, width: 16, height: 16))
-            rect = CGRect(x: rect.minX + 18, y: rect.minY, width: rect.width - 18, height: rect.height)
-        }
-        // Folders open with a click, so they look different from files.
-        let isFolder = !isHeader && block.node?.canOpen == true && rect.width >= 74
-        let title = (isFolder ? Text("\(Image(systemName: "folder.fill")) \(name)") : Text(name))
-            .font(.caption.weight(isHeader ? .semibold : .medium)).foregroundColor(.primary)
-        let amount = Text(FootprintFormat.size(block.size)).font(.caption).foregroundColor(.primary.opacity(0.9))
+    private func draw(_ bubble: BubbleLayout.Bubble, in context: GraphicsContext) {
+        let isSelected = bubble.node != nil && viewModel.selected === bubble.node
+        let isActive = isSelected || bubble.node != nil && viewModel.hovered === bubble.node
+        let center = bubble.center, radius = bubble.radius
+        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        let circle = Path(ellipseIn: rect)
 
-        if isHeader {
-            let amount = context.resolve(amount)
-            let width = amount.measure(in: rect.size).width
-            // The name matters more. The size is in the list beside the map.
-            let nameWidth = context.resolve(title).measure(in: CGSize(width: 1000, height: 20)).width
-            let showsAmount = rect.width > width + min(nameWidth, 160) + 22
-            if showsAmount {
-                context.draw(amount, at: CGPoint(x: rect.maxX - 7, y: rect.minY + 11), anchor: .trailing)
-            }
-            draw(title, in: CGRect(
-                x: rect.minX + 7, y: rect.minY + 3, width: rect.width - 14 - (showsAmount ? width + 6 : 0), height: 16
-            ), context: &context)
+        if let node = bubble.node {
+            let tone = node.kind.tone
+            var shadow = context
+            shadow.addFilter(.blur(radius: min(radius * 0.1, 7)))
+            shadow.fill(
+                Path(ellipseIn: rect.insetBy(dx: radius * 0.06, dy: radius * 0.06).offsetBy(dx: 0, dy: min(radius * 0.1, 8) + radius * 0.04)),
+                with: .color(Color(hex: 0x04102A, opacity: scheme == .dark ? 0.5 : 0.24))
+            )
+            // Lit from the top left, like the pyramid.
+            context.fill(circle, with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: tone.top, location: 0),
+                    .init(color: tone.left, location: 0.68),
+                    .init(color: tone.right, location: 1)
+                ]),
+                center: CGPoint(x: center.x - radius * 0.38, y: center.y - radius * 0.46),
+                startRadius: 0,
+                endRadius: radius * 1.62
+            ))
+            context.stroke(
+                Path(ellipseIn: rect.insetBy(dx: 0.75, dy: 0.75)),
+                with: .linearGradient(
+                    Gradient(colors: [.white.opacity(0.8), .white.opacity(0.05)]),
+                    startPoint: rect.origin,
+                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                ),
+                lineWidth: 1.5
+            )
         } else {
-            draw(title, in: CGRect(x: rect.minX + 6, y: rect.minY + 3, width: rect.width - 12, height: 15), context: &context)
-            // A size that is cut short would read as a different size.
-            if rect.height >= 36, context.resolve(amount).measure(in: CGSize(width: 200, height: 20)).width <= rect.width - 12 {
-                draw(amount, in: CGRect(x: rect.minX + 6, y: rect.minY + 18, width: rect.width - 12, height: 15), context: &context)
+            // Clear glass: everything too small for a bubble of its own.
+            context.fill(circle, with: .color(.primary.opacity(0.07)))
+            context.stroke(Path(ellipseIn: rect.insetBy(dx: 0.75, dy: 0.75)), with: .color(.primary.opacity(0.22)), lineWidth: 1.5)
+        }
+        if isActive {
+            context.fill(circle, with: .color(.white.opacity(0.16)))
+            context.stroke(Path(ellipseIn: rect.insetBy(dx: -2.5, dy: -2.5)), with: .color(.primary.opacity(isSelected ? 0.95 : 0.55)), lineWidth: 2)
+        }
+        label(bubble, in: context)
+    }
+
+    private func label(_ bubble: BubbleLayout.Bubble, in context: GraphicsContext) {
+        let center = bubble.center, radius = bubble.radius
+        let ink = bubble.node?.kind.ink ?? .primary
+        let icon = bubble.node.flatMap(viewModel.icon)
+        let nameSize = min(max(radius * 0.17, 11), 20), amountSize = min(max(radius * 0.145, 10.5), 17)
+
+        // What fits: a picture, then a size, then a name. An app's icon says
+        // more than the start of its name.
+        let hasAmount = radius >= 36
+        let hasName = hasAmount && (icon == nil || radius >= 50)
+        let hasPicture = bubble.node != nil && (!hasName || radius >= 50)
+        let pictureSize = !hasAmount ? radius * 0.95 : icon == nil ? min(radius * 0.46, 54) : min(radius * 0.62, 88)
+        let textHeight = ((hasName ? nameSize : 0) + (hasAmount ? amountSize : 0)) * 1.25
+        let spacing = hasAmount && hasPicture ? radius * 0.07 : 0
+        var y = center.y - (textHeight + spacing + (hasPicture ? pictureSize : 0)) / 2
+
+        if hasPicture, let node = bubble.node {
+            let middle = CGPoint(x: center.x, y: y + pictureSize / 2)
+            if let icon {
+                let side = pictureSize * 1.12
+                context.draw(Image(nsImage: icon), in: CGRect(x: middle.x - side / 2, y: middle.y - side / 2, width: side, height: side))
+            } else {
+                context.draw(
+                    Text(Image(systemName: node.symbol)).font(.system(size: pictureSize * 0.74, weight: .medium)).foregroundColor(ink.opacity(0.85)),
+                    at: middle
+                )
             }
+            y += pictureSize + spacing
+        } else if !hasAmount {
+            context.draw(Text(Image(systemName: "ellipsis")).font(.system(size: 13, weight: .bold)).foregroundColor(ink), at: center)
         }
-    }
 
-    private func smallerTitle(_ block: TreemapLayout.Block) -> String {
-        switch block.count {
-        case ..<1: return "Smaller items"
-        case 1: return "1 smaller file"
-        default: return "\(block.count.formatted()) smaller files"
+        func line(_ text: String, _ size: CGFloat, _ weight: Font.Weight) {
+            let height = size * 1.25
+            // As wide as the circle is at the line's far edge.
+            let far = max(abs(y - center.y), abs(y + height - center.y))
+            let width = 2 * max(radius * radius - far * far, 0).squareRoot() - radius * 0.14
+            let text = context.resolve(Text(text).font(.system(size: size, weight: weight)).foregroundColor(ink))
+            let fitted = min(text.measure(in: CGSize(width: 2000, height: height)).width, width)
+            context.draw(text, in: CGRect(x: center.x - fitted / 2, y: y, width: fitted + 0.5, height: height))
+            y += height
         }
+        if hasName { line(bubble.node?.shortName ?? "The rest", nameSize, .semibold) }
+        if hasAmount { line(FootprintFormat.size(bubble.size), amountSize, hasName ? .regular : .medium) }
     }
 
-    /// Text drawn in a rectangle one line high ends in "…" when it's cut.
-    private func draw(_ text: Text, in rect: CGRect, context: inout GraphicsContext) {
-        guard rect.width > 0 else { return }
-        context.draw(text, in: rect)
-    }
-
-    private func outline(_ block: TreemapLayout.Block, in context: inout GraphicsContext) {
-        guard let node = block.node else { return }
-        let isSelected = viewModel.selected === node
-        guard isSelected || viewModel.hovered === node else { return }
-        let rect = block.rect.insetBy(dx: 2, dy: 2)
-        guard rect.width > 0, rect.height > 0 else { return }
-        let shape = Path(roundedRect: rect, cornerRadius: 4)
-        context.fill(shape, with: .color(.primary.opacity(0.08)))
-        context.stroke(shape, with: .color(.primary.opacity(isSelected ? 0.95 : 0.6)), lineWidth: 2)
-    }
-
-    private static let tooltipSize = CGSize(width: 230, height: 78)
+    private static let tooltipSize = CGSize(width: 220, height: 60)
 
     private func tooltipOffset(at point: CGPoint) -> CGSize {
         let box = Self.tooltipSize
@@ -665,31 +692,25 @@ private struct SpaceTreemapLevel: View {
         return CGSize(width: max(x, 0), height: max(y, 0))
     }
 
-    private func tooltip(for block: TreemapLayout.Block) -> some View {
+    private func tooltip(for bubble: BubbleLayout.Bubble) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(block.node?.shortName ?? smallerTitle(block))
-                .font(.caption.weight(.semibold))
+            Text(bubble.node?.shortName ?? "\(SpaceFormat.files(bubble.count)) in smaller items")
+                .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text("\(FootprintFormat.size(block.size)) · \(SpaceFormat.share(folder.size > 0 ? Double(block.size) / Double(folder.size) : 0)) of \(folder.displayName)")
-                .lineLimit(1)
-            if let node = block.node {
-                HStack(spacing: 5) {
-                    SpaceSwatch(kind: node.kind)
-                    Text(node.modified.map { "\(node.kind.title) · changed \(SpaceFormat.agoInSentence($0))" } ?? node.kind.title)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-            } else {
-                Text("Click to see the list.")
-                    .foregroundStyle(.secondary)
-            }
+            Text(
+                bubble.node == nil
+                    ? "\(FootprintFormat.size(bubble.size)). Click to see the list."
+                    : "\(FootprintFormat.size(bubble.size)), \(SpaceFormat.share(folder.size > 0 ? Double(bubble.size) / Double(folder.size) : 0)) of \(folder.displayName)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-        .font(.caption)
-        .padding(9)
+        .padding(10)
         .frame(width: Self.tooltipSize.width, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 }
@@ -761,57 +782,98 @@ private struct SpaceSideList: View {
                     .padding(8)
                 }
             }
+            .padding(6)
         }
         .id(folder.id)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.05))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func row(_ node: SpaceNode) -> some View {
         let isActive = viewModel.hovered === node || viewModel.selected === node
         return Button { viewModel.choose(node) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+            HStack(spacing: 10) {
+                SpaceBadge(node: node, icon: viewModel.icon(for: node))
+                VStack(alignment: .leading, spacing: 1) {
                     Text(node.shortName)
+                        .font(.body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer(minLength: 6)
                     Text(FootprintFormat.size(node.size))
+                        .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .opacity(node.canOpen ? 1 : 0)
-                        .accessibilityHidden(true)
                 }
-                .font(.subheadline)
-                SpaceShareBar(share: node.share(of: folder), kind: node.kind)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .opacity(node.canOpen ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(isActive ? Color.primary.opacity(0.08) : .clear)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(isActive ? 0.09 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { viewModel.hover($0 ? node : nil) }
         .contextMenu { SpaceItemMenu(node: node, viewModel: viewModel) }
+        .accessibilityAction(named: "Show in Finder") { viewModel.showInFinder(node) }
+        .modifier(SpaceTrashAction(refusal: viewModel.trashRefusal(node), opens: node.canOpen) { viewModel.reviewTrash([node]) })
+        .accessibilityAddTraits(viewModel.selected === node ? .isSelected : [])
         .accessibilityLabel("\(node.finderName), \(FootprintFormat.size(node.size)), \(SpaceFormat.share(node.share(of: folder))), \(node.kind.title)")
+    }
+}
+
+/// Offers what the menu does to VoiceOver, or says why it can't.
+private struct SpaceTrashAction: ViewModifier {
+    let refusal: String?
+    let opens: Bool
+    let move: () -> Void
+
+    func body(content: Content) -> some View {
+        let hint = opens ? "Shows what is in it." : ""
+        if let refusal {
+            content.accessibilityHint("\(hint) It can't be moved to the Trash. \(refusal)")
+        } else {
+            content.accessibilityHint(hint).accessibilityAction(named: "Move to Trash", move)
+        }
+    }
+}
+
+/// The item's bubble, small enough for a list.
+private struct SpaceBadge: View {
+    let node: SpaceNode
+    let icon: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let icon {
+                Image(nsImage: icon).resizable()
+            } else {
+                Circle().fill(LinearGradient(colors: [node.kind.tone.top, node.kind.tone.left], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: node.symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(node.kind.ink.opacity(0.85))
+            }
+        }
+        .frame(width: 30, height: 30)
+        .accessibilityHidden(true)
     }
 }
 
 private struct SpaceShareBar: View {
     let share: Double
     let kind: SpaceKind
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.07))
-                Capsule().fill(kind.fill(scheme)).frame(width: max(geometry.size.width * share, 2))
+                Capsule().fill(kind.tone.left).frame(width: max(geometry.size.width * share, 2))
             }
         }
         .frame(height: 4)
@@ -844,7 +906,7 @@ private struct SpaceDetailBar: View {
     /// The header already describes the open folder, so with nothing
     /// selected the bar says what to do instead.
     private var hint: String {
-        if viewModel.view == .map { return "Click a folder to open it. Right-click anything for more, such as Move to Trash." }
+        if viewModel.view == .map { return "Click a bubble to look inside. Right-click it for more, such as Move to Trash." }
         if #available(macOS 13.0, *) { return "Select an item to see its details. Double-click a folder to open it." }
         return "Select an item to see its details or open it."
     }
@@ -922,6 +984,9 @@ private struct SpaceTable: View {
         VStack(alignment: .leading, spacing: 8) {
             table(rows)
                 // So the arrow keys work right away, in every folder.
+                .tableStyle(.inset(alternatesRowBackgrounds: false))
+                .archifyClearList()
+                .background(Color.primary.opacity(0.03))
                 .background(TableFocus())
                 .id(tableID(rows.count))
             if folder.smallerSize > 0 {
@@ -959,7 +1024,16 @@ private struct SpaceTable: View {
                 // macOS keeps this for files and apps, so a dash on every
                 // folder would only look like "never".
                 let opened = viewModel.lastOpened(row.node)
-                if opened != nil || !row.node.canOpen { date(opened) }
+                if opened != nil || !row.node.canOpen {
+                    if viewModel.knowsLastOpened(row.node) {
+                        date(opened)
+                    } else {
+                        Text("…")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Checking")
+                            .onAppear { viewModel.loadOpenedDate(of: row.node) }
+                    }
+                }
             }
                 .width(min: 80, ideal: 92)
         }
@@ -1089,12 +1163,12 @@ private struct ForgottenFilesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewModel.isFindingForgotten ? "Looking for big files…" : title(files))
                     .font(.headline)
-                Text("Files of 50 MB or more that you haven't opened, changed, or added in \(viewModel.age.title).")
+                Text("Files of 50 MB or more with no recorded use, edits or additions in \(viewModel.age.title).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Not touched in", selection: $viewModel.age) {
+            Picker("No recorded use in", selection: $viewModel.age) {
                 ForEach(SpaceMapViewModel.Age.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .fixedSize()
@@ -1112,13 +1186,12 @@ private struct ForgottenFilesView: View {
                     ArchifyEmptyState(
                         title: "No forgotten files",
                         message: viewModel.hasBigFiles
-                            ? "Every big file here was opened, changed, or added more recently. "
-                                + "Files copied from another Mac or a backup count as added then."
+                            ? "No large files matched these dates. Archify skips files without dates."
                             : "None of your own files here are 50 MB or more.",
                         systemImage: "checkmark.circle"
                     )
                     if let shorter = viewModel.shorterAge {
-                        Button("Show \(SpaceFormat.files(shorter.count)) not touched in \(shorter.age.title)") {
+                        Button("Show \(SpaceFormat.files(shorter.count)) with no recorded use in \(shorter.age.title)") {
                             viewModel.age = shorter.age
                         }
                     }
@@ -1135,7 +1208,7 @@ private struct ForgottenFilesView: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
             )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .frame(maxHeight: .infinity)
@@ -1206,13 +1279,14 @@ private struct ForgottenFilesView: View {
 
 final class SpaceMapViewModel: ObservableObject {
     enum ViewKind: CaseIterable {
-        case map, list, forgotten
+        case map, list, forgotten, grew
 
         var title: String {
             switch self {
             case .map: return "Map"
             case .list: return "List"
             case .forgotten: return "Forgotten Files"
+            case .grew: return "What Grew"
             }
         }
     }
@@ -1268,6 +1342,7 @@ final class SpaceMapViewModel: ObservableObject {
     @Published private(set) var sort: Sort = .size
     @Published private(set) var isAscending = false
     @Published private var openedDates: [ObjectIdentifier: Date?] = [:] { didSet { cachedRows = nil } }
+    private var rowsWithoutDate: [SpaceNode] = []
     @Published var age: Age = .year { didSet { picked = [] } }
     @Published private(set) var picked: Set<ObjectIdentifier> = []
     @Published private var bigFiles: [ForgottenFile] = []
@@ -1288,6 +1363,7 @@ final class SpaceMapViewModel: ObservableObject {
     private var typeIcons: [String: NSImage] = [:]
     private var icons: [ObjectIdentifier: NSImage] = [:]
     private var cachedRows: (folder: ObjectIdentifier, revision: Int, sort: Sort, isAscending: Bool, rows: [SpaceRow])?
+    private var cachedBubbles: (folder: SpaceNode, revision: Int, size: CGSize, bubbles: [BubbleLayout.Bubble])?
     private var scanner: SpaceScanner?
     private var timer: Timer?
 
@@ -1322,11 +1398,17 @@ final class SpaceMapViewModel: ObservableObject {
 
     /// Only an app with Full Disk Access can read this file, and trying
     /// never makes macOS ask.
-    private static func checkFullDiskAccess() -> Bool {
-        let descriptor = Darwin.open(SpaceKind.home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return errno == ENOENT }
-        Darwin.close(descriptor)
-        return true
+    static func checkFullDiskAccess() -> Bool {
+        // A new account may not have its own yet, but every Mac has one.
+        for library in [SpaceKind.home + "/Library", "/Library"] {
+            let descriptor = Darwin.open(library + "/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
+            if descriptor >= 0 {
+                Darwin.close(descriptor)
+                return true
+            }
+            if errno != ENOENT { return false }
+        }
+        return false
     }
 
     func chooseFolder() {
@@ -1387,6 +1469,76 @@ final class SpaceMapViewModel: ObservableObject {
         }
         open(place)
         findForgottenFiles(in: root)
+        remember(root, unread: scanner.unread)
+    }
+
+    // MARK: What grew
+
+    /// Earlier scans of the same folder that saw as much, newest first.
+    @Published private(set) var earlier: [SpaceRecord] = []
+    @Published private(set) var comparedDate: Date?
+    @Published private(set) var changes: [GrownFolder] = []
+    @Published private(set) var isComparing = false
+    private var latest: SpaceRecord?
+
+    private func remember(_ root: SpaceNode, unread: [String]) {
+        let record = SpaceRecord(root, hasFullDiskAccess: Self.checkFullDiskAccess(), unread: unread)
+        latest = record
+        isComparing = true
+        DispatchQueue.global(qos: .utility).async {
+            let history = SpaceHistory()
+            let earlier = history.records(of: record.root).filter(record.isComparable)
+            history.add(record)
+            DispatchQueue.main.async {
+                guard self.latest == record else { return }
+                self.isComparing = false
+                self.earlier = earlier
+                // A scan from a moment ago has little to compare with.
+                let old = earlier.first { record.date.timeIntervalSince($0.date) > 12 * 60 * 60 } ?? earlier.first
+                if let old { self.compare(with: old.date) }
+            }
+        }
+    }
+
+    func compare(with date: Date) {
+        guard let latest, let old = earlier.first(where: { $0.date == date }) else { return }
+        comparedDate = date
+        changes = []
+        isComparing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let changes = SpaceChange.between(old, latest).map { GrownFolder($0, root: latest.root) }
+            DispatchQueue.main.async {
+                guard self.latest == latest, self.comparedDate == date else { return }
+                self.changes = changes
+                self.isComparing = false
+            }
+        }
+    }
+
+    /// The folder on the map, unless it is gone by now.
+    func node(for change: GrownFolder) -> SpaceNode? {
+        root.flatMap { SystemDataScanner.node(change.change.path, in: $0) }
+    }
+
+    /// Of the whole folder, as a change that is listed can hold another one.
+    var totalGrown: Int64? {
+        guard !leavesOutFolders, let latest, let old = earlier.first(where: { $0.date == comparedDate }) else { return nil }
+        return Int64(latest.size) - Int64(old.size)
+    }
+
+    /// Whether some folders are left out because only one scan read them.
+    var leavesOutFolders: Bool {
+        guard let latest, let old = earlier.first(where: { $0.date == comparedDate }) else { return false }
+        return !latest.readDifferently(from: old).isEmpty
+    }
+
+    func forgetHistory(ofEverything: Bool = false) {
+        SpaceHistory().removeAll(of: ofEverything ? nil : latest?.root)
+        earlier = []
+        changes = []
+        comparedDate = nil
+        isComparing = false
+        if let latest { SpaceHistory().add(latest) }
     }
 
     private func endScan() {
@@ -1410,9 +1562,16 @@ final class SpaceMapViewModel: ObservableObject {
         lastSummary = nil
         openedDates = [:]
         cachedRows = nil
+        cachedBubbles = nil
         icons = [:]
         bigFiles = []
+        isFindingForgotten = false
         picked = []
+        latest = nil
+        earlier = []
+        changes = []
+        comparedDate = nil
+        isComparing = false
     }
 
     // MARK: Moving around
@@ -1430,7 +1589,11 @@ final class SpaceMapViewModel: ObservableObject {
     /// Opens a folder, or selects a file in the folder it is in.
     func choose(_ node: SpaceNode) {
         if node.canOpen {
-            open(node)
+            // A lone folder, such as Contents in every app, would only show
+            // one bubble.
+            var folder = node
+            while folder.holdsOneFolder { folder = folder.children[0] }
+            open(folder)
         } else {
             if let parent = node.parent, parent !== folder { open(parent) }
             selected = node
@@ -1443,11 +1606,13 @@ final class SpaceMapViewModel: ObservableObject {
         selected = nil
         hovered = nil
         folder = node
-        loadOpenedDates(for: Array(node.children.prefix(300)))
+        loadOpenedDates(for: sort == .opened ? node.children : Array(node.children.prefix(300)))
     }
 
     func goUp() {
-        if let parent = folder?.parent { open(parent) }
+        guard var folder = folder?.parent else { return }
+        while folder.holdsOneFolder, let parent = folder.parent { folder = parent }
+        open(folder)
     }
 
     /// An app's icon, kept so the map can draw it on every change.
@@ -1474,6 +1639,16 @@ final class SpaceMapViewModel: ObservableObject {
         return icon
     }
 
+    /// The folder's bubbles, kept because the pointer redraws them often.
+    func bubbles(of folder: SpaceNode, in size: CGSize) -> [BubbleLayout.Bubble] {
+        if let kept = cachedBubbles, kept.folder === folder, kept.revision == revision, kept.size == size { return kept.bubbles }
+        // Room for the ring and the shadow of a bubble at the edge.
+        let area = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 14)
+        let bubbles = BubbleLayout.bubbles(for: folder, in: area.size, at: area.origin)
+        cachedBubbles = (folder, revision, size, bubbles)
+        return bubbles
+    }
+
     func showInFinder(_ node: SpaceNode) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: node.path)])
     }
@@ -1486,6 +1661,22 @@ final class SpaceMapViewModel: ObservableObject {
     // MARK: Dates and sorting
 
     func lastOpened(_ node: SpaceNode) -> Date? { openedDates[node.id] ?? nil }
+
+    /// Whether macOS was asked, also if it had no date.
+    func knowsLastOpened(_ node: SpaceNode) -> Bool { openedDates[node.id] != nil }
+
+    /// For a row that comes into view. Those that do so together are asked
+    /// about at once.
+    func loadOpenedDate(of node: SpaceNode) {
+        if rowsWithoutDate.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                let nodes = self.rowsWithoutDate
+                self.rowsWithoutDate = []
+                self.loadOpenedDates(for: nodes)
+            }
+        }
+        rowsWithoutDate.append(node)
+    }
 
     private func loadOpenedDates(for nodes: [SpaceNode]) {
         let wanted = nodes.filter { openedDates[$0.id] == nil }.map { ($0, $0.path) }
@@ -1507,6 +1698,8 @@ final class SpaceMapViewModel: ObservableObject {
             // Oldest first is what someone looking for old files wants.
             isAscending = sort != .size
         }
+        // The first 300 are enough to show, but not to sort by.
+        if sort == .opened, let folder { loadOpenedDates(for: folder.children) }
     }
 
     /// Kept until something changes them, as sorting a folder of thousands
@@ -1595,6 +1788,12 @@ final class SpaceMapViewModel: ObservableObject {
 
     var isBusy: Bool { isRemoving || isChecking }
 
+    private var reviewRequest: UUID?
+
+    /// The page was left, so a question it was still preparing isn't asked
+    /// when the person comes back.
+    func forgetReview() { reviewRequest = nil }
+
     /// Reads what is in the items as they are now, then asks to confirm.
     func reviewTrash(_ nodes: [SpaceNode]) {
         guard !isBusy, let root else { return }
@@ -1602,22 +1801,25 @@ final class SpaceMapViewModel: ObservableObject {
         guard !entries.isEmpty else { return }
         lastSummary = nil
         isChecking = true
+        let request = UUID()
+        reviewRequest = request
         show("Checking what will be moved…") { $0.isChecking }
         DispatchQueue.global(qos: .userInitiated).async {
-            let read = entries.map { entry in
-                (contents: SpaceContents.read(entry.path),
-                 isInCloud: FileManager.default.isUbiquitousItem(at: URL(fileURLWithPath: entry.path)))
+            var markers: [String: Bool] = [:]
+            let read = entries.map { entry -> SpaceContents? in
+                guard entry.node.reviewed?.matches(entry.path) == true else { return nil }
+                return SpaceContents.read(entry.path, markers: &markers)
             }
             DispatchQueue.main.async {
                 self.isChecking = false
                 self.activity = nil
-                guard self.root === root else { return }
-                self.present(zip(entries, read).map { ($0.node, $0.path, $1.contents, $1.isInCloud) })
+                guard self.root === root, self.reviewRequest == request else { return }
+                self.present(zip(entries, read).map { ($0.node, $0.path, $1) })
             }
         }
     }
 
-    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?, isInCloud: Bool)]) {
+    private func present(_ entries: [(node: SpaceNode, path: String, contents: SpaceContents?)]) {
         let policy = TrashPolicy(allowedDirectories: Array(Set(
             entries.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent().path }
         )))
@@ -1628,13 +1830,16 @@ final class SpaceMapViewModel: ObservableObject {
                 detail: SpaceFormat.location(entry.path)
                     + (entry.node.isDirectory ? " · \(SpaceFormat.files(entry.contents?.files ?? 0))" : ""),
                 size: entry.contents?.size,
-                note: entry.contents.flatMap { SpaceTrashRules.note(for: $0, isInCloud: entry.isInCloud, format: FootprintFormat.size) },
+                note: entry.contents.flatMap { SpaceTrashRules.note(for: $0, format: FootprintFormat.size) },
                 refusal: policy.refusal(for: entry.path)
                     ?? entry.contents.flatMap { SpaceTrashRules.refusal(for: $0) }.map(TrashPolicy.Refusal.contents)
-                    ?? (entry.contents == nil ? .missing : nil),
+                    ?? (entry.contents == nil ? .contents(ReviewedItem.changedMessage) : nil),
                 isPreselected: true,
+                appPaths: (entry.contents?.applications ?? []).sorted(),
                 warning: entry.contents.flatMap {
-                    SpaceTrashRules.warning(path: entry.path, isDirectory: entry.node.isDirectory, contents: $0)
+                    SpaceTrashRules.warning(
+                        path: entry.path, isDirectory: entry.node.isDirectory, contents: $0, isInCloud: $0.isInCloud, isSynced: $0.isSynced
+                    )
                 }
             )
         }
@@ -1644,12 +1849,15 @@ final class SpaceMapViewModel: ObservableObject {
         review = TrashReview(
             title: canMove ? "Move \(name) to the Trash?" : "\(isOne ? name : "These items") can't go to the Trash",
             message: canMove
-                ? "You can put \(isOne ? "it" : "them") back from the Trash in Finder. The space is free once you empty it."
+                ? "You can put \(isOne ? "it" : "them") back from the Trash in Finder. Shared files may free less space when you empty it."
                 : "Nothing was moved.",
             actionTitle: "Move to Trash",
             items: items,
-            appPaths: [],
-            policy: policy
+            appPaths: Array(Set(items.flatMap(\.appPaths))).sorted(),
+            policy: policy,
+            reviewed: Dictionary(entries.compactMap { entry in
+                entry.node.reviewed.map { (entry.path, $0) }
+            }, uniquingKeysWith: { first, _ in first })
         )
         reviewed = [:]
         for entry in entries { if let contents = entry.contents { reviewed[entry.path] = (entry.node, contents) } }
@@ -1664,7 +1872,7 @@ final class SpaceMapViewModel: ObservableObject {
 
     private var reviewed: [String: (node: SpaceNode, contents: SpaceContents)] = [:]
 
-    func moveToTrash(_ paths: [String], policy: TrashPolicy) {
+    func moveToTrash(_ paths: [String], review: TrashReview) {
         guard !isBusy else { return }
         let reviewed = reviewed
         self.reviewed = [:]
@@ -1672,12 +1880,13 @@ final class SpaceMapViewModel: ObservableObject {
         show("Moving to the Trash…") { $0.isRemoving }
         DispatchQueue.global(qos: .userInitiated).async {
             // Only what the review listed may move.
+            var markers: [String: Bool] = [:]
             let changed = paths.filter { path in
                 guard let expected = reviewed[path]?.contents else { return true }
-                return SpaceContents.read(path) != expected
+                return SpaceContents.read(path, markers: &markers) != expected
             }
             DispatchQueue.main.async {
-                self.move(paths.filter { !changed.contains($0) }, changed: changed, reviewed: reviewed, policy: policy)
+                self.move(paths.filter { !changed.contains($0) }, changed: changed, reviewed: reviewed, review: review)
             }
         }
     }
@@ -1686,9 +1895,27 @@ final class SpaceMapViewModel: ObservableObject {
         _ paths: [String],
         changed: [String],
         reviewed: [String: (node: SpaceNode, contents: SpaceContents)],
-        policy: TrashPolicy
+        review: TrashReview
     ) {
-        TrashAction.run(paths, sizes: reviewed.mapValues(\.contents.freed), policy: policy, quitting: []) { summary in
+        TrashAction.run(
+            paths, reviewed: review.reviewed, sizes: reviewed.mapValues(\.contents.freed), policy: review.policy,
+            quitting: review.appPaths(for: Set(paths)),
+            users: Dictionary(review.items.map { ($0.path, $0.appPaths) }, uniquingKeysWith: { first, _ in first }),
+            // Also one without a window, or a tool that isn't in an app.
+            check: { paths in
+                var refused: [String: String] = [:]
+                for path in paths {
+                    if OpenFiles.isRunning(in: path, patience: 1) {
+                        refused[path] = "A program in it is running. Quit it and try again."
+                    } else if let item = reviewed[path], item.node.isDirectory,
+                              SpaceContents.read(path) != item.contents {
+                        // An app can save a document while quitting.
+                        refused[path] = ReviewedItem.changedMessage
+                    }
+                }
+                return refused
+            }
+        ) { summary in
             let moved = summary.moved.compactMap { reviewed[$0.path]?.node }
             for node in moved {
                 if let folder = self.folder, folder.trail.contains(where: { $0 === node }), let parent = node.parent {
@@ -1707,10 +1934,162 @@ final class SpaceMapViewModel: ObservableObject {
                 failed: summary.failed + changed.map {
                     TrashOutcome(path: $0, trashedPath: nil, error: "It changed after you confirmed, so it was left alone. Try again to see what is in it now.")
                 },
-                freed: summary.freed
+                freed: summary.freed,
+                isUndoable: summary.isUndoable,
+                isMissingFromUndo: summary.isMissingFromUndo,
+                wasCanceled: summary.wasCanceled,
+                note: summary.moved.contains { (reviewed[$0.path]?.contents.shared ?? 0) > 0 }
+                    ? "A copy elsewhere still uses some of this storage. Scan again to see where it counts now." : nil
             )
             self.isRemoving = false
             self.activity = nil
+        }
+    }
+}
+
+/// A folder that changed, with the app it belongs to.
+struct GrownFolder: Identifiable {
+    var id: String { change.path }
+    let change: SpaceChange
+    let path: String
+    let owner: String?
+
+    init(_ change: SpaceChange, root: String) {
+        self.change = change
+        path = (root == "/" ? "" : root) + "/" + change.path
+        let home = SpaceKind.home + "/"
+        owner = path.hasPrefix(home) ? FolderOwner.name(of: String(path.dropFirst(home.count)), appName: Self.appName) : nil
+    }
+
+    private static func appName(_ identifier: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier).map { $0.deletingPathExtension().lastPathComponent }
+    }
+}
+
+/// The folders behind the difference between two scans.
+struct WhatGrewView: View {
+    @ObservedObject var viewModel: SpaceMapViewModel
+    @State private var isForgetting = false
+
+    var body: some View {
+        if viewModel.earlier.isEmpty {
+            empty(
+                viewModel.isComparing ? "One moment" : "No earlier scan to compare",
+                viewModel.isComparing
+                    ? "Reading earlier scans."
+                    : "Archify compares folders of 10 MB or more on the same disk with the same access. Try scanning here again in a few days.",
+                "clock"
+            )
+        } else {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text("Folders that changed by 50 MB or more. Click one to see it on the map."
+                        + (viewModel.leavesOutFolders ? " Folders only one of the scans could read are left out." : ""))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("Since", selection: Binding(get: { viewModel.comparedDate ?? .distantPast }, set: viewModel.compare)) {
+                    ForEach(viewModel.earlier) { Text($0.date.formatted(date: .abbreviated, time: .shortened)).tag($0.date) }
+                }
+                .fixedSize()
+                Menu {
+                    Button("Forget Earlier Scans of This Folder") { viewModel.forgetHistory() }
+                    Button("Forget Earlier Scans of Every Folder…") { isForgetting = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More")
+                .confirmationDialog("Forget earlier scans of every folder and disk?", isPresented: $isForgetting, titleVisibility: .visible) {
+                    Button("Forget", role: .destructive) { viewModel.forgetHistory(ofEverything: true) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("What Grew then has nothing to compare with until you scan each of them again. No files are deleted. You can't undo this.")
+                }
+            }
+            if viewModel.changes.isEmpty {
+                empty(
+                    viewModel.isComparing ? "One moment" : "No large changes in subfolders",
+                    viewModel.isComparing ? "Comparing the two scans." : "No comparable subfolder grew or shrank by 50 MB or more.",
+                    viewModel.isComparing ? "clock" : "checkmark.circle"
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(viewModel.changes) { folder in
+                            row(folder)
+                            Divider().padding(.leading, 48)
+                        }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var title: String {
+        guard !viewModel.isComparing, let total = viewModel.totalGrown else { return "What grew" }
+        if total == 0 { return "Same total size as before" }
+        return total >= 0
+            ? "\(FootprintFormat.size(UInt64(total))) more than before"
+            : "\(FootprintFormat.size(UInt64(-total))) less than before"
+    }
+
+    private func empty(_ title: String, _ message: String, _ image: String) -> some View {
+        ArchifyEmptyState(title: title, message: message, systemImage: image)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func row(_ folder: GrownFolder) -> some View {
+        let change = folder.change
+        let node = viewModel.node(for: folder)
+        return Button {
+            guard let node else { return }
+            viewModel.view = .map
+            viewModel.choose(node)
+        } label: {
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path))
+                    .resizable()
+                    .frame(width: 26, height: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(node?.finderName ?? (folder.path as NSString).lastPathComponent)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let owner = folder.owner {
+                            Text("from \(owner)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Text(SpaceFormat.location(folder.path))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                Text(node == nil ? "Gone" : change.isNew ? "New, or under 10 MB before" : "\(FootprintFormat.size(change.before)) before")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Text((change.grown > 0 ? "+" : "−") + FootprintFormat.size(change.grown.magnitude))
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .frame(width: 88, alignment: .trailing)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(folder.path)
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)]) }
         }
     }
 }

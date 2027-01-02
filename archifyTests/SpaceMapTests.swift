@@ -36,6 +36,61 @@ final class SpaceMapTests: XCTestCase {
         return try XCTUnwrap(UInt64(text.prefix { $0.isNumber })) * 1024
     }
 
+    func testTrashReviewKeepsTheItemFromTheMap() throws {
+        let file = try write("report", 100_000)
+        let other = try write("another", 100_000)
+        let dir = try write("folder/file", 100_000).deletingLastPathComponent()
+        let map = try XCTUnwrap(SpaceScanner().scan(root.path))
+        for url in [file, other, dir] {
+            let expected = try XCTUnwrap(map.children.first { $0.name == url.lastPathComponent }?.reviewed)
+            XCTAssertTrue(expected.matches(url.path))
+            try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("old"))
+            if url == other {
+                try write("another", 100_000)
+            } else {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            }
+            XCTAssertFalse(expected.matches(url.path))
+        }
+    }
+
+    func testEditedCopyWithBothHardLinksInsideTheFolder() throws {
+        let file = try write("outside.bin", 4_000_000)
+        let folder = root.appendingPathComponent("copies")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let copy = folder.appendingPathComponent("copy.bin")
+        XCTAssertEqual(clonefile(file.path, copy.path, 0), 0)
+        let handle = try FileHandle(forWritingTo: copy)
+        try handle.write(contentsOf: Data([1]))
+        try handle.synchronize()
+        try handle.close()
+        let before = try XCTUnwrap(SpaceContents.read(folder.path))
+        XCTAssertLessThan(before.freed, 1_000_000)
+        try FileManager.default.linkItem(at: copy, to: folder.appendingPathComponent("another.bin"))
+        let after = try XCTUnwrap(SpaceContents.read(folder.path))
+        XCTAssertEqual(after.size, before.size)
+        XCTAssertEqual(after.freed, before.freed)
+    }
+
+    func testACopyEditedSinceCountsWhatItStillShares() throws {
+        let file = try write("one/file.bin", 4_000_000)
+        let copy = root.appendingPathComponent("copies/copy.bin")
+        try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertEqual(clonefile(file.path, copy.path, 0), 0)
+        let handle = try FileHandle(forWritingTo: copy)
+        try handle.write(contentsOf: Data([1]))
+        try handle.synchronize()
+        try handle.close()
+        try write("copies/alone.bin", 1_000_000)
+
+        XCTAssertLessThan(try XCTUnwrap(SpaceContents.read(copy.path)).freed, 1_000_000)
+        let folder = try XCTUnwrap(SpaceContents.read(copy.deletingLastPathComponent().path))
+        XCTAssertGreaterThanOrEqual(folder.size, 5_000_000)
+        XCTAssertGreaterThanOrEqual(folder.freed, 1_000_000)
+        XCTAssertLessThan(folder.freed, 2_000_000)
+        XCTAssertNotNil(SpaceTrashRules.note(for: folder) { "\($0)" })
+    }
+
     func testAddsUpFoldersAndSortsThem() throws {
         try write("small/a.bin", 40_000)
         try write("big/deep/b.bin", 400_000)
@@ -69,6 +124,44 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(node.size, try diskUsage(root.path))
     }
 
+    func testEveryScanCountsCopiesInTheSameFolder() throws {
+        let file = try write("b/deep/file.bin", 3_000_000)
+        try write("a/other.bin", 10_000)
+        for folder in ["a/x", "c"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("a/x/file.bin"))
+        XCTAssertEqual(clonefile(file.path, root.path + "/c/clone.bin", 0), 0)
+        let size = try diskUsage(root.appendingPathComponent("b").path)
+        for _ in 0..<20 {
+            let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+            XCTAssertEqual(node.fileCount, 2)
+            XCTAssertEqual(node.copyCount, 2)
+            let x = try XCTUnwrap(SystemDataScanner.node("a/x", in: node))
+            XCTAssertEqual(x.size, size)
+            XCTAssertEqual(x.children.map(\.name), ["file.bin"])
+            XCTAssertEqual(node.children.first?.name, "a")
+            XCTAssertEqual(node.size, x.size + (try diskUsage(root.appendingPathComponent("a/other.bin").path)))
+        }
+    }
+
+    func testReadsOneFileLikeTheFolderItIsIn() throws {
+        let file = try write("one/file.bin", 300_000)
+        let link = root.appendingPathComponent("two.bin")
+        let folder = try XCTUnwrap(SpaceContents.read(root.path + "/one"))
+        let alone = try XCTUnwrap(SpaceContents.read(file.path))
+        XCTAssertEqual(alone.files, 1)
+        XCTAssertEqual(alone.size, folder.size)
+        XCTAssertEqual(alone.freed, folder.size)
+        XCTAssertEqual(alone, SpaceContents.read(file.path))
+
+        try FileManager.default.linkItem(at: file, to: link)
+        XCTAssertEqual(try XCTUnwrap(SpaceContents.read(link.path)).freed, 0)
+        try Data("changed".utf8).write(to: file)
+        XCTAssertNotEqual(alone, SpaceContents.read(file.path))
+        XCTAssertNil(SpaceContents.read(root.path + "/missing"))
+    }
+
     func testCountsClonesOnceUntilTheyChange() throws {
         let file = try write("file.bin", 300_000)
         let clone = root.appendingPathComponent("clone.bin")
@@ -79,19 +172,30 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).fileCount, 2)
     }
 
-    func testMapHasABlockForEveryLargeItemAndWhatIsInside() throws {
+    func testMapHasABubbleForEveryLargeItem() throws {
         try write("a/one.bin", 3_000_000)
         try write("a/two.bin", 2_000_000)
         try write("b.bin", 2_000_000)
         let node = try XCTUnwrap(SpaceScanner().scan(root.path))
-        let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
-        let blocks = TreemapLayout.blocks(for: node, in: bounds)
-        XCTAssertEqual(blocks.map { $0.node?.name }, ["a", "b.bin"])
-        XCTAssertEqual(blocks[0].inner.map { $0.node?.name }, ["one.bin", "two.bin"])
-        XCTAssertTrue(blocks[0].inner.allSatisfy { blocks[0].rect.contains($0.rect) })
-        let point = CGPoint(x: blocks[0].inner[1].rect.midX, y: blocks[0].inner[1].rect.midY)
-        XCTAssertEqual(TreemapLayout.hit(point, in: blocks)?.inner?.node?.name, "two.bin")
-        XCTAssertNil(TreemapLayout.hit(CGPoint(x: -5, y: 0), in: blocks))
+        let bubbles = BubbleLayout.bubbles(for: node, in: CGSize(width: 600, height: 400))
+        XCTAssertEqual(bubbles.map { $0.node?.name }, ["a", "b.bin"])
+        XCTAssertEqual(BubbleLayout.hit(bubbles[1].center, in: bubbles)?.node?.name, "b.bin")
+        XCTAssertNil(BubbleLayout.hit(CGPoint(x: -5, y: 0), in: bubbles))
+        XCTAssertTrue(BubbleLayout.bubbles(for: node, in: .zero).isEmpty)
+    }
+
+    func testMapGathersWhatIsTooSmallToClick() throws {
+        try write("large.bin", 40_000_000)
+        for index in 0..<40 { try write("many \(index).bin", 1_200_000) }
+        let node = try XCTUnwrap(SpaceScanner().scan(root.path))
+        for area in [CGSize(width: 640, height: 480), CGSize(width: 220, height: 220), CGSize(width: 90, height: 400)] {
+            let bubbles = BubbleLayout.bubbles(for: node, in: area)
+            XCTAssertEqual(bubbles.reduce(0) { $0 + $1.size }, node.size)
+            XCTAssertEqual(bubbles.reduce(0) { $0 + ($1.node?.fileCount ?? $1.count) }, node.fileCount)
+            XCTAssertEqual(bubbles.filter { $0.node == nil }.count, 1)
+            XCTAssertLessThanOrEqual(bubbles.count, BubbleLayout.mostBubbles + 1)
+            XCTAssertTrue(bubbles.allSatisfy { $0.radius >= BubbleLayout.smallestRadius })
+        }
     }
 
     func testSmallItemsAreCountedButNotKept() throws {
@@ -187,8 +291,14 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertEqual(before.folders, 1)
         XCTAssertEqual(before.size, try diskUsage(folder))
 
+        // The same size and date, within the same second.
+        let handle = try FileHandle(forUpdating: root.appendingPathComponent("folder/deep/b.bin"))
+        try handle.write(contentsOf: Data("EDIT".utf8))
+        try handle.close()
+        let edited = try XCTUnwrap(SpaceContents.read(folder))
+        XCTAssertNotEqual(edited, before)
         try write("folder/deep/new.txt", 0)
-        XCTAssertNotEqual(SpaceContents.read(folder), before)
+        XCTAssertNotEqual(SpaceContents.read(folder), edited)
 
         let single = try XCTUnwrap(SpaceContents.read(file.path))
         XCTAssertEqual(single.files, 1)
@@ -214,6 +324,40 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertNotNil(SpaceTrashRules.refusal(for: tools, ownApplication: root.path + "/Tools/Helper.app"))
     }
 
+    func testSyncedFoldersAskAgain() throws {
+        try write("Sync/.stfolder/marker", 10)
+        try write("Sync/project/a.bin", 10_000)
+        try write("Plain/a.bin", 10_000)
+        func warning(_ path: String, isInCloud: Bool = false) throws -> String? {
+            let path = root.path + "/" + path
+            return SpaceTrashRules.warning(
+                path: path, isDirectory: true, contents: try XCTUnwrap(SpaceContents.read(path)),
+                isInCloud: isInCloud, isSynced: ShrinkRules().isInSyncedFolder(path)
+            )
+        }
+        XCTAssertNotNil(try warning("Sync"))
+        XCTAssertNotNil(try warning("Sync/project"))
+        XCTAssertNil(try warning("Plain"))
+        XCTAssertNotNil(try warning("Plain", isInCloud: true))
+    }
+
+    func testSyncStartingAboveAnItemChangesItsReview() throws {
+        let file = try write("Project/Work/notes", 10_000)
+        let before = try XCTUnwrap(SpaceContents.read(file.path))
+        XCTAssertEqual(SpaceContents.read(file.path), before)
+        try write("Project/.stfolder/marker", 10)
+        XCTAssertNotEqual(SpaceContents.read(file.path), before)
+    }
+
+    func testRecognizedSyncFoldersWarnBelowDocuments() {
+        for folder in ["Dropbox", "ownCloud", "OneDrive - Work"] {
+            let warning = SpaceTrashRules.warning(
+                path: "/Users/me/Documents/" + folder + "/Work", isDirectory: true, contents: SpaceContents(), home: "/Users/me"
+            )
+            XCTAssertNotNil(warning, folder)
+        }
+    }
+
     func testFoldersItCannotFullyListStay() throws {
         try write("folder/locked/a.bin", 10_000)
         let locked = root.appendingPathComponent("folder/locked").path
@@ -234,13 +378,33 @@ final class SpaceMapTests: XCTestCase {
 
         let a = try XCTUnwrap(SpaceContents.read(root.path + "/a"))
         XCTAssertEqual(a.freed, try XCTUnwrap(SpaceContents.read(root.path + "/a/own.bin")).size)
-        XCTAssertNotNil(SpaceTrashRules.note(for: a, isInCloud: false) { "\($0) bytes" })
+        XCTAssertNotNil(SpaceTrashRules.note(for: a) { "\($0) bytes" })
         XCTAssertEqual(try XCTUnwrap(SpaceContents.read(file.path)).freed, 0)
         // With both copies in it, a folder frees all of its space.
         let both = try XCTUnwrap(SpaceContents.read(root.path))
         XCTAssertEqual(both.shared, 0)
         XCTAssertEqual(both.files, 3)
         XCTAssertEqual(try XCTUnwrap(SpaceScanner().scan(root.path)).copyCount, 1)
+    }
+
+    func testAnOutsideLinkAndCloneDoNotDiscountUnrelatedFiles() throws {
+        let file = try write("chosen/shared.bin", 300_000)
+        let other = try write("chosen/own.bin", 100_000)
+        XCTAssertEqual(link(file.path, root.path + "/link.bin"), 0)
+        XCTAssertEqual(clonefile(file.path, root.path + "/clone.bin", 0), 0)
+        let chosen = try XCTUnwrap(SpaceContents.read(root.path + "/chosen"))
+        XCTAssertEqual(chosen.shared, try XCTUnwrap(SpaceContents.read(file.path)).size)
+        XCTAssertEqual(chosen.freed, try XCTUnwrap(SpaceContents.read(other.path)).size)
+    }
+
+    func testPartialOffsetDoesNotHideTheFolderThatGrewMost() {
+        func record(_ total: UInt64, _ child: UInt64) -> SpaceRecord {
+            SpaceRecord(date: Date(), root: "/h", hasFullDiskAccess: true, size: total, folders: ["A": total, "A/B": child])
+        }
+        let old = record(500_000_000, 100_000_000)
+        let new = record(600_000_000, 400_000_000)
+        XCTAssertEqual(SpaceChange.between(old, new).map(\.path), ["A/B"])
+        XCTAssertEqual(SpaceChange.between(new, old).map(\.path), ["A/B"])
     }
 
     func testOtherDisksWithAMacOnThem() {
@@ -340,22 +504,24 @@ final class SpaceMapTests: XCTestCase {
         XCTAssertFalse(file(nil).isUntouched(since: year))
     }
 
-    func testTreemapFillsTheRectangleInProportion() {
-        let bounds = CGRect(x: 10, y: 20, width: 600, height: 400)
-        let sizes: [Double] = [50, 20, 10, 8, 5, 4, 2, 1]
-        let rects = TreemapLayout.rects(for: sizes, in: bounds)
-        XCTAssertEqual(rects.count, sizes.count)
-        for (size, rect) in zip(sizes, rects) {
-            XCTAssertEqual(Double(rect.width * rect.height), size / 100 * 240_000, accuracy: 1)
-            XCTAssertTrue(bounds.insetBy(dx: -0.01, dy: -0.01).contains(rect))
-        }
-        for (index, rect) in rects.enumerated() {
-            for other in rects[(index + 1)...] {
-                let overlap = rect.intersection(other)
-                XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 0.01)
+    func testBubblesMatchTheirSizesAndNeverOverlap() {
+        let sizes: [Double] = [50, 20, 10, 8, 5, 4, 2, 1, 1, 0.5]
+        for area in [CGSize(width: 640, height: 480), CGSize(width: 900, height: 300), CGSize(width: 260, height: 600)] {
+            let circles = BubbleLayout.circles(for: sizes, in: area)
+            XCTAssertEqual(circles.count, sizes.count)
+            for (index, circle) in circles.enumerated() {
+                XCTAssertEqual(circle.radius * circle.radius / (circles[0].radius * circles[0].radius), sizes[index] / 50, accuracy: 0.0001)
+                XCTAssertGreaterThanOrEqual(circle.center.x - circle.radius, -0.01)
+                XCTAssertGreaterThanOrEqual(circle.center.y - circle.radius, -0.01)
+                XCTAssertLessThanOrEqual(circle.center.x + circle.radius, area.width + 0.01)
+                XCTAssertLessThanOrEqual(circle.center.y + circle.radius, area.height + 0.01)
+                for other in circles[(index + 1)...] {
+                    let apart = hypot(circle.center.x - other.center.x, circle.center.y - other.center.y)
+                    XCTAssertGreaterThan(apart, circle.radius + other.radius)
+                }
             }
         }
-        XCTAssertEqual(TreemapLayout.rects(for: [], in: bounds), [])
+        XCTAssertTrue(BubbleLayout.circles(for: [], in: CGSize(width: 10, height: 10)).isEmpty)
     }
 
     func testScannedHomeFolderIsCalledHome() {

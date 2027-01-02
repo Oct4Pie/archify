@@ -17,6 +17,10 @@ final class SpaceSaved: ObservableObject {
         case languages
         /// Space freed by compressing apps.
         case compressedApps
+        /// Identical files that now share their storage.
+        case mergedDuplicates
+        /// Files compressed by Compress Folders.
+        case compressedFolders
         /// Apps, leftovers, and installers moved to the Trash.
         case movedToTrash
     }
@@ -25,6 +29,7 @@ final class SpaceSaved: ObservableObject {
 
     private static let totalsKey = "SpaceSaved"
     private static let sinceKey = "SpaceSavedSince"
+    private static let resetKey = "SpaceSavedReset"
 
     @Published private(set) var totals: [Kind: UInt64] = [:]
     /// When counting started, or nil before anything was counted.
@@ -39,7 +44,7 @@ final class SpaceSaved: ObservableObject {
 
     /// Space freed by Archify itself, not counting the Trash.
     var saved: UInt64 {
-        [Kind.optimizedApps, .languages, .compressedApps].reduce(0) { sum, kind in
+        [Kind.optimizedApps, .languages, .compressedApps, .mergedDuplicates, .compressedFolders].reduce(0) { sum, kind in
             let (next, overflow) = sum.addingReportingOverflow(total(kind))
             return overflow ? .max : next
         }
@@ -62,9 +67,21 @@ final class SpaceSaved: ObservableObject {
         load()
     }
 
+    /// Takes back what an undo of a change made on `date` used again. What
+    /// was changed before a reset isn't in the totals anymore.
+    func takeBack(_ bytes: UInt64, from kind: Kind, changedOn date: Date) {
+        if let reset = defaults.object(forKey: Self.resetKey) as? Date, date < reset { return }
+        var stored = storedTotals()
+        guard bytes > 0, let total = stored[kind.rawValue] else { return }
+        stored[kind.rawValue] = total - min(bytes, total)
+        defaults.set(stored.mapValues(String.init), forKey: Self.totalsKey)
+        load()
+    }
+
     func reset() {
         defaults.removeObject(forKey: Self.totalsKey)
         defaults.removeObject(forKey: Self.sinceKey)
+        defaults.set(Date(), forKey: Self.resetKey)
         load()
     }
 

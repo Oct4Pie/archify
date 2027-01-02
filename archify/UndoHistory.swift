@@ -53,6 +53,11 @@ struct TrashedItem: Codable, Equatable {
         self.identity = identity
     }
 
+    /// Something else can get its name in the Trash before this is noted.
+    func isMove(of reviewed: ReviewedItem) -> Bool {
+        reviewed.isSameItem(trashed) && FileIdentity(path: trashed) == identity
+    }
+
     enum State { case inTrash, gone, unknown }
 
     var state: State {
@@ -101,144 +106,6 @@ struct TrashedItem: Codable, Equatable {
             return "“\(name)” needs an administrator. Open the Trash and drag it to \(folder). Finder asks for your password."
         default: return "“\(name)” couldn't be put back: \(String(cString: strerror(errno)))."
         }
-    }
-}
-
-/// An item in the Trash, and what it was like when Archify moved it there.
-struct TrashedCopy {
-    let item: TrashedItem
-    private let moved: ReviewedItem
-
-    init?(_ item: TrashedItem) {
-        guard let moved = ReviewedItem(path: item.trashed) else { return nil }
-        self.item = item
-        self.moved = moved
-    }
-
-    var name: String { (item.original as NSString).lastPathComponent }
-
-    /// A file also has to be unchanged, and a folder the same one.
-    fileprivate var isSame: Bool { item.state == .inTrash && moved.matches(item.trashed) }
-}
-
-/// How deleting things from the Trash went. Nothing brings them back.
-struct TrashDeletion: Equatable {
-    var deleted = 0
-    var size: UInt64 = 0
-    /// Put back, or deleted by someone else, in the meantime.
-    var missing = 0
-    var problems: [String] = []
-
-    /// Deletes only these items, and nothing else in the Trash. One that
-    /// can't be deleted as a whole stays as it is. Blocks.
-    static func delete(
-        _ copies: [TrashedCopy], isRunning: (String) -> Bool = { OpenFiles.isRunning(in: $0, patience: 0) },
-        progress: @escaping (TrashWork) -> Void = { _ in }
-    ) -> TrashDeletion {
-        var result = TrashDeletion()
-        let started = Date()
-        for (index, copy) in copies.enumerated() {
-            var work = TrashWork(step: .deleting, name: copy.name, finished: index, count: copies.count, started: started)
-            progress(work)
-            let path = copy.item.trashed
-            func leave(_ reason: String) { result.problems.append("“\(copy.name)” \(reason)") }
-            switch copy.item.state {
-            case .gone:
-                result.missing += 1
-                continue
-            case .unknown:
-                leave("couldn't be checked, so it is still in the Trash.")
-                continue
-            case .inTrash: break
-            }
-            guard UndoStore.isTrashItem(path), copy.isSame else {
-                leave("changed since it was moved, so it was left alone.")
-                continue
-            }
-            guard !isRunning(path) else {
-                leave("is open. Quit it, then empty the Trash in Finder.")
-                continue
-            }
-            var closed: [(path: String, mode: mode_t)] = []
-            if let reason = reasonToStay(path, &closed, &work.fileCount) {
-                leave(reason)
-                continue
-            }
-            // Looking through a large folder takes a while.
-            guard copy.isSame else {
-                leave("changed since it was moved, so it was left alone.")
-                continue
-            }
-            // Folders their owner may not write to keep what is in them.
-            for folder in closed { fchmodat(AT_FDCWD, folder.path, folder.mode | S_IRWXU, AT_SYMLINK_NOFOLLOW) }
-            let error = remove(path) {
-                work.files += 1
-                progress(work)
-            }
-            if let error {
-                let reason = String(cString: strerror(error))
-                leave("couldn't be deleted completely (\(reason)). What is left is still in the Trash.")
-                continue
-            }
-            result.deleted += 1
-            result.size += copy.item.size
-        }
-        return result
-    }
-
-    /// Returns why it stopped, or nil. `onEach` is called for each file and
-    /// folder that is gone.
-    private static func remove(_ path: String, onEach: @escaping () -> Void) -> Int32? {
-        final class Listener {
-            let onEach: () -> Void
-            init(_ onEach: @escaping () -> Void) { self.onEach = onEach }
-        }
-        let flags = removefile_flags_t(REMOVEFILE_RECURSIVE)
-        guard let state = removefile_state_alloc() else { return removefile(path, nil, flags) == 0 ? nil : errno }
-        defer { removefile_state_free(state) }
-        let listener = Listener(onEach)
-        let callback: @convention(c) (removefile_state_t?, UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Int32 = { _, _, context in
-            if let context { Unmanaged<Listener>.fromOpaque(context).takeUnretainedValue().onEach() }
-            return Int32(REMOVEFILE_PROCEED)
-        }
-        return withExtendedLifetime(listener) {
-            removefile_state_set(state, UInt32(REMOVEFILE_STATE_STATUS_CALLBACK), unsafeBitCast(callback, to: UnsafeRawPointer.self))
-            removefile_state_set(state, UInt32(REMOVEFILE_STATE_STATUS_CONTEXT), Unmanaged.passUnretained(listener).toOpaque())
-            return removefile(path, state, flags) == 0 ? nil : errno
-        }
-    }
-
-    /// Why an item can't be deleted as a whole, before any of it is.
-    /// Never follows links, or looks on another disk.
-    private static func reasonToStay(_ path: String, _ closed: inout [(path: String, mode: mode_t)], _ count: inout Int) -> String? {
-        let administrator = "needs an administrator. Empty the Trash in Finder to delete it."
-        guard let root = strdup(path) else { return "couldn't be checked, so it is still in the Trash." }
-        defer { free(root) }
-        var paths: [UnsafeMutablePointer<CChar>?] = [root, nil]
-        guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return "couldn't be checked, so it is still in the Trash." }
-        defer { fts_close(tree) }
-        var disk: dev_t?
-        errno = 0
-        while let entry = fts_read(tree) {
-            switch Int32(entry.pointee.fts_info) {
-            case FTS_DP: continue
-            case FTS_DNR, FTS_ERR, FTS_NS: return administrator
-            default: break
-            }
-            guard let info = entry.pointee.fts_statp?.pointee else { return administrator }
-            if let disk, info.st_dev != disk { return "has another disk in it, so it was left alone." }
-            disk = info.st_dev
-            let locked = UInt32(UF_IMMUTABLE | UF_APPEND), system = UInt32(SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED | SF_NOUNLINK)
-            if info.st_flags & system != 0 { return administrator }
-            if info.st_flags & locked != 0 { return "is locked, or has locked files in it. Empty the Trash in Finder to delete it." }
-            if Int32(entry.pointee.fts_info) == FTS_D, access(entry.pointee.fts_path, W_OK | X_OK) != 0 {
-                guard info.st_uid == geteuid() else { return administrator }
-                closed.append((String(cString: entry.pointee.fts_path), info.st_mode & 0o7777))
-            }
-            count += 1
-            errno = 0
-        }
-        return errno == 0 ? nil : "couldn't be checked, so it is still in the Trash."
     }
 }
 

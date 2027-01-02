@@ -506,9 +506,6 @@ final class OverviewModel: ObservableObject {
         phase = .done
     }
 
-    /// After something else freed space, such as deleting from the Trash.
-    func updateSpace() { space = .current() }
-
     func showWhatIsLeft() {
         phase = .found
         space = .current()
@@ -568,7 +565,6 @@ struct OverviewView: View {
         .onChange(of: storage.isFindingForgotten) { _ in recountFiles() }
         .onChange(of: duplicates.phase) { _ in recountFiles() }
         .onChange(of: duplicates.savings) { _ in recountFiles() }
-        .onReceive(TrashCleaner.shared.$results) { if !$0.isEmpty { model.updateSpace() } }
         // What Cleanup lists decides what of the rest counts twice.
         .onChange(of: leftovers.size(of: .installers) + leftovers.size(of: .leftovers)) { _ in recountFiles() }
         .archifyReview(item: $plan) { shown in

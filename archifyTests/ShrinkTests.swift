@@ -1304,106 +1304,25 @@ final class ShrinkTests: XCTestCase {
         XCTAssertNotEqual(one.original, other.original)
     }
 
-    // MARK: Deleting from the Trash
-
-    /// Writes a file straight into the made-up Trash, as if it was moved.
-    private func trashed(_ name: String, _ contents: String = "x", size: UInt64 = 5) throws -> TrashedCopy {
-        try XCTUnwrap(TrashedCopy(try XCTUnwrap(
-            TrashedItem(original: home + "/Docs/" + name, trashed: write(".Trash/" + name, Data(contents.utf8)), size: size)
-        )))
-    }
-
-    private func trashedFolder(_ name: String, size: UInt64 = 5) throws -> TrashedCopy {
-        try XCTUnwrap(TrashedCopy(try XCTUnwrap(TrashedItem(original: home + "/Docs/" + name, trashed: home + "/.Trash/" + name, size: size))))
-    }
-
-    private func exists(_ path: String) -> Bool { var info = stat(); return lstat(path, &info) == 0 }
-
-    func testDeletingFromTheTrashTakesOnlyWhatWasMoved() throws {
-        let other = try write(".Trash/someone else's.txt", Data("mine".utf8))
-        let outside = try write("Documents/keep/me.txt", Data("keep".utf8))
-        let file = try trashed("cache.db")
-        _ = try write(".Trash/cache/a/b.txt", Data("b".utf8))
-        // Links go, and what they point to stays.
-        XCTAssertEqual(symlink(home + "/Documents/keep", home + "/.Trash/cache/link"), 0)
-        XCTAssertEqual(symlink(outside, home + "/.Trash/cache/a/file link"), 0)
-        // As package managers leave their folders.
-        XCTAssertEqual(chmod(home + "/.Trash/cache/a", 0o555), 0)
-        let folder = try trashedFolder("cache")
-        XCTAssertEqual(symlink(home + "/Documents/keep", home + "/.Trash/only a link"), 0)
-        let link = try trashedFolder("only a link")
-        let store = store()
-        store.add(UndoRecord(kind: .trash, name: nil, count: 3, size: 15), items: [file, folder, link].map(\.item))
-
-        var steps: [TrashWork] = []
-        XCTAssertEqual(TrashDeletion.delete([file, folder, link], progress: { steps.append($0) }), TrashDeletion(deleted: 3, size: 15))
-        // Every file and folder that went was counted, and links as themselves.
-        let last = try XCTUnwrap(steps.last { $0.name == "cache" })
-        XCTAssertEqual(last.fileCount, 5)
-        XCTAssertEqual(last.files, 5)
-        XCTAssertEqual(steps.compactMap(\.fraction), steps.compactMap(\.fraction).sorted())
-        XCTAssertEqual(steps.last?.fraction, 1)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home + "/.Trash"), ["someone else's.txt"])
-        XCTAssertEqual(data(other), Data("mine".utf8))
-        XCTAssertEqual(data(outside), Data("keep".utf8))
-        store.removeEmptied()
-        XCTAssertEqual(store.records(), [])
-        // Once more changes nothing.
-        XCTAssertEqual(TrashDeletion.delete([file, folder, link]), TrashDeletion(missing: 3))
-    }
-
-    func testDeletingFromTheTrashLeavesWhatIsNoLongerTheSame() throws {
-        let swapped = try trashed("swapped"), changed = try trashed("changed"), putBack = try trashed("back"), renamed = try trashed("renamed")
-        // Something else has its name now.
-        XCTAssertEqual(rename(swapped.item.trashed, home + "/.Trash/old one"), 0)
-        _ = try write(".Trash/swapped", Data("another file".utf8))
-        _ = try write(".Trash/changed", Data("edited since".utf8))
-        try FileManager.default.createDirectory(atPath: home + "/Docs", withIntermediateDirectories: true)
-        XCTAssertNil(putBack.item.putBack())
-        XCTAssertEqual(rename(renamed.item.trashed, home + "/.Trash/new name"), 0)
-
-        let result = TrashDeletion.delete([swapped, changed, putBack, renamed])
-        XCTAssertEqual(result.deleted, 0)
-        XCTAssertEqual(result.size, 0)
-        XCTAssertEqual(data(home + "/.Trash/swapped"), Data("another file".utf8))
-        XCTAssertEqual(data(home + "/.Trash/changed"), Data("edited since".utf8))
-        XCTAssertTrue(exists(home + "/Docs/back"))
-        XCTAssertTrue(exists(home + "/.Trash/new name"))
-        XCTAssertTrue(exists(home + "/.Trash/old one"))
-    }
-
-    func testDeletingFromTheTrashIsAllOrNothingForAnItem() throws {
-        // A locked file deep inside keeps all that is around it.
-        _ = try write(".Trash/locked/a.txt", Data("a".utf8))
-        let inner = try write(".Trash/locked/z/locked.txt", Data("z".utf8))
-        XCTAssertEqual(chflags(inner, UInt32(UF_IMMUTABLE)), 0)
-        defer { chflags(inner, 0) }
-        let locked = try trashedFolder("locked")
-        _ = try write(".Trash/Open.app/Contents/MacOS/Open", Data("x".utf8))
-        let open = try trashedFolder("Open.app")
-        let fine = try trashed("fine")
-
-        let result = TrashDeletion.delete([locked, open, fine], isRunning: { $0.hasSuffix(".app") })
-        XCTAssertEqual(result.deleted, 1)
-        XCTAssertEqual(result.problems.count, 2)
-        XCTAssertTrue(result.problems[0].contains("locked"), result.problems[0])
-        XCTAssertTrue(exists(home + "/.Trash/locked/a.txt"))
-        XCTAssertTrue(exists(inner))
-        XCTAssertTrue(exists(home + "/.Trash/Open.app/Contents/MacOS/Open"))
-        XCTAssertFalse(exists(fine.item.trashed))
-    }
-
-    func testDeletingNeverLeavesTheTrash() throws {
+    func testANewArrivalCannotTakeThePlaceOfAMoveBeforeItIsRecorded() throws {
+        let original = try write("Docs/note", Data("old".utf8))
+        let reviewed = try XCTUnwrap(ReviewedItem(path: original))
+        let place = home + "/.Trash/note"
         try FileManager.default.createDirectory(atPath: home + "/.Trash", withIntermediateDirectories: true)
-        // Not in the Trash, in a folder inside it, and in a folder named like it.
-        var copies: [TrashedCopy] = []
-        for path in ["Documents/file", ".Trash/folder/file", "Other/.Trash/file"] {
-            copies.append(try XCTUnwrap(TrashedCopy(try XCTUnwrap(TrashedItem(original: home + "/file", trashed: write(path, Data("x".utf8)))))))
+        XCTAssertEqual(rename(original, place), 0)
+        func isMove() throws -> Bool {
+            try XCTUnwrap(TrashedItem(original: original, trashed: place, resolved: true)).isMove(of: reviewed)
         }
-        let result = TrashDeletion.delete(copies)
-        XCTAssertEqual(result.deleted, 0)
-        XCTAssertEqual(result.problems.count, 3)
-        for copy in copies { XCTAssertTrue(exists(copy.item.trashed)) }
+        XCTAssertTrue(try isMove())
+        // An app can still be writing to it. It is the same file.
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: place))
+        handle.seekToEndOfFile()
+        handle.write(Data(" and more".utf8))
+        handle.closeFile()
+        XCTAssertTrue(try isMove())
+        XCTAssertEqual(rename(place, original), 0)
+        _ = try write(".Trash/note", Data("new".utf8))
+        XCTAssertFalse(try isMove())
     }
 
     func testAMoveCutShortBeforeItWasListedCanBeUndone() throws {

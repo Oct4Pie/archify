@@ -296,6 +296,12 @@ struct ReviewedItem: Equatable {
         return isFolder ? now.stamp.file == stamp.file && now.stamp.device == stamp.device : now == self
     }
 
+    /// Also when it changed since, as a log can while it moves.
+    func isSameItem(_ path: String) -> Bool {
+        guard let now = ReviewedItem(path: path) else { return false }
+        return now.isFolder == isFolder && now.stamp.file == stamp.file && now.stamp.device == stamp.device
+    }
+
     var token: String { ItemToken.of(stamp, isFolder: isFolder) }
 
     func protectsFolder(_ path: String) -> Bool {

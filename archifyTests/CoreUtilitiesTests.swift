@@ -728,14 +728,6 @@ final class TrashWorkTests: XCTestCase {
         XCTAssertEqual(TrashWork(step: .moving, name: "a", count: 1, started: started).title, "a")
     }
 
-    func testDeletingCountsTheFilesOfAnItem() {
-        var work = TrashWork(step: .deleting, name: "cache", finished: 1, count: 2, started: started)
-        work.fileCount = 4
-        work.files = 2
-        XCTAssertEqual(try XCTUnwrap(work.fraction), 0.75, accuracy: 0.001)
-        XCTAssertEqual(work.status(at: started), "2 of 4 files and folders, 0 s so far.")
-    }
-
     func testMovesAfterEachOtherCountAsOne() {
         let work = TrashWork(step: .moving, name: "b", finished: 1, count: 2, size: 2, started: started.addingTimeInterval(9))
         let all = work.following(3, size: 40, of: 10, since: started)

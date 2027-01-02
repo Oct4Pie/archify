@@ -166,7 +166,7 @@ struct SystemDataView: View {
             Button("Open Settings") { URL(string: address).map { _ = NSWorkspace.shared.open($0) } }
         case .trash:
             Button("Open Trash") {
-                TrashCleaner.openTrash()
+                TrashFolder.open()
             }
         }
     }

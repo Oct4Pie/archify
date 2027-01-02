@@ -1939,7 +1939,6 @@ final class SpaceMapViewModel: ObservableObject {
                     TrashOutcome(path: $0, trashedPath: nil, error: "It changed after you confirmed, so it was left alone. Try again to see what is in it now.")
                 },
                 freed: summary.freed,
-                copies: summary.copies,
                 isUndoable: summary.isUndoable,
                 isMissingFromUndo: summary.isMissingFromUndo,
                 wasCanceled: summary.wasCanceled,

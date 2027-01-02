@@ -66,7 +66,7 @@ final class UndoViewModel: ObservableObject {
     }
 
     func undo(_ record: UndoRecord) {
-        guard undoing == nil, TrashCleaner.shared.deleting == nil else { return }
+        guard undoing == nil else { return }
         loading = nil
         result = nil
         problem = nil
@@ -121,7 +121,6 @@ final class UndoViewModel: ObservableObject {
 
 struct UndoView: View {
     @ObservedObject private var model = UndoViewModel.shared
-    @ObservedObject private var cleaner = TrashCleaner.shared
     @State private var isClearing = false
 
     var body: some View {
@@ -154,7 +153,7 @@ struct UndoView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if model.records.contains(where: { $0.kind == .trash }) {
-                    Button("Open Trash", action: TrashCleaner.openTrash)
+                    Button("Open Trash", action: TrashFolder.open)
                 }
                 if !model.records.isEmpty {
                     Button("Clear List…") { isClearing = true }.disabled(model.undoing != nil)
@@ -261,7 +260,7 @@ struct UndoView: View {
             Button(action(record) + (record.kind == .trash ? "" : "…")) {
                 if record.kind == .trash { model.undo(record) } else { model.ask(record) }
             }
-            .disabled(model.undoing != nil || model.isAsking || cleaner.deleting != nil)
+            .disabled(model.undoing != nil || model.isAsking)
             .accessibilityLabel("\(action(record)): \(title(record))")
         }
         .padding(.vertical, 8)

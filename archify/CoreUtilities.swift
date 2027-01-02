@@ -1048,9 +1048,9 @@ struct SearchWork: TimedWork, Equatable {
     func status(at date: Date) -> String { "\(elapsed(at: date)) so far." }
 }
 
-/// How far moving to the Trash, or deleting from it, is.
+/// How far moving to the Trash is.
 struct TrashWork: TimedWork, Equatable {
-    enum Step: Equatable { case quitting, checking, moving, deleting }
+    enum Step: Equatable { case quitting, checking, moving }
 
     var step: Step
     var name = ""
@@ -1059,30 +1059,25 @@ struct TrashWork: TimedWork, Equatable {
     var count: Int
     /// What has moved so far.
     var size: UInt64 = 0
-    /// What is deleted of the item it is on, which can have many files.
-    var files = 0
-    var fileCount = 0
     var started: Date
 
     var title: String {
         switch step {
         case .quitting: return "Waiting for open apps to quit…"
         case .checking: return "Checking that nothing changed…"
-        case .moving, .deleting: return count > 1 ? "\(name) (\(min(finished + 1, count).formatted()) of \(count.formatted()))" : name
+        case .moving: return count > 1 ? "\(name) (\(min(finished + 1, count).formatted()) of \(count.formatted()))" : name
         }
     }
 
     /// Nil while there is nothing to measure.
     var fraction: Double? {
-        let part = fileCount > 0 ? min(1, Double(files) / Double(fileCount)) : 0
-        let done = Double(finished) + part
         // One item moves in one go.
-        guard count > 0, done > 0 || (step == .moving && count > 1) || fileCount > 0 else { return nil }
-        return min(1, done / Double(count))
+        guard count > 0, finished > 0 || (step == .moving && count > 1) else { return nil }
+        return min(1, Double(finished) / Double(count))
     }
 
     func status(at date: Date) -> String {
-        (fileCount > 1 ? "\(min(files, fileCount).formatted()) of \(fileCount.formatted()) files and folders, " : "") + "\(elapsed(at: date)) so far."
+        "\(elapsed(at: date)) so far."
     }
 
     /// As a part of more moves, one after another.

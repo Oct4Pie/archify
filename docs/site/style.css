@@ -208,3 +208,8 @@ footer li a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (forced-colors: active) { i[class], .blocks b { forced-color-adjust: none; } .main, .side { border: 1px solid; } }
+
+/* Without scripts the examples are static. */
+:root:not([data-theme]) :is(canvas, .choice, #take, #app-note, .copies) { display: none; }
+:root:not([data-theme]) :is(.inside, #identical, #get) { grid-template-columns: minmax(0, 1fr); }
+:root:not([data-theme]) .hero noscript { display: contents; }

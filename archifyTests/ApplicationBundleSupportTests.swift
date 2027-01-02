@@ -1987,6 +1987,25 @@ final class TransactionRecoveryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: transaction.appendingPathComponent("prepared-one"), encoding: .utf8), "changed one")
     }
 
+    func testRecoveryKeepsAFileMappedForWritingAfterClose() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        let saved = transaction.appendingPathComponent("prepared-one")
+        let writer = OpenFiles.Identity(try XCTUnwrap(FileStamp(path: file.path)))
+        let handle = try FileHandle(forUpdating: file)
+        let mapping = try XCTUnwrap(mmap(nil, 11, PROT_READ | PROT_WRITE, MAP_SHARED, handle.fileDescriptor, 0))
+        try handle.close()
+        guard mapping != MAP_FAILED else { return XCTFail("Could not map the test file") }
+        defer { munmap(mapping, 11) }
+        let thinner = ApplicationThinner(registry: registry)
+        thinner.writers = { ([], [writer]) }
+        XCTAssertFalse(thinner.recoverTransaction(at: transaction))
+        XCTAssertEqual(try contents("one"), "original one")
+        mapping.storeBytes(of: UInt8(ascii: "T"), as: UInt8.self)
+        XCTAssertEqual(msync(mapping, 11, MS_SYNC), 0)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "Thinned one")
+    }
+
     func testReinstallKeepsAFileStillBeingWrittenDuringRecovery() throws {
         let transaction = try interruptedTransaction(["one"], swapped: 1)
         let file = app.appendingPathComponent("Contents/MacOS/one")

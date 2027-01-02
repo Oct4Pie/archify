@@ -2709,9 +2709,12 @@ final class ApplicationThinner {
             }
             displaced.append(entry)
         }
-        // Not what is only mapped: the app may be open by now, and macOS
-        // lists the files it reads the same way.
-        let writers = displaced.isEmpty ? [] : self.writers().open
+        // A shared mapping can still write after the file is closed.
+        var writers: Set<OpenFiles.Identity> = []
+        if !displaced.isEmpty {
+            let active = self.writers()
+            writers = active.open.union(active.mapped)
+        }
         failures += displaced.filter { entry in
             guard let contents = entry.replacementContents else { return false }
             let device = FileSystemUtilities.identity(atDirectoryFD: transactionFD, name: entry.backupName)?.device ?? 0

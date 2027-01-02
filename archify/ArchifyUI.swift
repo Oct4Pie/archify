@@ -184,37 +184,43 @@ struct ArchifyNotice: View {
     var onDismiss: (() -> Void)?
     /// Offers a way to the Undo page.
     var canUndo = false
+    /// Buttons below the message.
+    var actions: AnyView?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: kind.icon)
-                .foregroundStyle(kind.color)
-                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: kind.icon)
+                    .foregroundStyle(kind.color)
+                    .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.primary.opacity(0.84))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-
-            if canUndo {
-                Button("Undo…") { UndoViewModel.shared.isRequested = true }
-                    .controlSize(.small)
-            }
-
-            if let onDismiss {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.primary.opacity(0.84))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.borderless)
-                .help("Dismiss")
-                .accessibilityLabel("Dismiss")
+
+                Spacer(minLength: 0)
+
+                if canUndo {
+                    Button("Undo…") { UndoViewModel.shared.isRequested = true }
+                        .controlSize(.small)
+                }
+
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss")
+                }
             }
+            // Lined up with the text.
+            if let actions { actions.padding(.leading, 26) }
         }
         .padding(12)
         .background(
@@ -252,10 +258,28 @@ struct ArchifyEmptyState: View {
     }
 }
 
+/// What is being done to an app, with a clock that shows it isn't stuck.
+struct ArchifyWorkStatus: View {
+    let work: TimedWork
+
+    var body: some View {
+        TimelineView(.periodic(from: work.started, by: 1)) { context in
+            Text(work.status(at: context.date))
+                .monospacedDigit()
+                .foregroundStyle(Color.primary.opacity(0.78))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // Read once when asked for, not every second.
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ArchifyProgressCard: View {
     let title: String
     let detail: String
     var progress: Double?
+    /// Says what is being done and for how long.
+    private let work: TimedWork?
     /// Observed so the card redraws when the work is paused or canceled.
     @ObservedObject private var observedControl: RunControl
     private let showsControls: Bool
@@ -265,8 +289,10 @@ struct ArchifyProgressCard: View {
         title: String,
         detail: String,
         progress: Double? = nil,
+        work: TimedWork? = nil,
         control: RunControl? = nil
     ) {
+        self.work = work
         self.title = title
         self.detail = detail
         self.progress = progress
@@ -313,6 +339,10 @@ struct ArchifyProgressCard: View {
                         .foregroundStyle(Color.primary.opacity(0.84))
                         .lineLimit(2)
                         .truncationMode(.middle)
+                }
+                if let work, control?.state != .stopping {
+                    ArchifyWorkStatus(work: work)
+                        .font(.caption)
                 }
             }
         }

@@ -83,6 +83,17 @@ struct TrashSummary {
     var wasCanceled = false
     var note: String?
 
+    /// What several moves put in the Trash, as one. Nil when that's nothing.
+    static func inTrash(_ summaries: [TrashSummary]) -> TrashSummary? {
+        let moved = summaries.flatMap(\.moved), lost = summaries.flatMap(\.failed).filter(\.needsRecovery)
+        guard !moved.isEmpty || !lost.isEmpty else { return nil }
+        return TrashSummary(
+            moved: moved, failed: lost, freed: summaries.reduce(0) { $0 + $1.freed },
+            isUndoable: summaries.contains(where: \.isUndoable),
+            isMissingFromUndo: summaries.contains(where: \.isMissingFromUndo)
+        )
+    }
+
     var needsRecovery: Bool { moved.contains(where: \.needsRecovery) || failed.contains(where: \.needsRecovery) }
 
     var title: String {
@@ -100,13 +111,18 @@ struct TrashSummary {
             let others = failed.filter { !$0.needsRecovery }.count
             return warnings.joined(separator: "\n") + (others > 0 ? "\nOther items left in place: \(others)." : "") + missing
         }
-        guard !failed.isEmpty else {
-            if moved.isEmpty { return "No items to put back." + missing }
-            return "You can put \(moved.count == 1 ? "it" : "them") back from the Trash in Finder until you empty it." + missing
-        }
+        let it = moved.count == 1 ? "It still uses" : "They still use"
+        let inTrash = moved.isEmpty ? "No items to put back."
+            : "\(it) space there until you empty the Trash. Until then, you can put \(moved.count == 1 ? "it" : "them") back."
+        guard !failed.isEmpty else { return inTrash + missing }
+        return (moved.isEmpty ? "" : inTrash + "\n") + failures + missing
+    }
+
+    /// Why the others stayed where they were.
+    var failures: String {
         let lines = failed.prefix(4).map { "\(URL(fileURLWithPath: $0.path).lastPathComponent): \($0.error ?? "Failed")" }
         let more = failed.count > 4 ? "\n…and \(failed.count - 4) more." : ""
-        return lines.joined(separator: "\n") + more + missing
+        return lines.joined(separator: "\n") + more
     }
 }
 
@@ -133,6 +149,7 @@ enum TrashAction {
     ///   - control: Lets the person stop before the next item.
     ///   - check: Why items have to stay after all, asked once the apps have
     ///     quit, and again right before each move.
+    ///   - progress: Gets how far it is, on the main thread, and nil at the end.
     static func run(
         _ paths: [String],
         reviewed: [String: ReviewedItem],
@@ -144,16 +161,24 @@ enum TrashAction {
         control: RunControl? = nil,
         keeping: KeepOnlyOne? = nil,
         check: (([String]) -> [String: String])? = nil,
+        progress: @escaping (TrashWork?) -> Void = { _ in },
         completion: @escaping (TrashSummary) -> Void
     ) {
         // An app goes before everything that belongs to it, whoever moves
         // it. If it can't go, its jobs, tools and data stay too.
         let ordered = paths.enumerated().sorted { (order($0.element), $0.offset) < (order($1.element), $1.offset) }.map(\.element)
         let privileged = Set(paths.filter(policy.canMoveWithHelper))
+        var work = TrashWork(step: .quitting, count: paths.count, started: Date())
 
         let move = {
             // Archify Helper may need setting up or approval first.
             let helperReady = privileged.isEmpty || HelperAccess.shared.ensureReady(retry: nil)
+            work.step = .checking
+            work.started = Date()
+            progress(work)
+            var moving = work
+            moving.step = .moving
+            let updates = LatestUpdate<TrashWork>(deliver: progress)
             DispatchQueue.global(qos: .userInitiated).async {
                 let stillOpen = RunningApplications.running(in: appPaths)
                 var outcomes: [TrashOutcome] = []
@@ -183,8 +208,12 @@ enum TrashAction {
                     // The helper stopped answering, or the password expired
                     // and wasn't given again.
                     var stopped: String?
-                    for path in ordered {
+                    for (index, path) in ordered.enumerated() {
                         guard control?.checkpoint() != false else { break }
+                        moving.name = (path as NSString).lastPathComponent
+                        moving.finished = index
+                        moving.size = freed
+                        updates.post(moving)
                         if let reason = refused[path] ?? reasonNow(path) {
                             leave([path], reason)
                             stuckApps.insert(path)
@@ -209,7 +238,9 @@ enum TrashAction {
                                 }
                             } else if let place = outcome.trashedPath {
                                 freed += sizes[path] ?? 0
-                                if var item = TrashedItem(original: original, trashed: place, size: sizes[path] ?? 0, resolved: true) {
+                                if let expected = reviewed[path],
+                                   var item = TrashedItem(original: original, trashed: place, size: sizes[path] ?? 0, resolved: true),
+                                   item.isMove(of: expected) {
                                     if !privileged.contains(path) { item.wasLoaded = outcome.job.map { $0 == .stopped || $0 == .stillLoaded } }
                                     if journal.add([item], size: freed, name: (path as NSString).lastPathComponent) { pending?.finish() }
                                 } else {
@@ -227,6 +258,8 @@ enum TrashAction {
                 )
                 DispatchQueue.main.async {
                     SpaceSaved.shared.record(summary.freed, as: .movedToTrash)
+                    updates.end()
+                    progress(nil)
                     completion(summary)
                 }
             }
@@ -236,6 +269,7 @@ enum TrashAction {
         if running.isEmpty {
             move()
         } else {
+            progress(work)
             RunningApplications.quit(running, completion: move)
         }
     }
@@ -262,7 +296,7 @@ enum TrashAction {
             guard let place = reviewed.currentPath, place != path, UndoStore.isTrashItem(place) else { return nil }
             return place
         }, lateMove: { trashed in
-            guard let item = TrashedItem(original: pending?.original ?? path, trashed: trashed, resolved: true) else { return }
+            guard let item = TrashedItem(original: pending?.original ?? path, trashed: trashed, resolved: true), item.isMove(of: reviewed) else { return }
             let record = UndoRecord(kind: .trash, name: (path as NSString).lastPathComponent, count: 1, size: 0)
             if UndoStore().add(record, items: [item]) { pending?.finish() }
         })
@@ -480,5 +514,35 @@ extension FootprintItem {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return parent.hasPrefix(home + "/") ? "~" + parent.dropFirst(home.count) : parent
+    }
+}
+
+// MARK: - After a move
+
+enum TrashFolder {
+    static func open() {
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
+    }
+}
+
+/// Says what is in the Trash now, that it still uses space, and opens it.
+struct TrashNotice: View {
+    let summary: TrashSummary
+    /// In place of the summary's own.
+    var title: String?
+    /// Goes before the message.
+    var note = ""
+    var isWarning = false
+    var onDismiss: (() -> Void)?
+
+    var body: some View {
+        ArchifyNotice(
+            title: summary.needsRecovery ? summary.title : title ?? summary.title,
+            message: (summary.wasCanceled ? "You stopped before the end. " : "") + note + summary.message,
+            kind: isWarning || !summary.failed.isEmpty ? .warning : .success,
+            onDismiss: onDismiss,
+            canUndo: summary.isUndoable,
+            actions: summary.moved.isEmpty && !summary.needsRecovery ? nil : AnyView(Button("Open Trash", action: TrashFolder.open))
+        )
     }
 }

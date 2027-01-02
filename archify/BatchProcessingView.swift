@@ -44,8 +44,9 @@ struct BatchProcessingView: View {
                 } else if batchProcessing.isProcessing {
                     ArchifyProgressCard(
                         title: "Optimizing…",
-                        detail: batchProcessing.currentApp,
+                        detail: batchProcessing.work?.title ?? batchProcessing.currentApp,
                         progress: batchProcessing.processingProgress,
+                        work: batchProcessing.work,
                         control: batchProcessing.control
                     )
                 }

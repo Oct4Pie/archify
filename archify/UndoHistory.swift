@@ -53,6 +53,11 @@ struct TrashedItem: Codable, Equatable {
         self.identity = identity
     }
 
+    /// Something else can get its name in the Trash before this is noted.
+    func isMove(of reviewed: ReviewedItem) -> Bool {
+        reviewed.isSameItem(trashed) && FileIdentity(path: trashed) == identity
+    }
+
     enum State { case inTrash, gone, unknown }
 
     var state: State {

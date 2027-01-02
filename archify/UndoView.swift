@@ -147,11 +147,14 @@ struct UndoView: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text("Archify keeps up to \(UndoStore.maximumCount) entries on this Mac, including file names. If a move is missing, check the Trash in Finder. To restore an optimized app or a language, reinstall the app.")
+                Text("Archify keeps up to \(UndoStore.maximumCount) entries on this Mac, including file names. If a move is missing, check the Trash in Finder. Items in the Trash use space until you empty it. To restore an optimized app or a language, reinstall the app.")
                     .font(.subheadline)
                     .foregroundStyle(Color.primary.opacity(0.84))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if model.records.contains(where: { $0.kind == .trash }) {
+                    Button("Open Trash", action: TrashFolder.open)
+                }
                 if !model.records.isEmpty {
                     Button("Clear List…") { isClearing = true }.disabled(model.undoing != nil)
                 }

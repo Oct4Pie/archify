@@ -18,6 +18,8 @@ class BatchProcessing: ObservableObject {
     @Published var scanningProgress: Double = 0.0
     @Published var processingProgress: Double = 0.0
     @Published var currentApp: String = ""
+    /// The app being changed now, and what is being done to it.
+    @Published private(set) var work: OptimizeWork?
     @Published var selectedApps: Set<String> = []
     @Published var isScanning: Bool = false
     @Published var isProcessing: Bool = false
@@ -399,6 +401,7 @@ class BatchProcessing: ObservableObject {
     private func processApp(at index: Int, of run: Run, completion: ((RunResult?) -> Void)?) {
         let app = run.apps[index]
         currentApp = URL(fileURLWithPath: app.path).lastPathComponent
+        let sizes = run.apps.map(\.totalSize)
 
         let finish = { (outcome: Outcome) in
             self.recordResult(app, outcome)
@@ -407,7 +410,8 @@ class BatchProcessing: ObservableObject {
             if outcome.error == HelperToolManager.authorizationCanceledMessage {
                 self.control.cancel()
             }
-            self.processingProgress = Double(index + 1) / Double(run.apps.count)
+            self.work = nil
+            self.processingProgress = OptimizeWork.fraction(of: sizes, finished: index + 1)
             self.processApps(run, index: index + 1, completion: completion)
         }
 
@@ -425,9 +429,22 @@ class BatchProcessing: ObservableObject {
             return finish(Outcome(error: ApplicationThinner.changedSinceScanMessage))
         }
 
+        let thinning = run.thins && app.thinSize > 0
+        work = OptimizeWork(
+            app: URL(fileURLWithPath: app.path).deletingPathExtension().lastPathComponent,
+            number: index + 1, count: run.apps.count, step: thinning ? .removingCode : .compressing, started: Date()
+        )
         optimize(
-            app.path, thinning: run.thins && app.thinSize > 0, compressing: run.compresses,
-            targetArchitecture: run.architecture, revision: revision.text
+            app.path, thinning: thinning, compressing: run.compresses,
+            targetArchitecture: run.architecture, revision: revision.text,
+            willCompress: {
+                DispatchQueue.main.async {
+                    self.work?.step = .compressing
+                    if thinning {
+                        self.processingProgress = OptimizeWork.fraction(of: sizes, finished: index, halfway: true)
+                    }
+                }
+            }
         ) { outcome in
             DispatchQueue.main.async { finish(outcome) }
         }
@@ -455,13 +472,15 @@ class BatchProcessing: ObservableObject {
 
     /// Thins, then compresses, each as its own all-or-nothing transaction,
     /// measuring the app before and after each. Compressing is skipped if
-    /// thinning failed. Calls `completion` on a background queue.
+    /// thinning failed. Calls `willCompress` and `completion` on a background
+    /// queue.
     private func optimize(
         _ app: String,
         thinning: Bool,
         compressing: Bool,
         targetArchitecture: String,
         revision: String,
+        willCompress: @escaping () -> Void,
         completion: @escaping (Outcome) -> Void
     ) {
         var outcome = Outcome()
@@ -474,6 +493,7 @@ class BatchProcessing: ObservableObject {
                 completion(outcome)
                 return
             }
+            willCompress()
             self.compressApplication(app, revision: revision) { success, error in
                 onQueue {
                     if success {
@@ -523,6 +543,7 @@ class BatchProcessing: ObservableObject {
         isProcessing = false
         processStartTime = nil
         currentApp = ""
+        work = nil
         control.finish()
         offerFullDiskAccessRetryIfNeeded(run)
         completion?(RunResult(

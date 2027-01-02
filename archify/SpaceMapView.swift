@@ -250,13 +250,7 @@ struct SpaceMapView: View {
             .controlSize(.small)
 
             if let summary = viewModel.lastSummary {
-                ArchifyNotice(
-                    title: summary.title,
-                    message: summary.message,
-                    kind: summary.failed.isEmpty ? .success : .warning,
-                    onDismiss: { viewModel.dismissSummary() },
-                    canUndo: summary.isUndoable
-                )
+                TrashNotice(summary: summary, onDismiss: viewModel.dismissSummary)
             }
 
             switch viewModel.view {
@@ -297,11 +291,19 @@ struct SpaceMapView: View {
         .disabled(viewModel.isBusy)
         .overlay {
             if let activity = viewModel.activity {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(activity)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(activity)
+                    }
+                    if let moving = viewModel.moving {
+                        Text(moving.title).lineLimit(1).truncationMode(.middle)
+                        if let fraction = moving.fraction { ProgressView(value: fraction).progressViewStyle(.linear) }
+                        ArchifyWorkStatus(work: moving).font(.caption)
+                    }
                 }
                 .font(.subheadline)
+                .frame(maxWidth: viewModel.moving == nil ? nil : 320)
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 1))
@@ -1353,6 +1355,7 @@ final class SpaceMapViewModel: ObservableObject {
     @Published private(set) var isChecking = false
     /// What to show when either takes longer than a moment.
     @Published private(set) var activity: String?
+    @Published private(set) var moving: TrashWork?
     @Published private(set) var lastSummary: TrashSummary?
     /// What the disk uses beyond the files that were added up.
     @Published private(set) var hiddenSpace: UInt64?
@@ -1914,7 +1917,8 @@ final class SpaceMapViewModel: ObservableObject {
                     }
                 }
                 return refused
-            }
+            },
+            progress: { self.moving = $0 }
         ) { summary in
             let moved = summary.moved.compactMap { reviewed[$0.path]?.node }
             for node in moved {

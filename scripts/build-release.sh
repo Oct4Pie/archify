@@ -244,7 +244,7 @@ if [[ "$UNSIGNED" -eq 0 ]]; then
     done
 fi
 
-ARCHIVE_NAME="Archify-$ARCHIFY_VERSION.zip"
+ARCHIVE_NAME="$("$ROOT/scripts/archive-name.sh")"
 SUBMISSION_ZIP="$BUILD_DIR/notarization-$ARCHIVE_NAME"
 FINAL_ZIP="$BUILD_DIR/updates/$ARCHIVE_NAME"
 

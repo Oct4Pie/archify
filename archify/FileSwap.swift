@@ -743,7 +743,7 @@ extension FileSwap {
             guard Self.copyContents(from: original, to: new, length: info.st_size) else {
                 return .failed(errno == ENOSPC ? "The disk is full." : "It couldn't be copied.")
             }
-            guard fcopyfile(original, new, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { return .failed("Its details couldn't be copied.") }
+            guard FileFingerprint.copyDetails(from: original, to: new) else { return .failed("Its details couldn't be copied.") }
             var after = stat()
             guard fstat(new, &after) == 0, after.st_flags & UInt32(UF_COMPRESSED) == 0 else { return .failed("It couldn't be copied.") }
             return .ready
@@ -797,6 +797,6 @@ extension FileSwap {
         let new = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
         guard new >= 0 else { return false }
         defer { close(new) }
-        return fcopyfile(original, new, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0
+        return FileFingerprint.copyDetails(from: original, to: new)
     }
 }

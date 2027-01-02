@@ -1008,3 +1008,164 @@ final class RunControl: ObservableObject {
         step?()
     }
 }
+
+/// Which items of a list are selected, for the box that selects all of them.
+struct ListSelection: Equatable {
+    /// What can be selected.
+    let all: Set<String>
+    /// What Select All leaves out until the person asks for it too.
+    let careful: Set<String>
+    let selected: Set<String>
+
+    enum State { case none, some, all }
+
+    var state: State { selected.isEmpty ? .none : selected.isSuperset(of: all) ? .all : .some }
+    private var usual: Set<String> { all.subtracting(careful) }
+    /// Left out by Select All, with the rest selected.
+    var leftOut: Set<String> { selected.isSuperset(of: usual) ? all.intersection(careful).subtracting(selected) : [] }
+
+    /// What the box for all of them selects next. What was left out doesn't
+    /// keep it from clearing the list.
+    var toggled: Set<String> { !selected.isEmpty && selected.isSuperset(of: usual) ? [] : selected.union(usual) }
+}
+
+/// Work that shows for how long it has been going on.
+protocol TimedWork {
+    var started: Date { get }
+    func status(at date: Date) -> String
+}
+
+extension TimedWork {
+    func elapsed(at date: Date) -> String {
+        let seconds = max(0, Int(date.timeIntervalSince(started)))
+        return seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s"
+    }
+}
+
+/// A search that can't tell how much is left.
+struct SearchWork: TimedWork, Equatable {
+    let started: Date
+    func status(at date: Date) -> String { "\(elapsed(at: date)) so far." }
+}
+
+/// How far moving to the Trash is.
+struct TrashWork: TimedWork, Equatable {
+    enum Step: Equatable { case quitting, checking, moving }
+
+    var step: Step
+    var name = ""
+    /// The items that are done, whether or not they could be moved.
+    var finished = 0
+    var count: Int
+    /// What has moved so far.
+    var size: UInt64 = 0
+    var started: Date
+
+    var title: String {
+        switch step {
+        case .quitting: return "Waiting for open apps to quit…"
+        case .checking: return "Checking that nothing changed…"
+        case .moving: return count > 1 ? "\(name) (\(min(finished + 1, count).formatted()) of \(count.formatted()))" : name
+        }
+    }
+
+    /// Nil while there is nothing to measure.
+    var fraction: Double? {
+        // One item moves in one go.
+        guard count > 0, finished > 0 || (step == .moving && count > 1) else { return nil }
+        return min(1, Double(finished) / Double(count))
+    }
+
+    func status(at date: Date) -> String {
+        "\(elapsed(at: date)) so far."
+    }
+
+    /// As a part of more moves, one after another.
+    func following(_ finished: Int, size: UInt64, of count: Int, since started: Date) -> TrashWork {
+        var work = self
+        work.finished += finished
+        work.size += size
+        work.count = count
+        work.started = started
+        return work
+    }
+}
+
+/// Brings updates from a background queue to the main thread, a few a second
+/// as each one draws the page again. The newest one always arrives.
+final class LatestUpdate<Value> {
+    private let interval: TimeInterval
+    private let deliver: (Value) -> Void
+    private let lock = NSLock()
+    private var newest: Value?
+    private var isWaiting = false
+    private var isOver = false
+    private var last = Date.distantPast
+
+    init(every interval: TimeInterval = 0.2, deliver: @escaping (Value) -> Void) {
+        self.interval = interval
+        self.deliver = deliver
+    }
+
+    func post(_ value: Value) {
+        lock.lock()
+        defer { lock.unlock() }
+        newest = value
+        guard !isWaiting, !isOver else { return }
+        isWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, interval - Date().timeIntervalSince(last)), execute: send)
+    }
+
+    /// Nothing arrives after this. Called on the main thread.
+    func end() {
+        lock.lock()
+        isOver = true
+        lock.unlock()
+    }
+
+    private func send() {
+        lock.lock()
+        let value = isOver ? nil : newest
+        newest = nil
+        isWaiting = false
+        last = Date()
+        lock.unlock()
+        if let value { deliver(value) }
+    }
+}
+
+/// Where a run of Optimize Apps is, for the pages that show it.
+struct OptimizeWork: TimedWork, Equatable {
+    enum Step: Equatable {
+        case removingCode
+        case compressing
+    }
+
+    let app: String
+    let number: Int
+    let count: Int
+    var step: Step
+    let started: Date
+
+    var title: String { count > 1 ? "\(app) (\(number) of \(count))" : app }
+
+    /// What is happening and for how long. One large app can take minutes, and
+    /// nothing else on the page changes until it is done.
+    func status(at date: Date) -> String {
+        let seconds = date.timeIntervalSince(started), time = elapsed(at: date)
+        let doing = step == .removingCode ? "Removing code your Mac doesn't need" : "Compressing"
+        return "\(doing), \(time) so far." + (seconds >= 20 ? " Large apps can take a few minutes." : "")
+    }
+
+    /// How much of the run is done. Apps count by their size, as large ones
+    /// take longer. `halfway` adds half of the next one, for an app that is
+    /// done with the first of its two steps.
+    static func fraction(of sizes: [UInt64], finished: Int, halfway: Bool = false) -> Double {
+        let sizes = sizes.map { Double(max($0, 1)) }
+        let total = sizes.reduce(0, +)
+        guard total > 0 else { return 0 }
+        var done = sizes.prefix(finished).reduce(0, +)
+        if halfway, finished < sizes.count { done += sizes[finished] / 2 }
+        return min(1, done / total)
+    }
+}

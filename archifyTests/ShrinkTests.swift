@@ -505,6 +505,34 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(data(path), contents + Data("more".utf8))
     }
 
+    func testCompressingAndMergingKeepADownloadTagExactly() throws {
+        let name = "com.apple.quarantine"
+        let tag = Array("0381;68e1fa0a;Chrome;96CC46B1-A305-466E-96EA-15E6C50EB9E9".utf8)
+        func tagOf(_ path: String) -> [UInt8] {
+            var value = [UInt8](repeating: 0, count: 256)
+            let count = getxattr(path, name, &value, value.count, 0, 0)
+            return Array(value.prefix(max(0, count)))
+        }
+        let contents = Self.text(1_000_000)
+        let compressed = try write("Documents/download.txt", contents)
+        XCTAssertEqual(setxattr(compressed, name, tag, tag.count, 0, 0), 0)
+        // Also for a file nobody may write to.
+        chmod(compressed, 0o444)
+        guard case .replaced = swap.compress(compressed, expecting: try stamp(compressed)) else { return XCTFail("not compressed") }
+        XCTAssertEqual(tagOf(compressed), tag)
+        XCTAssertEqual(info(compressed).st_mode & 0o777, 0o444)
+        guard case .replaced = swap.restore(compressed, .compress) else { return XCTFail("not restored") }
+        XCTAssertEqual(tagOf(compressed), tag)
+
+        let source = try write("Documents/one.bin", contents)
+        let merged = try write("Documents/two.bin", contents)
+        XCTAssertEqual(setxattr(merged, name, tag, tag.count, 0, 0), 0)
+        guard case .replaced = swap.merge(merged, expecting: try stamp(merged), with: source, expecting: try stamp(source)) else {
+            return XCTFail("not merged")
+        }
+        XCTAssertEqual(tagOf(merged), tag)
+    }
+
     // MARK: Keeping only one
 
     func testAGroupLosesFilesThatMovedOrChangedSinceTheScan() throws {
@@ -1274,6 +1302,27 @@ final class ShrinkTests: XCTestCase {
         // A second reader can still open the note we haven't reached.
         let other = try XCTUnwrap(PendingMove.abandoned(in: store.folder).first { _ in true })
         XCTAssertNotEqual(one.original, other.original)
+    }
+
+    func testANewArrivalCannotTakeThePlaceOfAMoveBeforeItIsRecorded() throws {
+        let original = try write("Docs/note", Data("old".utf8))
+        let reviewed = try XCTUnwrap(ReviewedItem(path: original))
+        let place = home + "/.Trash/note"
+        try FileManager.default.createDirectory(atPath: home + "/.Trash", withIntermediateDirectories: true)
+        XCTAssertEqual(rename(original, place), 0)
+        func isMove() throws -> Bool {
+            try XCTUnwrap(TrashedItem(original: original, trashed: place, resolved: true)).isMove(of: reviewed)
+        }
+        XCTAssertTrue(try isMove())
+        // An app can still be writing to it. It is the same file.
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: place))
+        handle.seekToEndOfFile()
+        handle.write(Data(" and more".utf8))
+        handle.closeFile()
+        XCTAssertTrue(try isMove())
+        XCTAssertEqual(rename(place, original), 0)
+        _ = try write(".Trash/note", Data("new".utf8))
+        XCTAssertFalse(try isMove())
     }
 
     func testAMoveCutShortBeforeItWasListedCanBeUndone() throws {

@@ -147,6 +147,32 @@ struct FileFingerprint: Codable, Equatable {
         self.init(descriptor: descriptor)
     }
 
+    /// Gives an open file the permissions, tags, and dates of another. macOS
+    /// drops part of the tag browsers put on downloads when it copies it, so
+    /// that one is put back as it was.
+    static func copyDetails(from original: Int32, to new: Int32) -> Bool {
+        guard fcopyfile(original, new, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { return false }
+        let name = "com.apple.quarantine"
+        guard let tag = attribute(name, of: original), attribute(name, of: new) != tag else { return true }
+        func putBack() -> Bool {
+            tag.withUnsafeBytes { fsetxattr(new, name, $0.baseAddress, tag.count, 0, 0) } == 0
+        }
+        if putBack() { return true }
+        // Tags can't be set on a file nobody may write to. Whoever needs the
+        // copy to be exact compares it afterwards.
+        var info = stat()
+        guard fstat(new, &info) == 0, fchmod(new, info.st_mode & 0o7777 | S_IWUSR) == 0 else { return true }
+        _ = putBack()
+        return fchmod(new, info.st_mode & 0o7777) == 0
+    }
+
+    private static func attribute(_ name: String, of descriptor: Int32) -> Data? {
+        let size = fgetxattr(descriptor, name, nil, 0, 0, 0)
+        guard size > 0 else { return nil }
+        var value = Data(count: size)
+        return value.withUnsafeMutableBytes { fgetxattr(descriptor, name, $0.baseAddress, size, 0, 0) } == size ? value : nil
+    }
+
     /// Permissions, tags, and what else apps keep with a file. Two that macOS
     /// sets by itself, and lets no app copy, are left out.
     static func details(of descriptor: Int32) -> Data? {

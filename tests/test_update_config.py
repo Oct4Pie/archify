@@ -161,9 +161,23 @@ class UpdateConfigurationTests(unittest.TestCase):
             self.assertEqual(version["version"], published)
         else:
             self.assertGreater(int(version["build"]), published_build)
-            self.assertGreater(
+            # A small fix can keep the version and only raise the build.
+            self.assertGreaterEqual(
                 version_number(version["version"]), version_number(published)
             )
+
+        # A published file is never replaced by another build.
+        name = subprocess.run(
+            [str(ROOT / "scripts" / "archive-name.sh")],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        taken = {
+            item.find("enclosure").get("url").rpartition("/")[2]
+            for item in ElementTree.parse(ROOT / "appcast.xml").getroot().iter("item")
+            if item.findtext(f"{SPARKLE}version") != version["build"]
+        }
+        self.assertNotIn(name, taken)
+        self.assertTrue(name.startswith(f"Archify-{version['version']}"), name)
 
         project = (
             ROOT / "archify.xcodeproj" / "project.pbxproj"

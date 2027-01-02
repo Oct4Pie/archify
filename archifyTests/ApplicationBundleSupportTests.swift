@@ -665,6 +665,24 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertFalse(try parentContainsArchifyTransactionDirectory())
     }
 
+    func testThinningNeverInstallsABinaryWithADifferentDownloadTag() throws {
+        let binary = macOSURL.appendingPathComponent("Runner")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: binary.path)
+        try writeTestAppInfoPlist(executableName: "Runner")
+        XCTAssertTrue(signTestApp())
+        let name = "com.apple.quarantine"
+        let tag = Array("0381;68e1fa0a;Chrome;96CC46B1-A305-466E-96EA-15E6C50EB9E9".utf8)
+        XCTAssertEqual(setxattr(binary.path, name, tag, tag.count, 0, 0), 0)
+        // The copy inherits this rule before Archify can put the tag back.
+        XCTAssertTrue(addACL("everyone deny writeextattr", to: binary))
+        let original = try Data(contentsOf: binary)
+        let result = try thin()
+        if result.changedPaths == nil { XCTAssertEqual(try Data(contentsOf: binary), original) }
+        var kept = [UInt8](repeating: 0, count: 256)
+        let count = getxattr(binary.path, name, &kept, kept.count, 0, 0)
+        XCTAssertEqual(Array(kept.prefix(max(0, count))), tag)
+    }
+
     func testThinningStoresBinariesCompressedAndUnchanged() throws {
         let binary = macOSURL.appendingPathComponent("Runner")
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: binary.path)
@@ -1243,6 +1261,33 @@ final class ApplicationThinnerTests: XCTestCase {
 
         // A second run finds nothing left to do.
         XCTAssertTrue(try compress().success)
+    }
+
+    /// macOS drops part of a browser's download tag when it copies it, which
+    /// once looked like the file had changed.
+    func testCompressingKeepsADownloadTagExactly() throws {
+        let app = sandboxURL.appendingPathComponent("Downloaded.app")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let file = resources.appendingPathComponent("text.txt").path
+        let contents = Data(String(repeating: "the same words again and again\n", count: 20_000).utf8)
+        try contents.write(to: URL(fileURLWithPath: file))
+        let name = "com.apple.quarantine"
+        let tag = Array("0381;68e1fa0a;Chrome;96CC46B1-A305-466E-96EA-15E6C50EB9E9".utf8)
+        XCTAssertEqual(setxattr(file, name, tag, tag.count, 0, 0), 0)
+
+        let finished = expectation(description: "compress")
+        ApplicationThinner().compressApplication(atPath: app.path) { success, error in
+            XCTAssertTrue(success, error ?? "")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 60)
+
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: file))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), contents)
+        var kept = [UInt8](repeating: 0, count: 256)
+        let count = getxattr(file, name, &kept, kept.count, 0, 0)
+        XCTAssertEqual(Array(kept.prefix(max(0, count))), tag)
     }
 
     func testCompressingAnUnsignedAppNeedsNoSignature() throws {

@@ -686,3 +686,102 @@ final class OptimizationHistoryTests: XCTestCase {
         XCTAssertTrue(history.isEmpty)
     }
 }
+
+final class ListSelectionTests: XCTestCase {
+    func testSelectAllLeavesOutPossibleDocumentsUntilAskedFor() {
+        func list(_ selected: Set<String>) -> ListSelection { ListSelection(all: ["a", "b", "doc"], careful: ["doc"], selected: selected) }
+        XCTAssertEqual(list([]).state, .none)
+        XCTAssertEqual(list([]).leftOut, [])
+        XCTAssertEqual(list([]).toggled, ["a", "b"])
+        XCTAssertEqual(list(["a"]).toggled, ["a", "b"])
+        // What was picked by hand stays picked.
+        XCTAssertEqual(list(["doc"]).toggled, ["a", "b", "doc"])
+        XCTAssertEqual(list(["a", "b"]).state, .some)
+        XCTAssertEqual(list(["a", "b"]).leftOut, ["doc"])
+        XCTAssertEqual(list(["a", "b"]).toggled, [])
+        XCTAssertEqual(list(["a", "b", "doc"]).state, .all)
+        XCTAssertEqual(list(["a", "b", "doc"]).leftOut, [])
+        XCTAssertEqual(list(["a", "b", "doc"]).toggled, [])
+    }
+
+    func testAListOfOnlyPossibleDocumentsSaysSo() {
+        let list = ListSelection(all: ["doc"], careful: ["doc"], selected: [])
+        XCTAssertEqual(list.toggled, [])
+        XCTAssertEqual(list.leftOut, ["doc"])
+    }
+}
+
+final class TrashWorkTests: XCTestCase {
+    private let started = Date(timeIntervalSince1970: 1_000)
+
+    func testItSaysWhichItemItIsOnAndForHowLong() {
+        var work = TrashWork(step: .checking, count: 3, started: started)
+        XCTAssertNil(work.fraction)
+        work.step = .moving
+        work.name = "Old.dmg"
+        work.finished = 1
+        XCTAssertEqual(work.title, "Old.dmg (2 of 3)")
+        XCTAssertEqual(try XCTUnwrap(work.fraction), 1 / 3, accuracy: 0.001)
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(65)), "1 min 5 s so far.")
+        // One item has nothing to count.
+        XCTAssertNil(TrashWork(step: .moving, name: "a", count: 1, started: started).fraction)
+        XCTAssertEqual(TrashWork(step: .moving, name: "a", count: 1, started: started).title, "a")
+    }
+
+    func testMovesAfterEachOtherCountAsOne() {
+        let work = TrashWork(step: .moving, name: "b", finished: 1, count: 2, size: 2, started: started.addingTimeInterval(9))
+        let all = work.following(3, size: 40, of: 10, since: started)
+        XCTAssertEqual(all.title, "b (5 of 10)")
+        XCTAssertEqual(all.size, 42)
+        XCTAssertEqual(try XCTUnwrap(all.fraction), 0.4, accuracy: 0.001)
+        XCTAssertEqual(all.started, started)
+    }
+
+    func testTheNewestUpdateAlwaysArrivesAndNoneAfterTheEnd() {
+        var got: [Int] = []
+        let updates = LatestUpdate<Int>(every: 0.05) { got.append($0) }
+        for number in 1...1_000 { updates.post(number) }
+        let arrived = expectation(description: "arrived")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { arrived.fulfill() }
+        wait(for: [arrived], timeout: 5)
+        XCTAssertEqual(got.last, 1_000)
+        XCTAssertLessThan(got.count, 5)
+        let count = got.count
+        updates.post(1_001)
+        updates.end()
+        let later = expectation(description: "later")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { later.fulfill() }
+        wait(for: [later], timeout: 5)
+        XCTAssertEqual(got.count, count)
+    }
+}
+
+final class OptimizeWorkTests: XCTestCase {
+    func testAppsCountBySizeAndMoveHalfwayBetweenSteps() {
+        let sizes: [UInt64] = [300, 100]
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 0), 0)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 0, halfway: true), 0.375)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 1), 0.75)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 1, halfway: true), 0.875)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 2), 1)
+        XCTAssertEqual(OptimizeWork.fraction(of: sizes, finished: 2, halfway: true), 1)
+    }
+
+    func testProgressHandlesNoAppsUnknownSizesAndHugeOnes() {
+        XCTAssertEqual(OptimizeWork.fraction(of: [], finished: 0), 0)
+        XCTAssertEqual(OptimizeWork.fraction(of: [0, 0], finished: 1), 0.5)
+        XCTAssertEqual(OptimizeWork.fraction(of: [.max, .max], finished: 1), 0.5)
+    }
+
+    func testStatusSaysWhatIsHappeningAndForHowLong() {
+        let started = Date(timeIntervalSince1970: 1_000)
+        var work = OptimizeWork(app: "Microsoft Excel", number: 1, count: 12, step: .removingCode, started: started)
+        XCTAssertEqual(work.title, "Microsoft Excel (1 of 12)")
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(5)), "Removing code your Mac doesn't need, 5 s so far.")
+        work.step = .compressing
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(80)), "Compressing, 1 min 20 s so far. Large apps can take a few minutes.")
+        // The clock can be set back during a run.
+        XCTAssertEqual(work.status(at: started.addingTimeInterval(-9)), "Compressing, 0 s so far.")
+        XCTAssertEqual(OptimizeWork(app: "Excel", number: 1, count: 1, step: .compressing, started: started).title, "Excel")
+    }
+}

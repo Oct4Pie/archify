@@ -1,4 +1,5 @@
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -14,11 +15,13 @@ class WebsiteTests(unittest.TestCase):
     def test_it_offers_this_version(self):
         project = (ROOT / "archify.xcodeproj" / "project.pbxproj").read_text(encoding="utf-8")
         version = re.search(r"MARKETING_VERSION = ([\d.]+);", project).group(1)
+        # A newer build of the same version has a file name of its own.
+        archive = subprocess.run([ROOT / "scripts" / "archive-name.sh"], check=True, capture_output=True, text=True).stdout.strip()
         downloads = re.findall(r'href="([^"]+\.zip)"', self.page)
         self.assertTrue(downloads)
         self.assertEqual(
             set(downloads),
-            {f"https://github.com/Oct4Pie/archify/releases/download/v{version}/Archify-{version}.zip"},
+            {f"https://github.com/Oct4Pie/archify/releases/download/v{version}/{archive}"},
         )
         self.assertIn(f"Download Archify {version}<", self.page)
 

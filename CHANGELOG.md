@@ -3,9 +3,9 @@
 ## 2.0.0 (build 37)
 
 - Every list in Cleanup has a Select All box. Items marked as possible documents are left out of it, with a button to add them.
-- While items move to the Trash, Archify shows which one it is on, how many are done and for how long. You can pause or cancel a move in Cleanup.
-- After Archify moves items to the Trash, it says that they are there and still use space, with a button that opens the Trash.
-- Apps and files downloaded with some browsers were skipped with "A file changed while it was being prepared", though nothing had changed. This affected Optimize Apps, merging and compression. Archify now keeps their download tag exactly, and leaves a file alone if it can't.
+- While items move to the Trash, Archify shows how far it is and for how long. You can pause or cancel a move in Cleanup.
+- After you move items to the Trash, Archify says that they still use space there, with a button that opens the Trash. Optimize a Copy notes the app it replaced in its log instead.
+- Some downloads were skipped as if they had changed, because copying them changed their download tag. This affected Optimize Apps, merging and compression. Archify now keeps the tag, or leaves the file unchanged.
 - While apps are optimized, Archify shows which app it is on, what it is doing and for how long. The bar counts large apps for more.
 - After you choose Pause or Cancel in Overview, it says which app will be finished first.
 

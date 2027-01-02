@@ -2649,9 +2649,19 @@ final class ApplicationThinner {
         case .found(let fd):
             appFD = fd
         case .gone:
-            // A reinstall can proceed, but 1.7 may have left the only
-            // copy of an edit here while putting the original back.
+            // A reinstall can proceed. Either side of a swap can still
+            // receive writes here through a file opened before the swap.
             if manifest.entries.contains(where: { $0.replacementContents == nil }) { return true }
+            let writers = self.writers()
+            for entry in manifest.entries {
+                guard let saved = FileSystemUtilities.identity(atDirectoryFD: transactionFD, name: entry.backupName, requireRegularFile: true),
+                      saved.inode == entry.originalInode || saved.inode == entry.replacementInode,
+                      let expected = saved.inode == entry.originalInode ? entry.originalContents : entry.replacementContents
+                else { return true }
+                let file = OpenFiles.Identity(device: dev_t(truncatingIfNeeded: saved.device), file: saved.inode)
+                guard !writers.open.contains(file), !writers.mapped.contains(file),
+                      FileFingerprint(name: entry.backupName, in: transactionFD) == expected else { return true }
+            }
             cleanupTransactionDirectory(directory)
             return true
         case .unreachable:

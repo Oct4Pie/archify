@@ -1987,6 +1987,47 @@ final class TransactionRecoveryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: transaction.appendingPathComponent("prepared-one"), encoding: .utf8), "changed one")
     }
 
+    func testReinstallKeepsAFileStillBeingWrittenDuringRecovery() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 1)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        let saved = transaction.appendingPathComponent("prepared-one")
+        let handle = try FileHandle(forWritingTo: file)
+        let writer = OpenFiles.Identity(try XCTUnwrap(FileStamp(path: file.path)))
+        let thinner = ApplicationThinner(registry: registry)
+        thinner.writers = { ([writer], []) }
+
+        // Recovery puts the original back, but the open file follows the swap.
+        XCTAssertFalse(thinner.recoverTransaction(at: transaction))
+        XCTAssertEqual(try contents("one"), "original one")
+        try FileManager.default.removeItem(at: app)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("updated one".utf8).write(to: file)
+        XCTAssertTrue(thinner.recoverTransaction(at: transaction))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path))
+
+        try handle.write(contentsOf: Data("changed".utf8))
+        try handle.close()
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "changed one")
+        XCTAssertEqual(try contents("one"), "updated one")
+        XCTAssertEqual(registry.paths, [transaction.path])
+    }
+
+    func testReinstallKeepsAnOriginalEditedThroughAnOpenFile() throws {
+        let transaction = try interruptedTransaction(["one"], swapped: 0)
+        let file = app.appendingPathComponent("Contents/MacOS/one")
+        let saved = transaction.appendingPathComponent("prepared-one")
+        let handle = try FileHandle(forWritingTo: file)
+        XCTAssertEqual(renamex_np(file.path, saved.path, UInt32(RENAME_SWAP)), 0)
+        try handle.write(contentsOf: Data("edited".utf8))
+        try handle.close()
+        try FileManager.default.removeItem(at: app)
+
+        ApplicationThinner.recoverRegisteredWork(registry.paths, in: registry)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "editedal one")
+        XCTAssertEqual(registry.paths, [transaction.path])
+    }
+
     func testReinstallKeepsAnEditLeftInAnOldTransaction() throws {
         let transaction = try interruptedTransaction(["one"], swapped: 1)
         let url = transaction.appendingPathComponent("transaction.plist")

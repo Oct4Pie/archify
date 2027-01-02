@@ -1953,12 +1953,7 @@ final class ApplicationThinner {
             return false
         }
         defer { close(destinationFD) }
-        return fcopyfile(
-            sourceFD,
-            destinationFD,
-            nil,
-            copyfile_flags_t(COPYFILE_METADATA)
-        ) == 0
+        return FileFingerprint.copyDetails(from: sourceFD, to: destinationFD)
     }
 
     /// How thoroughly `codesign` verifies an app.

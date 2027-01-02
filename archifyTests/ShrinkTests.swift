@@ -505,6 +505,34 @@ final class ShrinkTests: XCTestCase {
         XCTAssertEqual(data(path), contents + Data("more".utf8))
     }
 
+    func testCompressingAndMergingKeepADownloadTagExactly() throws {
+        let name = "com.apple.quarantine"
+        let tag = Array("0381;68e1fa0a;Chrome;96CC46B1-A305-466E-96EA-15E6C50EB9E9".utf8)
+        func tagOf(_ path: String) -> [UInt8] {
+            var value = [UInt8](repeating: 0, count: 256)
+            let count = getxattr(path, name, &value, value.count, 0, 0)
+            return Array(value.prefix(max(0, count)))
+        }
+        let contents = Self.text(1_000_000)
+        let compressed = try write("Documents/download.txt", contents)
+        XCTAssertEqual(setxattr(compressed, name, tag, tag.count, 0, 0), 0)
+        // Also for a file nobody may write to.
+        chmod(compressed, 0o444)
+        guard case .replaced = swap.compress(compressed, expecting: try stamp(compressed)) else { return XCTFail("not compressed") }
+        XCTAssertEqual(tagOf(compressed), tag)
+        XCTAssertEqual(info(compressed).st_mode & 0o777, 0o444)
+        guard case .replaced = swap.restore(compressed, .compress) else { return XCTFail("not restored") }
+        XCTAssertEqual(tagOf(compressed), tag)
+
+        let source = try write("Documents/one.bin", contents)
+        let merged = try write("Documents/two.bin", contents)
+        XCTAssertEqual(setxattr(merged, name, tag, tag.count, 0, 0), 0)
+        guard case .replaced = swap.merge(merged, expecting: try stamp(merged), with: source, expecting: try stamp(source)) else {
+            return XCTFail("not merged")
+        }
+        XCTAssertEqual(tagOf(merged), tag)
+    }
+
     // MARK: Keeping only one
 
     func testAGroupLosesFilesThatMovedOrChangedSinceTheScan() throws {

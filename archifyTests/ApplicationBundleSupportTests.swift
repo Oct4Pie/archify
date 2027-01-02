@@ -1245,6 +1245,33 @@ final class ApplicationThinnerTests: XCTestCase {
         XCTAssertTrue(try compress().success)
     }
 
+    /// macOS drops part of a browser's download tag when it copies it, which
+    /// once looked like the file had changed.
+    func testCompressingKeepsADownloadTagExactly() throws {
+        let app = sandboxURL.appendingPathComponent("Downloaded.app")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let file = resources.appendingPathComponent("text.txt").path
+        let contents = Data(String(repeating: "the same words again and again\n", count: 20_000).utf8)
+        try contents.write(to: URL(fileURLWithPath: file))
+        let name = "com.apple.quarantine"
+        let tag = Array("0381;68e1fa0a;Chrome;96CC46B1-A305-466E-96EA-15E6C50EB9E9".utf8)
+        XCTAssertEqual(setxattr(file, name, tag, tag.count, 0, 0), 0)
+
+        let finished = expectation(description: "compress")
+        ApplicationThinner().compressApplication(atPath: app.path) { success, error in
+            XCTAssertTrue(success, error ?? "")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 60)
+
+        XCTAssertTrue(TransparentCompression.isCompressed(atPath: file))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), contents)
+        var kept = [UInt8](repeating: 0, count: 256)
+        let count = getxattr(file, name, &kept, kept.count, 0, 0)
+        XCTAssertEqual(Array(kept.prefix(max(0, count))), tag)
+    }
+
     func testCompressingAnUnsignedAppNeedsNoSignature() throws {
         let file = appURL.appendingPathComponent("Contents/notes.txt")
         let text = Data(String(repeating: "archify ", count: 10_000).utf8)

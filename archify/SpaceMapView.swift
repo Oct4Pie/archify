@@ -545,6 +545,18 @@ private struct SpaceBubbles: View {
 
         ZStack(alignment: .topLeading) {
             Canvas { context, _ in bubbles.forEach { draw($0, in: context) } }
+                .overlay {
+                    // A right-click need not be preceded by a mouse move.
+                    ForEach(bubbles, id: \.node?.id) { bubble in
+                        if let node = bubble.node {
+                            Color.clear
+                                .frame(width: bubble.radius * 2, height: bubble.radius * 2)
+                                .contentShape(Circle())
+                                .contextMenu { SpaceItemMenu(node: node, viewModel: viewModel) }
+                                .position(bubble.center)
+                        }
+                    }
+                }
             PointerTracker { point in
                 pointer = point
                 viewModel.hover(point.flatMap { BubbleLayout.hit($0, in: bubbles) }?.node)
@@ -570,8 +582,11 @@ private struct SpaceBubbles: View {
             onZoom(UnitPoint(x: bubble.center.x / max(size.width, 1), y: bubble.center.y / max(size.height, 1)))
             viewModel.choose(node)
         })
-        .contextMenu {
-            if let node = hit?.node { SpaceItemMenu(node: node, viewModel: viewModel) }
+        .onChange(of: size) { _ in
+            if pointer != nil {
+                pointer = nil
+                viewModel.hover(nil)
+            }
         }
     }
 

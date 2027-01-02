@@ -1713,7 +1713,9 @@ final class ApplicationThinner {
         guard syncEntry(preparedName, in: transactionFD) else {
             return discard("Failed to save a thinned binary.")
         }
-        guard let preparedContents = FileFingerprint(name: preparedName, in: transactionFD) else {
+        // Thinning changes the code, but must keep the download tag and permissions.
+        guard let preparedContents = FileFingerprint(name: preparedName, in: transactionFD),
+              preparedContents.details == originalContents.details else {
             return discard("A binary changed while it was being prepared.")
         }
 
